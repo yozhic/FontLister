@@ -18,6 +18,22 @@ jobs:
           rustup default stable
           rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
 
+      - name: zlib headers for the bundled FreeType
+        shell: pwsh
+        run: |
+          # freetype-sys 0.23 (feature "bundled") compiles libpng with
+          # "-I libz-sys/src/zlib", a folder that is not in the crates.io
+          # package: "zlib.h: No such file". Point the C compiler to the zlib
+          # sources shipped in the libz-sys crate.
+          cargo fetch --locked
+          $home_ = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+          $z = Get-ChildItem "$home_\registry\src\*\libz-sys-*\src\zlib\zlib.h" | Select-Object -First 1
+          if (-not $z) { throw "zlib.h of libz-sys not found" }
+          Write-Host "zlib headers: $($z.DirectoryName)"
+          foreach ($t in "x86_64_pc_windows_msvc", "i686_pc_windows_msvc") {
+            "CFLAGS_$t=-I$($z.DirectoryName)" >> $env:GITHUB_ENV
+          }
+
       - name: Unit tests
         run: cargo test --locked
 

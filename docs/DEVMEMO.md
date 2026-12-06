@@ -1,5 +1,5 @@
 # FontLister.wlx
-## Памятка разработчика
+## Памятка разработчику
 
 ### Плагин
 
@@ -45,6 +45,8 @@ GitHub Actions:
 Проверки в workflow: тесты, экспорт функций (`dumpbin`), ресурс версии.
 
 FreeType собирается компилятором C из Visual Studio (`cl.exe`), рантайм C — статически (`+crt-static`), отдельный Visual C++ Redistributable не нужен.
+
+`freetype-sys` 0.23 с фичей `bundled` собирает libpng с путём `-I libz-sys/src/zlib`. Этой папки нет в пакете на crates.io, поэтому на Windows `zlib.h` не находится (на Linux берётся системный). Шаг workflow «zlib headers for the bundled FreeType» передаёт компилятору путь к исходникам zlib из крейта `libz-sys` (`CFLAGS_<цель>=-I…`). Для локальной сборки на Windows — то же самое вручную: `set CFLAGS_x86_64_pc_windows_msvc=-I%USERPROFILE%\.cargo\registry\src\<index>\libz-sys-<версия>\src\zlib`.
 
 Локально: `cargo build --release --target i686-pc-windows-msvc` (нужны Rust и Visual Studio Build Tools).  
 Проверка разбора шрифтов на любой системе: `cargo test`; текст вкладки Info для файла: `cargo run --example dump -- <файл> [номер начертания]`.
@@ -153,3 +155,5 @@ Type 1, FON, FNT: данные FreeType (`FT_Get_PS_Font_Info`, `FT_Get_WinFNT_H
 - Language Support: пока кодовые страницы Windows (`OS/2`) или `meta`. Предложение: позже — по набору символов языков из Hyperglot (Apache-2.0, ~780 языков);
 - пустые поля скрываются;
 - лицензия плагина не выбрана: зависимости допускают MIT, Apache-2.0 или GPL.
+
+**06.12 — первая сборка в Actions упала.** `freetype-sys`: `pngstruct.h: Cannot open include file: 'zlib.h'`. Сам FreeType скомпилировался (ошибка C одна, в `png.c`). Исправлено шагом workflow «zlib headers for the bundled FreeType» (см. «Сборка»). Не проверено до следующего запуска Actions.
