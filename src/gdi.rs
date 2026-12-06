@@ -1,0 +1,186 @@
+//! Small GDI helpers: fonts, text, fills, clipboard, colours.
+
+use windows_sys::Win32::Foundation::{GlobalFree, HWND, RECT, SIZE};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW};
+
+/// 0x00BBGGRR from #RRGGBB.
+pub const fn rgb(v: u32) -> u32 {
+    ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF)
+}
+
+pub fn scale(v: i32, dpi: i32) -> i32 {
+    (v * dpi + 48) / 96
+}
+
+pub fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
+    RECT { left: l, top: t, right: r, bottom: b }
+}
+
+pub fn in_rect(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+pub fn fill(dc: HDC, r: &RECT, color: u32) {
+    unsafe {
+        let b = CreateSolidBrush(color);
+        FillRect(dc, r, b);
+        DeleteObject(b);
+    }
+}
+
+/// One-pixel frame.
+pub fn frame(dc: HDC, r: &RECT, color: u32) {
+    unsafe {
+        let b = CreateSolidBrush(color);
+        FrameRect(dc, r, b);
+        DeleteObject(b);
+    }
+}
+
+pub fn screen_dpi() -> i32 {
+    unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        let dpi = GetDeviceCaps(dc, LOGPIXELSY as _);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        if dpi > 0 { dpi } else { 96 }
+    }
+}
+
+/// The Windows message font (face name, height in pixels at the screen DPI).
+pub fn message_font() -> (String, i32) {
+    let mut ncm: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as *mut _, 0) };
+    if ok == 0 {
+        return ("Segoe UI".into(), -12);
+    }
+    let lf = &ncm.lfMessageFont;
+    let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(32);
+    (String::from_utf16_lossy(&lf.lfFaceName[..end]), lf.lfHeight)
+}
+
+/// Font height in pixels for a size in points.
+pub fn pt_to_px(pt: i32, dpi: i32) -> i32 {
+    -((pt * dpi + 36) / 72)
+}
+
+pub fn make_font(face: &str, height: i32, weight: i32, underline: bool) -> HFONT {
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfHeight = height;
+    lf.lfWeight = weight;
+    lf.lfUnderline = underline as u8;
+    lf.lfCharSet = DEFAULT_CHARSET as _;
+    lf.lfOutPrecision = OUT_DEFAULT_PRECIS as _;
+    lf.lfClipPrecision = CLIP_DEFAULT_PRECIS as _;
+    lf.lfQuality = CLEARTYPE_QUALITY as _;
+    for (i, c) in face.encode_utf16().take(31).enumerate() {
+        lf.lfFaceName[i] = c;
+    }
+    unsafe { CreateFontIndirectW(&lf) }
+}
+
+pub fn text_width(dc: HDC, s: &str) -> i32 {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut sz = SIZE { cx: 0, cy: 0 };
+    unsafe { GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut sz) };
+    sz.cx
+}
+
+pub fn line_height(dc: HDC) -> i32 {
+    let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
+    unsafe { GetTextMetricsW(dc, &mut tm) };
+    tm.tmHeight.max(1)
+}
+
+pub const WRAP: u32 = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_EXPANDTABS;
+pub const LINE: u32 = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
+
+pub fn draw_text(dc: HDC, s: &str, r: &RECT, flags: u32) {
+    let mut w: Vec<u16> = s.encode_utf16().collect();
+    let mut r = *r;
+    unsafe { DrawTextW(dc, w.as_mut_ptr(), w.len() as i32, &mut r, flags) };
+}
+
+/// Height of wrapped text in `width` pixels.
+pub fn text_height(dc: HDC, s: &str, width: i32) -> i32 {
+    if s.is_empty() {
+        return line_height(dc);
+    }
+    let mut w: Vec<u16> = s.encode_utf16().collect();
+    let mut r = rect(0, 0, width.max(1), 0);
+    unsafe { DrawTextW(dc, w.as_mut_ptr(), w.len() as i32, &mut r, WRAP | DT_CALCRECT) };
+    (r.bottom - r.top).max(line_height(dc))
+}
+
+pub fn set_clipboard(hwnd: HWND, text: &str) {
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if !h.is_null() {
+            let p = GlobalLock(h) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                GlobalUnlock(h);
+                if SetClipboardData(CF_UNICODETEXT as u32, h).is_null() {
+                    GlobalFree(h);
+                }
+            } else {
+                GlobalFree(h);
+            }
+        }
+        CloseClipboard();
+    }
+}
+
+/// Colours of the interface (COLORREF, 0x00BBGGRR).
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub back: u32,
+    pub text: u32,
+    pub dim: u32,
+    pub line: u32,
+    pub bar: u32,
+    pub accent: u32,
+    pub link: u32,
+    pub boxed: u32,
+    pub head: u32,
+    pub hover: u32,
+    pub found: u32,
+}
+
+pub const LIGHT: Palette = Palette {
+    back: rgb(0xFFFFFF),
+    text: rgb(0x1A1A1A),
+    dim: rgb(0x6B6B6B),
+    line: rgb(0xE1E1E1),
+    bar: rgb(0xF3F3F3),
+    accent: rgb(0x0067C0),
+    link: rgb(0x0067C0),
+    boxed: rgb(0xF8F8F8),
+    head: rgb(0xF0F0F0),
+    hover: rgb(0xE6E6E6),
+    found: rgb(0xFFE58A),
+};
+
+pub const DARK: Palette = Palette {
+    back: rgb(0x202020),
+    text: rgb(0xE6E6E6),
+    dim: rgb(0xA0A0A0),
+    line: rgb(0x3A3A3A),
+    bar: rgb(0x2B2B2B),
+    accent: rgb(0x4CC2FF),
+    link: rgb(0x6CB8FF),
+    boxed: rgb(0x272727),
+    head: rgb(0x2D2D2D),
+    hover: rgb(0x3A3A3A),
+    found: rgb(0x6B5A1E),
+};

@@ -1,0 +1,27 @@
+//! FontLister — Total Commander Lister plugin (WLX) to view font files.
+//! Font reading (`font`), settings and translations are platform independent
+//! and tested on any system; the window code is Windows only.
+
+pub mod config;
+pub mod font;
+pub mod i18n;
+pub mod inifile;
+pub mod paths;
+
+#[cfg(windows)]
+#[macro_use]
+mod log;
+#[cfg(windows)]
+mod gdi;
+#[cfg(windows)]
+mod info_page;
+#[cfg(windows)]
+mod ini;
+#[cfg(windows)]
+mod keyhook;
+#[cfg(windows)]
+mod plugin;
+#[cfg(windows)]
+mod viewer;
+#[cfg(windows)]
+mod wide;

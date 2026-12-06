@@ -1,0 +1,5 @@
+[plugininstall]
+description=FontLister: font file viewer (TTF, OTF, TTC, WOFF, WOFF2, FON, PFB, DFONT)
+type=wlx
+file=FontLister.wlx
+defaultdir=FontLister

@@ -1,0 +1,115 @@
+﻿; FontLister interface language file (UTF-8).
+; Use: copy this file to langs\<code>.lng (three letters, e.g. deu.lng),
+; write the translations after "=" and set [Preferences] Language=<code>
+; in FontLister.ini. Lines starting with ";" are comments.
+; An empty or missing text uses the built-in English.
+; %1, %2 = values inserted by the plugin. \n = line break.
+;
+; Language: English
+; Author:
+
+; --- Tabs ---
+; Specimen
+TabSpecimen=Specimen
+; Glyphs
+TabGlyphs=Glyphs
+; Coverage
+TabCoverage=Coverage
+; Info
+TabInfo=Info
+; Tester
+TabTester=Tester
+; Settings
+TabSettings=Settings
+; About
+TabAbout=About
+
+; --- Faces ---
+; Face %1 of %2
+FaceOf=Face %1 of %2
+
+; --- Info sections ---
+; General
+SecGeneral=General
+; Creator
+SecCreator=Creator
+; Legal
+SecLegal=Legal
+; Details
+SecDetails=Details
+; Tech Specs
+SecTechSpecs=Tech Specs
+
+; --- Info fields ---
+; Family
+Family=Family
+; Style
+Style=Style
+; Version
+Version=Version
+; Glyphs
+Glyphs=Glyphs
+; Faces
+Faces=Faces
+; Full name
+FullName=Full name
+; Postscript name
+PostscriptName=Postscript name
+; Creation date
+CreationDate=Creation date
+; Description
+Description=Description
+; Designer
+Designer=Designer
+; Manufacturer
+Manufacturer=Manufacturer
+; Vendor
+Vendor=Vendor
+; Designer URL
+DesignerUrl=Designer URL
+; Vendor URL
+VendorUrl=Vendor URL
+; Copyright
+Copyright=Copyright
+; Trademark
+Trademark=Trademark
+; License URL
+LicenseUrl=License URL
+; License
+License=License
+; Embedding
+Embedding=Embedding
+; Format
+Format=Format
+; Kerning
+Kerning=Kerning
+; OpenType Features
+Features=OpenType Features
+; Language Support
+Languages=Language Support
+; Yes
+Yes=Yes
+; No
+No=No
+
+; --- Context menu ---
+; Copy Value
+CopyValue=Copy Value
+; Copy Row
+CopyRow=Copy Row
+; Copy Section
+CopySection=Copy Section
+; Copy All
+CopyAll=Copy All
+; Open Link
+OpenLink=Open Link
+
+; --- Messages ---
+; This tab is not ready yet.
+NotReady=This tab is not ready yet.
+; Unable to read the font: %1
+ErrLoad=Unable to read the font: %1
+
+; --- About ---
+; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType.
+AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType.

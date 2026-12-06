@@ -1,0 +1,149 @@
+//! Tests on the fonts of this machine (skipped when a file is missing).
+
+use super::*;
+use model::{InfoDoc, Item};
+
+fn field(doc: &InfoDoc, label: &str) -> Option<String> {
+    doc.sections.iter().flat_map(|s| &s.items).find_map(|i| match i {
+        Item::Field(f) if f.label == label => Some(f.value.clone()),
+        _ => None,
+    })
+}
+
+fn try_load(p: &str) -> Option<FontFile> {
+    let p = Path::new(p);
+    if !p.exists() {
+        eprintln!("skip: {} not found", p.display());
+        return None;
+    }
+    Some(load(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
+}
+
+#[test]
+fn detect_kinds() {
+    assert_eq!(detect(b"\0\x01\0\0xxxx", "ttf"), Some(Kind::Sfnt));
+    assert_eq!(detect(b"OTTOxxxx", "otf"), Some(Kind::Sfnt));
+    assert_eq!(detect(b"ttcfxxxx", "ttc"), Some(Kind::Collection));
+    assert_eq!(detect(b"wOF2xxxx", "woff2"), Some(Kind::Woff2));
+    assert_eq!(detect(b"\x80\x01xxxxxx", "pfb"), Some(Kind::Type1));
+    assert_eq!(detect(b"MZxxxxxx", "fon"), Some(Kind::WinFont));
+    assert_eq!(detect(&pfm::build("A", "B"), "pfm"), Some(Kind::Pfm));
+    assert_eq!(detect(b"hello world", "txt"), None);
+}
+
+/// A tiny Windows FNT 2.0 raster font: two 8×8 glyphs (A, B), charset 204.
+fn build_fnt() -> Vec<u8> {
+    let mut d = vec![0u8; 118];
+    let put16 = |d: &mut Vec<u8>, at: usize, v: u16| d[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |d: &mut Vec<u8>, at: usize, v: u32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    put16(&mut d, 0, 0x0200);
+    d[6..6 + 12].copy_from_slice(b"(c) Test FNT");
+    put16(&mut d, 68, 10); // points
+    put16(&mut d, 70, 96);
+    put16(&mut d, 72, 96);
+    put16(&mut d, 74, 7); // ascent
+    put16(&mut d, 83, 700); // weight
+    d[85] = 204; // Cyrillic
+    put16(&mut d, 86, 8);
+    put16(&mut d, 88, 8);
+    put16(&mut d, 91, 8);
+    put16(&mut d, 93, 8);
+    d[95] = b'A';
+    d[96] = b'B';
+    put16(&mut d, 99, 2);
+    // Char table: 3 entries (A, B, sentinel) of width + offset.
+    let table = 118;
+    let face = table + 3 * 4;
+    let bits = face + 8;
+    for i in 0..3u16 {
+        d.extend_from_slice(&8u16.to_le_bytes());
+        d.extend_from_slice(&((bits + i as usize * 8) as u16).to_le_bytes());
+    }
+    d.extend_from_slice(b"TestFnt\0");
+    d.extend_from_slice(&[0x18, 0x24, 0x42, 0x7E, 0x42, 0x42, 0x42, 0x00]);
+    d.extend_from_slice(&[0x7C, 0x42, 0x7C, 0x42, 0x42, 0x42, 0x7C, 0x00]);
+    put32(&mut d, 105, face as u32);
+    put32(&mut d, 113, bits as u32);
+    let n = d.len() as u32;
+    put32(&mut d, 2, n);
+    d
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("fontlister-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn fnt_through_freetype() {
+    let d = build_fnt();
+    assert_eq!(detect(&d, "fnt"), Some(Kind::WinFont));
+    let f = load_bytes(Path::new("x.fnt"), d, Kind::WinFont).expect("FreeType opens the FNT");
+    let doc = f.info(0);
+    assert_eq!(doc.title, "TestFnt Bold");
+    assert_eq!(field(&doc, "Copyright").as_deref(), Some("(c) Test FNT"));
+    assert_eq!(field(&doc, "Format").as_deref(), Some("Windows FNT (raster)"));
+    assert_eq!(field(&doc, "Language Support").as_deref(), Some("Cyrillic"));
+    assert_eq!(field(&doc, "dfWeight").as_deref(), Some("700 Bold"));
+    assert_eq!(field(&doc, "dfPixWidth, dfPixHeight").as_deref(), Some("8, 8"));
+}
+
+const DEJAVU: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+
+#[test]
+fn truetype_fields() {
+    let Some(f) = try_load(DEJAVU) else { return };
+    let doc = f.info(0);
+    // Values checked with fontTools 4 (TTFont) on the same file.
+    assert_eq!(doc.title, "DejaVu Sans Book");
+    assert_eq!(field(&doc, "Family").as_deref(), Some("DejaVu Sans"));
+    assert_eq!(field(&doc, "Glyphs").as_deref(), Some("6253"));
+    assert_eq!(field(&doc, "Kerning").as_deref(), Some("Yes"));
+    assert!(field(&doc, "OpenType Features").unwrap().starts_with("RQD aalt case"));
+    assert_eq!(field(&doc, "Format").as_deref(), Some("OpenType (TrueType)"));
+    assert_eq!(field(&doc, "Embedding").as_deref(), Some("Installable"));
+}
+
+#[test]
+fn dfont_with_two_fonts() {
+    let Ok(ttf) = std::fs::read(DEJAVU) else { return };
+    let file = dfont::build(&[&ttf, &ttf]);
+    assert_eq!(detect(&file, "dfont"), Some(Kind::Dfont));
+    let f = load_bytes(Path::new("x.dfont"), file, Kind::Dfont).unwrap();
+    assert_eq!(f.face_count(), 2);
+    let doc = f.info(1);
+    assert_eq!(doc.title, "DejaVu Sans Book");
+    assert_eq!(field(&doc, "Faces").as_deref(), Some("2"));
+    assert!(field(&doc, "Format").unwrap().ends_with("in Mac DFONT"));
+}
+
+#[test]
+fn pfm_finds_its_pfb() {
+    let pfb = "/usr/share/fonts/X11/Type1/C059-Roman.pfb";
+    let Ok(font) = std::fs::read(pfb) else { return };
+    let dir = temp_dir("pfm");
+    std::fs::write(dir.join("C059.PFB"), font).unwrap();
+    std::fs::write(dir.join("c059.pfm"), pfm::build("C059 Win", "C059-Roman")).unwrap();
+    let f = load(&dir.join("c059.pfm")).unwrap();
+    let doc = f.info(0);
+    assert_eq!(field(&doc, "Format").as_deref(), Some("PostScript Type 1"));
+    assert_eq!(field(&doc, "Family").as_deref(), Some("C059"));
+    assert_eq!(field(&doc, "Windows face name").as_deref(), Some("C059 Win"));
+    // Without the PFB: metrics only.
+    std::fs::remove_file(dir.join("C059.PFB")).unwrap();
+    let doc = load(&dir.join("c059.pfm")).unwrap().info(0);
+    assert_eq!(field(&doc, "Family").as_deref(), Some("C059 Win"));
+    assert!(field(&doc, "Format").unwrap().contains("metrics only"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn collection_faces() {
+    let Some(f) = try_load("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") else { return };
+    assert_eq!(f.face_count(), 10);
+    let names = f.face_names();
+    assert_eq!(names.len(), 10);
+    assert!(field(&f.info(0), "Format").unwrap().ends_with("in OpenType Collection"));
+}

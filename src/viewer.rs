@@ -1,0 +1,927 @@
+//! The Lister child window: tab bar, face menu, pages, keys, theme, settings.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_INFO, TABS, UiTheme};
+use crate::font::{self, FontFile, model::InfoDoc};
+use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
+use crate::i18n::{tr, trf};
+use crate::info_page::{self, Fonts, Layout};
+use crate::ini::{self, Store};
+use crate::keyhook;
+use crate::plugin::*;
+use crate::wide::wide;
+
+const CLASS_NAME: &str = "FontListerWindow";
+static LIVE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+
+const CMD_COPY_VALUE: usize = 1;
+const CMD_COPY_ROW: usize = 2;
+const CMD_COPY_SECTION: usize = 3;
+const CMD_COPY_ALL: usize = 4;
+const CMD_OPEN_LINK: usize = 5;
+const CMD_FACE_BASE: usize = 1000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hover {
+    None,
+    Tab(usize),
+    Face,
+    Block(usize),
+}
+
+struct Viewer {
+    hwnd: HWND,
+    vbar: HWND,
+    store: Store,
+    settings: Settings,
+    dark: bool,
+    pal: Palette,
+    dpi: i32,
+    file: FontFile,
+    face: usize,
+    doc: InfoDoc,
+    tab: usize,
+    fonts: Fonts,
+    bar_h: i32,
+    tab_rects: Vec<RECT>,
+    face_rect: Option<RECT>,
+    layout: Layout,
+    top: i32,
+    hover: Hover,
+    tracking_leave: bool,
+    found: Option<usize>,
+    wheel_rest: i32,
+}
+
+// ---------------------------------------------------------------------------
+// Window pointer
+
+#[cfg(target_pointer_width = "64")]
+unsafe fn set_ptr(hwnd: HWND, p: *mut Viewer) {
+    unsafe { SetWindowLongPtrW(hwnd, 0, p as isize) };
+}
+#[cfg(target_pointer_width = "64")]
+unsafe fn get_ptr(hwnd: HWND) -> *mut Viewer {
+    unsafe { GetWindowLongPtrW(hwnd, 0) as *mut Viewer }
+}
+#[cfg(target_pointer_width = "32")]
+unsafe fn set_ptr(hwnd: HWND, p: *mut Viewer) {
+    unsafe { SetWindowLongW(hwnd, 0, p as i32) };
+}
+#[cfg(target_pointer_width = "32")]
+unsafe fn get_ptr(hwnd: HWND) -> *mut Viewer {
+    unsafe { GetWindowLongW(hwnd, 0) as usize as *mut Viewer }
+}
+
+fn viewer_of(hwnd: HWND) -> Option<&'static mut Viewer> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if String::from_utf16_lossy(&buf[..n.max(0) as usize]) != CLASS_NAME {
+        return None;
+    }
+    let p = unsafe { get_ptr(hwnd) };
+    if p.is_null() { None } else { Some(unsafe { &mut *p }) }
+}
+
+fn ensure_class() -> bool {
+    let name = wide(CLASS_NAME);
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: std::mem::size_of::<usize>() as i32,
+        hInstance: ini::module_handle(),
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: name.as_ptr(),
+        hIconSm: std::ptr::null_mut(),
+    };
+    // ERROR_CLASS_ALREADY_EXISTS (1410) is fine: another Lister window is open.
+    unsafe { RegisterClassExW(&wc) != 0 || windows_sys::Win32::Foundation::GetLastError() == 1410 }
+}
+
+fn release_class() {
+    if LIVE_WINDOWS.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let name = wide(CLASS_NAME);
+        unsafe { UnregisterClassW(name.as_ptr(), ini::module_handle()) };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entry points used by plugin.rs
+
+pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
+    let store = Store::locate();
+    let settings = store.load();
+    crate::log::set_enabled(settings.debug_log);
+    ini::load_language(&settings.language);
+
+    // A file we cannot read goes back to Lister (other plugins, own viewer).
+    let file = match font::load(path) {
+        Ok(f) => f,
+        Err(e) => {
+            dlog!("load {} failed: {e}", path.display());
+            return None;
+        }
+    };
+
+    if !ensure_class() {
+        return None;
+    }
+    let mut pr = rect(0, 0, 0, 0);
+    unsafe { GetClientRect(parent, &mut pr) };
+    let name = wide(CLASS_NAME);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            name.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            0,
+            0,
+            pr.right - pr.left,
+            pr.bottom - pr.top,
+            parent,
+            std::ptr::null_mut(),
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        if LIVE_WINDOWS.load(Ordering::SeqCst) == 0 {
+            let name = wide(CLASS_NAME);
+            unsafe { UnregisterClassW(name.as_ptr(), ini::module_handle()) };
+        }
+        return None;
+    }
+    LIVE_WINDOWS.fetch_add(1, Ordering::SeqCst);
+    keyhook::add();
+
+    let sb = wide("SCROLLBAR");
+    let vbar = unsafe {
+        CreateWindowExW(
+            0,
+            sb.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | SBS_VERT as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            std::ptr::null_mut(),
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+
+    let dark = resolve_dark(&settings, show_flags);
+    let tab = settings.tab;
+    let doc = file.info(0);
+    let v = Box::new(Viewer {
+        hwnd,
+        vbar,
+        store,
+        dark,
+        pal: if dark { DARK } else { LIGHT },
+        dpi: gdi::screen_dpi(),
+        file,
+        face: 0,
+        doc,
+        tab,
+        fonts: Fonts {
+            ui: std::ptr::null_mut(),
+            bold: std::ptr::null_mut(),
+            link: std::ptr::null_mut(),
+            section: std::ptr::null_mut(),
+            title: std::ptr::null_mut(),
+        },
+        settings,
+        bar_h: 0,
+        tab_rects: Vec::new(),
+        face_rect: None,
+        layout: Layout::default(),
+        top: 0,
+        hover: Hover::None,
+        tracking_leave: false,
+        found: None,
+        wheel_rest: 0,
+    });
+    let p = Box::into_raw(v);
+    unsafe { set_ptr(hwnd, p) };
+    let v = unsafe { &mut *p };
+    v.make_fonts();
+    v.apply_scrollbar_theme();
+    v.relayout();
+    Some(hwnd)
+}
+
+pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
+    let Some(v) = viewer_of(hwnd) else { return false };
+    let file = match font::load(path) {
+        Ok(f) => f,
+        Err(e) => {
+            dlog!("load_next {} failed: {e}", path.display());
+            return false;
+        }
+    };
+    v.file = file;
+    v.face = 0;
+    v.doc = v.file.info(0);
+    v.top = 0;
+    v.found = None;
+    if v.settings.ui_theme == UiTheme::Tc {
+        v.set_dark(resolve_dark(&v.settings, show_flags));
+    }
+    v.relayout();
+    true
+}
+
+pub fn close(hwnd: HWND) {
+    let ours = viewer_of(hwnd).is_some();
+    unsafe { DestroyWindow(hwnd) };
+    if ours {
+        keyhook::remove();
+        release_class();
+    }
+}
+
+/// Keyboard hook: plugin shortcuts that Lister / TC would take first.
+pub fn hook_key(vk: u16) -> bool {
+    let Some(v) = viewer_of(unsafe { GetFocus() }) else { return false };
+    let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+    let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+    let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    dlog!("key vk={vk:#04x} ctrl={ctrl} alt={alt} shift={shift}");
+    if !ctrl || alt {
+        return false;
+    }
+    match vk {
+        VK_TAB => {
+            let n = TABS.len();
+            v.set_tab(if shift { (v.tab + n - 1) % n } else { (v.tab + 1) % n });
+            true
+        }
+        VK_NEXT | VK_PRIOR if v.file.face_count() > 1 => {
+            let n = v.file.face_count();
+            v.set_face(if vk == VK_NEXT { (v.face + 1) % n } else { (v.face + n - 1) % n });
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
+    let Some(v) = viewer_of(hwnd) else { return false };
+    if v.tab != TAB_INFO || needle.is_empty() {
+        return false;
+    }
+    let case = params & LCS_MATCHCASE != 0;
+    let fold = |s: &str| if case { s.to_string() } else { s.to_lowercase() };
+    let needle = fold(needle);
+    let n = v.layout.blocks.len();
+    let back = params & LCS_BACKWARDS != 0;
+    let start = match (params & LCS_FINDFIRST != 0, v.found) {
+        (false, Some(f)) => Some(f),
+        _ => None,
+    };
+    let order: Vec<usize> = if back {
+        let from = start.unwrap_or(n);
+        (0..from).rev().collect()
+    } else {
+        let from = start.map(|f| f + 1).unwrap_or(0);
+        (from..n).collect()
+    };
+    for i in order {
+        if fold(&info_page::block_text(&v.doc, &v.layout.blocks[i])).contains(&needle) {
+            v.found = Some(i);
+            let b = &v.layout.blocks[i];
+            let view_h = v.page().bottom - v.page().top;
+            if b.y < v.top || b.y + b.h > v.top + view_h {
+                v.scroll_to(b.y - view_h / 3);
+            }
+            v.invalidate();
+            return true;
+        }
+    }
+    false
+}
+
+pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
+    let Some(v) = viewer_of(hwnd) else { return false };
+    match cmd {
+        LC_COPY => {
+            gdi::set_clipboard(v.hwnd, &v.doc.to_text());
+            true
+        }
+        LC_NEWPARAMS => {
+            if v.settings.ui_theme == UiTheme::Tc {
+                v.set_dark(param & LCP_DARKMODE != 0);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn resolve_dark(settings: &Settings, show_flags: i32) -> bool {
+    match settings.ui_theme {
+        UiTheme::Light => false,
+        UiTheme::Dark => true,
+        UiTheme::Tc => show_flags & LCP_DARKMODE != 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+impl Viewer {
+    fn make_fonts(&mut self) {
+        self.delete_fonts();
+        let (sys_face, sys_h) = gdi::message_font();
+        let face = if self.settings.ui_font.is_empty() { sys_face } else { self.settings.ui_font.clone() };
+        let h = if self.settings.ui_font_size > 0 { gdi::pt_to_px(self.settings.ui_font_size, self.dpi) } else { sys_h };
+        self.fonts = Fonts {
+            ui: make_font(&face, h, FW_NORMAL as i32, false),
+            bold: make_font(&face, h, FW_SEMIBOLD as i32, false),
+            link: make_font(&face, h, FW_NORMAL as i32, true),
+            section: make_font(&face, h * 23 / 20, FW_SEMIBOLD as i32, false),
+            title: make_font(&face, gdi::pt_to_px(self.settings.info_title_size, self.dpi), FW_SEMIBOLD as i32, false),
+        };
+        self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
+    }
+
+    fn delete_fonts(&mut self) {
+        for f in [self.fonts.ui, self.fonts.bold, self.fonts.link, self.fonts.section, self.fonts.title] {
+            if !f.is_null() {
+                unsafe { DeleteObject(f) };
+            }
+        }
+    }
+
+    fn client(&self) -> RECT {
+        let mut c = rect(0, 0, 0, 0);
+        unsafe { GetClientRect(self.hwnd, &mut c) };
+        c
+    }
+
+    fn sb_width(&self) -> i32 {
+        unsafe { GetSystemMetrics(SM_CXVSCROLL) }
+    }
+
+    fn needs_bar(&self) -> bool {
+        let c = self.client();
+        self.tab == TAB_INFO && self.layout.height > c.bottom - self.bar_h
+    }
+
+    /// The page area under the tab bar (without the scroll bar).
+    fn page(&self) -> RECT {
+        let c = self.client();
+        let right = if self.needs_bar() { c.right - self.sb_width() } else { c.right };
+        rect(0, self.bar_h, right.max(0), c.bottom.max(self.bar_h))
+    }
+
+    fn invalidate(&self) {
+        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+    }
+
+    /// Tab rectangles, face button, Info layout, scroll bar.
+    fn relayout(&mut self) {
+        let c = self.client();
+        let dc = unsafe { GetDC(self.hwnd) };
+        let old = unsafe { SelectObject(dc, self.fonts.ui) };
+        let pad = scale(14, self.dpi);
+        let mut x = scale(8, self.dpi);
+        self.tab_rects = TABS
+            .iter()
+            .map(|(_, key)| {
+                let w = text_width(dc, &tr(key)) + 2 * pad;
+                let r = rect(x, 0, x + w, self.bar_h);
+                x += w;
+                r
+            })
+            .collect();
+        self.face_rect = (self.file.face_count() > 1).then(|| {
+            let w = text_width(dc, &self.face_label()) + 2 * pad;
+            rect((c.right - w - scale(8, self.dpi)).max(x), 0, c.right - scale(8, self.dpi), self.bar_h)
+        });
+        // Layout for the width without a scroll bar; if the page is taller
+        // than the window, again for the width with the bar.
+        let page_h = c.bottom - self.bar_h;
+        let mut width = c.right;
+        self.layout = info_page::build(dc, &self.doc, &self.fonts, width, self.dpi);
+        if self.layout.height > page_h {
+            width = c.right - self.sb_width();
+            self.layout = info_page::build(dc, &self.doc, &self.fonts, width, self.dpi);
+        }
+        unsafe {
+            SelectObject(dc, old);
+            ReleaseDC(self.hwnd, dc);
+        }
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    fn face_label(&self) -> String {
+        format!("{}  \u{25BE}", trf("FaceOf", &[&(self.face + 1).to_string(), &self.file.face_count().to_string()]))
+    }
+
+    fn update_scrollbar(&mut self) {
+        let c = self.client();
+        let page_h = (c.bottom - self.bar_h).max(0);
+        let max_top = (self.layout.height - page_h).max(0);
+        self.top = self.top.clamp(0, max_top);
+        let show = self.needs_bar();
+        unsafe {
+            if show {
+                let w = self.sb_width();
+                MoveWindow(self.vbar, c.right - w, self.bar_h, w, page_h, 1);
+                let si = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                    nMin: 0,
+                    nMax: self.layout.height - 1,
+                    nPage: page_h as u32,
+                    nPos: self.top,
+                    nTrackPos: 0,
+                };
+                SetScrollInfo(self.vbar, SB_CTL, &si, 1);
+            }
+            ShowWindow(self.vbar, if show { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+
+    fn scroll_to(&mut self, top: i32) {
+        let page_h = self.page().bottom - self.page().top;
+        let top = top.clamp(0, (self.layout.height - page_h).max(0));
+        if top != self.top {
+            self.top = top;
+            self.update_scrollbar();
+            self.invalidate();
+        }
+    }
+
+    fn line_step(&self) -> i32 {
+        (-gdi::message_font().1).max(12) * 3 / 2
+    }
+
+    fn set_tab(&mut self, tab: usize) {
+        if tab != self.tab && tab < TABS.len() {
+            self.tab = tab;
+            self.update_scrollbar();
+            self.invalidate();
+        }
+    }
+
+    fn set_face(&mut self, face: usize) {
+        if face != self.face && face < self.file.face_count() {
+            self.face = face;
+            self.doc = self.file.info(face);
+            self.top = 0;
+            self.found = None;
+            self.relayout();
+        }
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        if dark != self.dark {
+            self.dark = dark;
+            self.pal = if dark { DARK } else { LIGHT };
+            self.apply_scrollbar_theme();
+            self.invalidate();
+        }
+    }
+
+    /// System scroll bar; dark: the per-window "DarkMode_Explorer" theme.
+    fn apply_scrollbar_theme(&self) {
+        let theme = wide(if self.dark { "DarkMode_Explorer" } else { "Explorer" });
+        unsafe {
+            SetWindowTheme(self.vbar, theme.as_ptr(), std::ptr::null());
+            InvalidateRect(self.vbar, std::ptr::null(), 1);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if self.tab != self.settings.tab {
+            self.store.set(SEC_CACHE, KEY_TAB, TABS[self.tab].0);
+        }
+    }
+
+    // -- drawing --
+
+    fn paint(&mut self, dc: HDC) {
+        let c = self.client();
+        let (w, h) = (c.right.max(1), c.bottom.max(1));
+        unsafe {
+            let mem = CreateCompatibleDC(dc);
+            let bmp = CreateCompatibleBitmap(dc, w, h);
+            let old_bmp = SelectObject(mem, bmp);
+            SetBkMode(mem, TRANSPARENT as _);
+            fill(mem, &c, self.pal.back);
+            self.paint_bar(mem);
+            let page = self.page();
+            let save = SaveDC(mem);
+            IntersectClipRect(mem, page.left, page.top, page.right, page.bottom);
+            match self.tab {
+                TAB_INFO => {
+                    let hover = match self.hover {
+                        Hover::Block(b) => Some(b),
+                        _ => None,
+                    };
+                    info_page::paint(mem, &self.doc, &self.layout, &self.fonts, &self.pal, self.dpi, &page, self.top, hover, self.found);
+                }
+                TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
+                _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
+            }
+            RestoreDC(mem, save);
+            BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+        }
+    }
+
+    fn paint_bar(&self, dc: HDC) {
+        let c = self.client();
+        let bar = rect(0, 0, c.right, self.bar_h);
+        fill(dc, &bar, self.pal.bar);
+        fill(dc, &rect(0, self.bar_h - 1, c.right, self.bar_h), self.pal.line);
+        let line = scale(2, self.dpi).max(2);
+        unsafe {
+            let old = SelectObject(dc, self.fonts.ui);
+            for (i, r) in self.tab_rects.iter().enumerate() {
+                let selected = i == self.tab;
+                if !selected && self.hover == Hover::Tab(i) {
+                    fill(dc, &rect(r.left, r.top + line, r.right, r.bottom - 1), self.pal.hover);
+                }
+                if selected {
+                    let inset = scale(10, self.dpi);
+                    fill(dc, &rect(r.left + inset, r.bottom - line - 1, r.right - inset, r.bottom - 1), self.pal.accent);
+                }
+                SetTextColor(dc, if selected { self.pal.text } else { self.pal.dim });
+                SelectObject(dc, if selected { self.fonts.bold } else { self.fonts.ui });
+                draw_text(dc, &tr(TABS[i].1), r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            if let Some(r) = &self.face_rect {
+                if self.hover == Hover::Face {
+                    fill(dc, &rect(r.left, r.top + line, r.right, r.bottom - 1), self.pal.hover);
+                }
+                SelectObject(dc, self.fonts.ui);
+                SetTextColor(dc, self.pal.text);
+                draw_text(dc, &self.face_label(), r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            SelectObject(dc, old);
+        }
+    }
+
+    fn paint_message(&self, dc: HDC, page: &RECT, text: &str, color: u32) {
+        let pad = scale(24, self.dpi);
+        unsafe {
+            let old = SelectObject(dc, self.fonts.ui);
+            SetTextColor(dc, color);
+            let r = rect(page.left + pad, page.top + pad, page.right - pad, page.bottom - pad);
+            draw_text(dc, text, &r, gdi::WRAP);
+            SelectObject(dc, old);
+        }
+    }
+
+    // -- input --
+
+    /// Page coordinates of a window point (y includes the scroll).
+    fn page_y(&self, y: i32) -> i32 {
+        y - self.bar_h + self.top
+    }
+
+    fn hover_at(&self, x: i32, y: i32) -> Hover {
+        if y < self.bar_h {
+            if let Some(i) = self.tab_rects.iter().position(|r| in_rect(r, x, y)) {
+                return Hover::Tab(i);
+            }
+            if self.face_rect.as_ref().is_some_and(|r| in_rect(r, x, y)) {
+                return Hover::Face;
+            }
+            return Hover::None;
+        }
+        if self.tab != TAB_INFO || !in_rect(&self.page(), x, y) {
+            return Hover::None;
+        }
+        let Some(b) = info_page::hit(&self.layout, self.page_y(y)) else { return Hover::None };
+        let dc = unsafe { GetDC(self.hwnd) };
+        let link = info_page::over_link(&self.layout, &self.doc, b, x, dc, &self.fonts);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        let row = matches!(self.layout.blocks[b].kind, info_page::Kind::GridRow { .. });
+        if link || row { Hover::Block(b) } else { Hover::None }
+    }
+
+    fn is_link(&self, h: Hover) -> bool {
+        match h {
+            Hover::Block(b) => matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. }),
+            _ => false,
+        }
+    }
+
+    fn on_mouse_move(&mut self, x: i32, y: i32) {
+        if !self.tracking_leave {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe { TrackMouseEvent(&mut tme) };
+            self.tracking_leave = true;
+        }
+        let h = self.hover_at(x, y);
+        if h != self.hover {
+            self.hover = h;
+            self.invalidate();
+        }
+    }
+
+    fn on_click(&mut self, x: i32, y: i32) {
+        match self.hover_at(x, y) {
+            Hover::Tab(i) => self.set_tab(i),
+            Hover::Face => self.face_menu(),
+            h if self.is_link(h) => {
+                if let Hover::Block(b) = h {
+                    let blk = &self.layout.blocks[b];
+                    if let font::model::Item::Field(f) = &self.doc.sections[blk.sec].items[blk.item] {
+                        open_url(self.hwnd, &f.value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn face_menu(&mut self) {
+        let Some(r) = self.face_rect else { return };
+        let names = self.file.face_names();
+        unsafe {
+            let menu = CreatePopupMenu();
+            for (i, n) in names.iter().enumerate() {
+                let label = wide(&format!("{}  {}", i + 1, n.replace('&', "&&")));
+                let flags = MF_STRING | if i == self.face { MF_CHECKED } else { 0 };
+                AppendMenuW(menu, flags, CMD_FACE_BASE + i, label.as_ptr());
+            }
+            let mut pt = POINT { x: r.left, y: r.bottom };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            DestroyMenu(menu);
+            if cmd as usize >= CMD_FACE_BASE {
+                self.set_face(cmd as usize - CMD_FACE_BASE);
+            }
+        }
+    }
+
+    fn context_menu(&mut self, screen: Option<(i32, i32)>) {
+        if self.tab != TAB_INFO {
+            return;
+        }
+        let (sx, sy, cx, cy) = match screen {
+            Some((sx, sy)) => {
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe { ScreenToClient(self.hwnd, &mut pt) };
+                (sx, sy, pt.x, pt.y)
+            }
+            None => {
+                let mut pt = POINT { x: scale(16, self.dpi), y: self.bar_h + scale(16, self.dpi) };
+                unsafe { ClientToScreen(self.hwnd, &mut pt) };
+                (pt.x, pt.y, scale(16, self.dpi), self.bar_h + scale(16, self.dpi))
+            }
+        };
+        let block = if cy >= self.bar_h { info_page::hit(&self.layout, self.page_y(cy)) } else { None };
+        let copies = block.map(|b| info_page::copies(&self.layout, &self.doc, b, cx));
+        unsafe {
+            let menu = CreatePopupMenu();
+            let add = |id: usize, key: &str, on: bool| {
+                let t = wide(&tr(key));
+                AppendMenuW(menu, MF_STRING | if on { 0 } else { MF_GRAYED }, id, t.as_ptr());
+            };
+            let c = copies.as_ref();
+            add(CMD_COPY_VALUE, "CopyValue", c.is_some_and(|c| c.value.is_some()));
+            add(CMD_COPY_ROW, "CopyRow", c.is_some_and(|c| c.row.is_some()));
+            add(CMD_COPY_SECTION, "CopySection", c.is_some());
+            add(CMD_COPY_ALL, "CopyAll", true);
+            if c.is_some_and(|c| c.url.is_some()) {
+                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                add(CMD_OPEN_LINK, "OpenLink", true);
+            }
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, sx, sy, 0, self.hwnd, std::ptr::null());
+            DestroyMenu(menu);
+            let text = match cmd as usize {
+                CMD_COPY_VALUE => c.and_then(|c| c.value.clone()),
+                CMD_COPY_ROW => c.and_then(|c| c.row.clone()),
+                CMD_COPY_SECTION => c.map(|c| c.section.clone()),
+                CMD_COPY_ALL => Some(self.doc.to_text()),
+                CMD_OPEN_LINK => {
+                    if let Some(u) = c.and_then(|c| c.url.clone()) {
+                        open_url(self.hwnd, &u);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(t) = text {
+                gdi::set_clipboard(self.hwnd, &t);
+            }
+        }
+    }
+
+    fn on_key(&mut self, vk: u16) {
+        if self.tab != TAB_INFO {
+            return;
+        }
+        let page_h = self.page().bottom - self.page().top;
+        let step = self.line_step();
+        match vk {
+            VK_UP => self.scroll_to(self.top - step),
+            VK_DOWN => self.scroll_to(self.top + step),
+            VK_PRIOR => self.scroll_to(self.top - page_h + step),
+            VK_NEXT => self.scroll_to(self.top + page_h - step),
+            VK_HOME => self.scroll_to(0),
+            VK_END => self.scroll_to(i32::MAX / 2),
+            _ => {}
+        }
+    }
+
+    fn on_scroll(&mut self, code: i32) {
+        let page_h = self.page().bottom - self.page().top;
+        let step = self.line_step();
+        let top = match code as u32 {
+            x if x == SB_LINEUP as u32 => self.top - step,
+            x if x == SB_LINEDOWN as u32 => self.top + step,
+            x if x == SB_PAGEUP as u32 => self.top - page_h,
+            x if x == SB_PAGEDOWN as u32 => self.top + page_h,
+            x if x == SB_TOP as u32 => 0,
+            x if x == SB_BOTTOM as u32 => i32::MAX / 2,
+            x if x == SB_THUMBTRACK as u32 || x == SB_THUMBPOSITION as u32 => {
+                let mut si = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_TRACKPOS,
+                    nMin: 0,
+                    nMax: 0,
+                    nPage: 0,
+                    nPos: 0,
+                    nTrackPos: 0,
+                };
+                unsafe { GetScrollInfo(self.vbar, SB_CTL, &mut si) };
+                si.nTrackPos
+            }
+            _ => return,
+        };
+        self.scroll_to(top);
+    }
+
+    fn on_wheel(&mut self, delta: i32) {
+        if self.tab != TAB_INFO {
+            return;
+        }
+        self.wheel_rest += delta;
+        let notches = self.wheel_rest / 120;
+        self.wheel_rest %= 120;
+        if notches != 0 {
+            self.scroll_to(self.top - notches * self.line_step() * 2);
+        }
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.delete_fonts();
+    }
+}
+
+fn safe_url(url: &str) -> bool {
+    let l = url.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://")) && !url.contains(['"', '\'', '<', '>', ' '])
+}
+
+fn open_url(hwnd: HWND, url: &str) {
+    if !safe_url(url) {
+        return;
+    }
+    let op = wide("open");
+    let u = wide(url);
+    unsafe { ShellExecuteW(hwnd, op.as_ptr(), u.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
+fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
+    ((lparam & 0xFFFF) as u16 as i16 as i32, ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32)
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(hwnd, msg, wparam, lparam)));
+    match r {
+        Ok(Some(v)) => v,
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    match msg {
+        WM_ERASEBKGND => Some(1),
+        // Arrows only: character keys (N, P, …) stay with Lister.
+        WM_GETDLGCODE => Some(DLGC_WANTARROWS as LRESULT),
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = unsafe { std::mem::zeroed() };
+            let dc = unsafe { BeginPaint(hwnd, &mut ps) };
+            if let Some(v) = viewer_of(hwnd) {
+                v.paint(dc);
+            }
+            unsafe { EndPaint(hwnd, &ps) };
+            Some(0)
+        }
+        WM_SIZE => {
+            if let Some(v) = viewer_of(hwnd) {
+                v.relayout();
+            }
+            Some(0)
+        }
+        WM_VSCROLL => {
+            viewer_of(hwnd)?.on_scroll((wparam & 0xFFFF) as i32);
+            Some(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+            viewer_of(hwnd)?.on_wheel(delta);
+            Some(0)
+        }
+        WM_KEYDOWN => {
+            viewer_of(hwnd)?.on_key(wparam as u16);
+            Some(0)
+        }
+        WM_LBUTTONDOWN => {
+            unsafe { SetFocus(hwnd) };
+            let (x, y) = lparam_xy(lparam);
+            viewer_of(hwnd)?.on_click(x, y);
+            Some(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = lparam_xy(lparam);
+            viewer_of(hwnd)?.on_mouse_move(x, y);
+            Some(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            let v = viewer_of(hwnd)?;
+            v.tracking_leave = false;
+            if v.hover != Hover::None {
+                v.hover = Hover::None;
+                v.invalidate();
+            }
+            Some(0)
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) as u32 != HTCLIENT {
+                return None;
+            }
+            let v = viewer_of(hwnd)?;
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+            }
+            let h = v.hover_at(pt.x, pt.y);
+            let cursor = if v.is_link(h) { IDC_HAND } else { IDC_ARROW };
+            unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), cursor)) };
+            Some(1)
+        }
+        WM_CONTEXTMENU => {
+            let screen = if lparam == -1 { None } else { Some(lparam_xy(lparam)) };
+            viewer_of(hwnd)?.context_menu(screen);
+            Some(0)
+        }
+        WM_DESTROY => {
+            if let Some(v) = viewer_of(hwnd) {
+                v.save_settings();
+            }
+            None
+        }
+        WM_NCDESTROY => {
+            let p = unsafe { get_ptr(hwnd) };
+            if !p.is_null() {
+                unsafe {
+                    set_ptr(hwnd, std::ptr::null_mut());
+                    drop(Box::from_raw(p));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}

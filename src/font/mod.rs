@@ -1,0 +1,228 @@
+//! Font files: format detection, unpacking and the Info document.
+//! Platform independent, covered by tests.
+
+pub mod be;
+pub mod dfont;
+pub mod labels;
+pub mod legacy;
+pub mod model;
+pub mod pfm;
+pub mod sfnt;
+
+use std::path::{Path, PathBuf};
+
+use read_fonts::{FileRef, FontRef};
+
+use model::InfoDoc;
+use sfnt::Wrapper;
+
+/// The format of the file as found by its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// TrueType / OpenType, one font.
+    Sfnt,
+    /// TrueType / OpenType collection (TTC, OTC).
+    Collection,
+    Woff,
+    Woff2,
+    Dfont,
+    /// PostScript Type 1 (PFB binary, PFA text).
+    Type1,
+    /// Printer Font Metrics: shown with its PFB when one lies next to it.
+    Pfm,
+    /// Windows FON (several FNT in an executable) or one FNT.
+    WinFont,
+}
+
+pub fn detect(data: &[u8], ext: &str) -> Option<Kind> {
+    let head = data.get(..4)?;
+    match head {
+        [0, 1, 0, 0] | b"true" | b"OTTO" | b"typ1" => return Some(Kind::Sfnt),
+        b"ttcf" => return Some(Kind::Collection),
+        b"wOFF" => return Some(Kind::Woff),
+        b"wOF2" => return Some(Kind::Woff2),
+        _ => {}
+    }
+    if data[0] == 0x80 && data[1] == 0x01 || data.starts_with(b"%!PS-AdobeFont") || data.starts_with(b"%!FontType1") {
+        return Some(Kind::Type1);
+    }
+    if data.starts_with(b"MZ") {
+        return Some(Kind::WinFont);
+    }
+    let ext = ext.to_ascii_lowercase();
+    if pfm::looks_like(data) && ext != "fnt" {
+        return Some(Kind::Pfm);
+    }
+    // FNT: version 0x0200 or 0x0300, dfSize close to the file size.
+    let ver = u16::from_le_bytes([data[0], data[1]]);
+    let size = u32::from_le_bytes([data[2], data[3], *data.get(4)?, *data.get(5)?]) as usize;
+    if (ver == 0x0200 || ver == 0x0300 || ver == 0x0100) && size <= data.len() + 16 && size >= 118 {
+        return Some(Kind::WinFont);
+    }
+    if dfont::looks_like(data) {
+        return Some(Kind::Dfont);
+    }
+    None
+}
+
+/// The faces of a file, ready to show.
+pub enum Faces {
+    /// sfnt data (one font or a collection) and how it was wrapped.
+    Sfnt { data: Vec<u8>, wrapper: Wrapper, count: usize, otc: bool },
+    /// DFONT: one sfnt per resource.
+    Many { fonts: Vec<Vec<u8>> },
+    /// Read with FreeType.
+    Legacy { faces: Vec<legacy::LegacyFace>, container: String, pfm: Option<pfm::Pfm> },
+}
+
+pub struct FontFile {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub faces: Faces,
+}
+
+impl FontFile {
+    pub fn face_count(&self) -> usize {
+        match &self.faces {
+            Faces::Sfnt { count, .. } => *count,
+            Faces::Many { fonts } => fonts.len(),
+            Faces::Legacy { faces, .. } => faces.len(),
+        }
+    }
+
+    /// Info document for face `index` (0-based).
+    pub fn info(&self, index: usize) -> InfoDoc {
+        let count = self.face_count();
+        let index = index.min(count.saturating_sub(1));
+        match &self.faces {
+            Faces::Sfnt { data, wrapper, otc, .. } => match FontRef::from_index(data, index as u32) {
+                Ok(f) => sfnt::info(&f, *wrapper, *otc, count),
+                Err(e) => broken(&e.to_string()),
+            },
+            Faces::Many { fonts } => match FontRef::new(&fonts[index]) {
+                Ok(f) => sfnt::info(&f, Wrapper::Dfont, false, count),
+                Err(e) => broken(&e.to_string()),
+            },
+            Faces::Legacy { faces, container, pfm } => legacy::info(faces, index, container, pfm.as_ref()),
+        }
+    }
+
+    /// Short names of all faces, for the face menu.
+    pub fn face_names(&self) -> Vec<String> {
+        (0..self.face_count())
+            .map(|i| {
+                let doc = self.info(i);
+                if doc.title.is_empty() { format!("#{}", i + 1) } else { doc.title }
+            })
+            .collect()
+    }
+}
+
+fn broken(msg: &str) -> InfoDoc {
+    let mut s = model::Section::new(crate::i18n::tr("SecGeneral"));
+    s.note(crate::i18n::trf("ErrLoad", &[msg]));
+    InfoDoc { title: String::new(), sections: vec![s] }
+}
+
+/// Number of fonts in sfnt data (1 for a single font), None if unreadable.
+fn sfnt_count(data: &[u8]) -> Option<usize> {
+    match FileRef::new(data).ok()? {
+        FileRef::Font(_) => Some(1),
+        FileRef::Collection(c) => Some(c.len() as usize).filter(|&n| n > 0),
+    }
+}
+
+/// Is any face of the collection CFF-based (OTC rather than TTC)?
+fn is_otc(data: &[u8]) -> bool {
+    FileRef::new(data).ok().is_some_and(|f| {
+        f.fonts().flatten().any(|font| font.table_data(read_fonts::types::Tag::new(b"CFF ")).is_some())
+    })
+}
+
+/// A file next to `path` with the same name and another extension (any case).
+fn sibling(path: &Path, exts: &[&str]) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_string_lossy().to_lowercase();
+    let dir = path.parent()?;
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase() == stem)
+                && p.extension().is_some_and(|e| exts.iter().any(|x| e.to_string_lossy().eq_ignore_ascii_case(x)))
+        })
+        .collect();
+    // Prefer the order of `exts`.
+    found.sort_by_key(|p| {
+        let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        exts.iter().position(|x| *x == e).unwrap_or(usize::MAX)
+    });
+    found.into_iter().next()
+}
+
+pub fn load(path: &Path) -> Result<FontFile, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let kind = detect(&data, &ext).ok_or_else(|| "unknown format".to_string())?;
+    load_bytes(path, data, kind)
+}
+
+fn sfnt_faces(data: Vec<u8>, wrapper: Wrapper) -> Result<Faces, String> {
+    let count = sfnt_count(&data).ok_or_else(|| "damaged sfnt data".to_string())?;
+    let collection = data.starts_with(b"ttcf");
+    let otc = collection && is_otc(&data);
+    let wrapper = if collection && wrapper == Wrapper::None { Wrapper::Collection } else { wrapper };
+    Ok(Faces::Sfnt { data, wrapper, count, otc })
+}
+
+pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, String> {
+    let faces = match kind {
+        Kind::Sfnt | Kind::Collection => sfnt_faces(data, Wrapper::None)?,
+        Kind::Woff => sfnt_faces(wuff::decompress_woff1(&data).map_err(|e| format!("WOFF: {e:?}"))?, Wrapper::Woff)?,
+        Kind::Woff2 => sfnt_faces(wuff::decompress_woff2(&data).map_err(|e| format!("WOFF2: {e:?}"))?, Wrapper::Woff2)?,
+        Kind::Dfont => {
+            let fonts: Vec<Vec<u8>> = dfont::sfnt_resources(&data).into_iter().filter(|f| FontRef::new(f).is_ok()).collect();
+            if fonts.is_empty() {
+                // No sfnt resources (bitmap-only suitcase): let FreeType try.
+                let faces = legacy::load(data, None)?;
+                Faces::Legacy { faces, container: "in Mac DFONT".into(), pfm: None }
+            } else {
+                Faces::Many { fonts }
+            }
+        }
+        Kind::Type1 => {
+            // Metrics next to the font: PFM (Windows) or AFM.
+            let metrics_path = sibling(path, &["pfm", "afm"]);
+            let metrics = metrics_path.as_ref().and_then(|p| std::fs::read(p).ok());
+            let pfm = metrics.as_deref().and_then(pfm::parse);
+            let faces = legacy::load(data, metrics.as_deref())?;
+            Faces::Legacy { faces, container: String::new(), pfm }
+        }
+        Kind::Pfm => {
+            let p = pfm::parse(&data).ok_or_else(|| "damaged PFM".to_string())?;
+            match sibling(path, &["pfb", "pfa"]).and_then(|f| std::fs::read(f).ok()) {
+                Some(font) => {
+                    let faces = legacy::load(font, Some(&data))?;
+                    Faces::Legacy { faces, container: String::new(), pfm: Some(p) }
+                }
+                None => {
+                    // Metrics only: show what the PFM says.
+                    let face = legacy::LegacyFace {
+                        family: p.face.clone(),
+                        style: p.style(),
+                        postscript: p.postscript_name.clone(),
+                        format: "PFM".into(),
+                        kerning: p.kern_pairs > 0,
+                        ..Default::default()
+                    };
+                    Faces::Legacy { faces: vec![face], container: "metrics only, no PFB found".into(), pfm: Some(p) }
+                }
+            }
+        }
+        Kind::WinFont => Faces::Legacy { faces: legacy::load(data, None)?, container: String::new(), pfm: None },
+    };
+    Ok(FontFile { path: path.to_path_buf(), kind, faces })
+}
+
+#[cfg(test)]
+mod tests;
