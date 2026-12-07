@@ -147,3 +147,50 @@ fn collection_faces() {
     assert_eq!(names.len(), 10);
     assert!(field(&f.info(0), "Format").unwrap().ends_with("in OpenType Collection"));
 }
+
+#[test]
+fn fnt_header_by_own_reader() {
+    // The same FNT read by winfnt.rs (used when FreeType refuses a file).
+    let (fonts, desc) = winfnt::parse(&build_fnt());
+    assert_eq!(fonts.len(), 1);
+    assert!(desc.is_empty());
+    let f = legacy::LegacyFace::from_winfont(fonts[0].clone());
+    assert_eq!(f.family, "TestFnt");
+    assert_eq!(f.glyphs, 2);
+    assert!(f.own_reader);
+    let doc = legacy::info(&[f], 0, "", None);
+    assert_eq!(doc.title, "TestFnt Bold");
+    assert_eq!(field(&doc, "Read by").as_deref(), Some("FontLister (FreeType does not read this font)"));
+}
+
+#[test]
+fn details_order_and_new_fields() {
+    let Some(f) = try_load(DEJAVU) else { return };
+    let doc = f.info(0);
+    let details: Vec<String> = doc.sections[3]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Field(f) => Some(f.label.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(details, ["Format", "Language Support", "OpenType Features", "Kerning", "Hinting", "Units per EM"]);
+    assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
+    assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
+    // Tech Specs: Tables first, then name.
+    let heads: Vec<String> = doc.sections[4]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Heading { tag, text } => Some(model::heading_text(tag, text)),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    assert_eq!(heads, ["Tables", "name · Naming table", "head · Font header"]);
+    // Subsection copy: from the heading to the next heading.
+    let sub = doc.sections[4].subsection_text(3);
+    assert!(sub.starts_with("name · Naming table\n#\tName ID"), "{sub}");
+    assert!(!sub.contains("head · Font header"));
+}

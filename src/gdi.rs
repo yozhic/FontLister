@@ -84,6 +84,9 @@ pub fn make_font(face: &str, height: i32, weight: i32, underline: bool) -> HFONT
 }
 
 pub fn text_width(dc: HDC, s: &str) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
     let w: Vec<u16> = s.encode_utf16().collect();
     let mut sz = SIZE { cx: 0, cy: 0 };
     unsafe { GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32, &mut sz) };
@@ -99,10 +102,17 @@ pub fn line_height(dc: HDC) -> i32 {
 pub const WRAP: u32 = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_EXPANDTABS;
 pub const LINE: u32 = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
 
+/// Draw text. Empty text draws nothing: DrawTextW with length 0 and the
+/// dangling pointer of an empty Vec crashed user32 (Bahnschrift.woff, 07.12).
+/// The buffer is NUL-terminated so the pointer is always valid.
 pub fn draw_text(dc: HDC, s: &str, r: &RECT, flags: u32) {
-    let mut w: Vec<u16> = s.encode_utf16().collect();
+    if s.is_empty() {
+        return;
+    }
+    let mut w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let n = w.len() as i32 - 1;
     let mut r = *r;
-    unsafe { DrawTextW(dc, w.as_mut_ptr(), w.len() as i32, &mut r, flags) };
+    unsafe { DrawTextW(dc, w.as_mut_ptr(), n, &mut r, flags) };
 }
 
 /// Height of wrapped text in `width` pixels.
@@ -110,9 +120,10 @@ pub fn text_height(dc: HDC, s: &str, width: i32) -> i32 {
     if s.is_empty() {
         return line_height(dc);
     }
-    let mut w: Vec<u16> = s.encode_utf16().collect();
+    let mut w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let n = w.len() as i32 - 1;
     let mut r = rect(0, 0, width.max(1), 0);
-    unsafe { DrawTextW(dc, w.as_mut_ptr(), w.len() as i32, &mut r, WRAP | DT_CALCRECT) };
+    unsafe { DrawTextW(dc, w.as_mut_ptr(), n, &mut r, WRAP | DT_CALCRECT) };
     (r.bottom - r.top).max(line_height(dc))
 }
 

@@ -43,6 +43,93 @@ pub fn tab_index(name: &str) -> Option<usize> {
     TABS.iter().position(|(k, _)| *k == n)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Normal,
+    /// Lower-case letters as small capitals (CSS font-variant: small-caps).
+    SmallCaps,
+    /// All letters as small capitals (CSS font-variant-caps: all-small-caps).
+    AllSmallCaps,
+}
+
+/// Style of a heading of the Info tab (H1 title, H2 section, H3 subsection).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadingStyle {
+    pub face: String,
+    /// Points.
+    pub size: f32,
+    /// 100–900 (400 normal, 600 semibold, 700 bold).
+    pub weight: i32,
+    pub variant: Variant,
+    /// Space above and below, pixels at 100 % scale.
+    pub margin: (i32, i32),
+    /// 0xRRGGBB for the light and the dark theme.
+    pub light: u32,
+    pub dark: u32,
+}
+
+impl HeadingStyle {
+    fn new(size: f32, margin: (i32, i32), light: u32, dark: u32) -> HeadingStyle {
+        HeadingStyle { face: "Segoe UI".into(), size, weight: 600, variant: Variant::Normal, margin, light, dark }
+    }
+
+    /// `Segoe UI, 18, bold, small-caps`: any part may be left out or empty.
+    pub fn apply(&mut self, value: &str) {
+        let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+        if let Some(f) = parts.first().filter(|f| !f.is_empty() && f.chars().count() < 32) {
+            self.face = f.to_string();
+        }
+        if let Some(v) = parts.get(1).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).filter(|v| (5.0..=96.0).contains(v)) {
+            self.size = v;
+        }
+        if let Some(w) = parts.get(2).and_then(|w| parse_weight(w)) {
+            self.weight = w;
+        }
+        if let Some(v) = parts.get(3).and_then(|v| parse_variant(v)) {
+            self.variant = v;
+        }
+    }
+
+    /// `18, 8`: top and bottom.
+    pub fn apply_margin(&mut self, value: &str) {
+        let v: Vec<Option<i32>> = value.split(',').map(|p| p.trim().parse::<i32>().ok().filter(|n| (0..=200).contains(n))).collect();
+        if let Some(Some(t)) = v.first() {
+            self.margin.0 = *t;
+        }
+        if let Some(Some(b)) = v.get(1) {
+            self.margin.1 = *b;
+        }
+    }
+}
+
+pub fn parse_weight(s: &str) -> Option<i32> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "thin" => Some(100),
+        "light" => Some(300),
+        "normal" | "regular" => Some(400),
+        "medium" => Some(500),
+        "semibold" => Some(600),
+        "bold" => Some(700),
+        "black" => Some(900),
+        n => n.parse::<i32>().ok().filter(|v| (100..=900).contains(v)),
+    }
+}
+
+pub fn parse_variant(s: &str) -> Option<Variant> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "normal" => Some(Variant::Normal),
+        "small-caps" => Some(Variant::SmallCaps),
+        "all-small-caps" => Some(Variant::AllSmallCaps),
+        _ => None,
+    }
+}
+
+/// `#RRGGBB` to 0xRRGGBB.
+pub fn parse_color(s: &str) -> Option<u32> {
+    let h = s.trim().strip_prefix('#')?;
+    (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: String,
@@ -54,8 +141,10 @@ pub struct Settings {
     pub ui_font: String,
     /// Points; 0 = size of the Windows message font.
     pub ui_font_size: i32,
-    /// Info: size of the title (font name) in points.
-    pub info_title_size: i32,
+    /// Info headings: [0] H1 title, [1] H2 sections, [2] H3 subsections.
+    pub headings: [HeadingStyle; 3],
+    /// Lines shown by a folded text block.
+    pub fold_lines: i32,
 }
 
 impl Default for Settings {
@@ -67,7 +156,12 @@ impl Default for Settings {
             tab: TAB_INFO,
             ui_font: String::new(),
             ui_font_size: 0,
-            info_title_size: 18,
+            headings: [
+                HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
+                HeadingStyle::new(11.0, (18, 8), 0x0067C0, 0x4CC2FF),
+                HeadingStyle::new(9.0, (10, 4), 0x1A1A1A, 0xE6E6E6),
+            ],
+            fold_lines: 2,
         }
     }
 }
@@ -92,8 +186,23 @@ impl Settings {
         if let Some(v) = int(SEC_PREFS, "FontSize", 6, 36) {
             s.ui_font_size = v;
         }
-        if let Some(v) = int(SEC_INFO, "TitleSize", 6, 96) {
-            s.info_title_size = v;
+        for (i, h) in s.headings.iter_mut().enumerate() {
+            let k = format!("H{}", i + 1);
+            if let Some(v) = get(SEC_INFO, &k) {
+                h.apply(&v);
+            }
+            if let Some(v) = get(SEC_INFO, &format!("{k}Margin")) {
+                h.apply_margin(&v);
+            }
+            if let Some(c) = get(SEC_INFO, &format!("{k}LightColor")).and_then(|v| parse_color(&v)) {
+                h.light = c;
+            }
+            if let Some(c) = get(SEC_INFO, &format!("{k}DarkColor")).and_then(|v| parse_color(&v)) {
+                h.dark = c;
+            }
+        }
+        if let Some(v) = int(SEC_INFO, "FoldLines", 1, 20) {
+            s.fold_lines = v;
         }
         if let Some(t) = get(SEC_CACHE, KEY_TAB).and_then(|v| tab_index(&v)) {
             s.tab = t;
@@ -111,13 +220,16 @@ mod tests {
     fn defaults_and_values() {
         let s = Settings::from_lookup(|_, _| None);
         assert_eq!(s.tab, TAB_INFO);
-        assert_eq!(s.info_title_size, 18);
-        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nTitleSize=24\n[Cache]\nTab=About\n");
+        assert_eq!(s.headings[0].size, 18.0);
+        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\n[Cache]\nTab=About\n");
         let s = Settings::from_lookup(|a, b| ini.get(a, b));
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.language, "rus");
         assert_eq!(s.ui_font_size, 0, "out of range: default");
-        assert_eq!(s.info_title_size, 24);
+        assert_eq!((s.headings[0].face.as_str(), s.headings[0].size, s.headings[0].weight), ("Georgia", 24.5, 600));
+        assert_eq!((s.headings[1].face.as_str(), s.headings[1].weight, s.headings[1].variant), ("Segoe UI", 700, Variant::SmallCaps));
+        assert_eq!(s.headings[1].margin, (30, 8));
+        assert_eq!(s.headings[2].dark, 0xFF8800);
         assert_eq!(s.tab, TAB_ABOUT);
     }
 
@@ -129,7 +241,7 @@ mod tests {
         let s = Settings::from_lookup(|a, b| ini.get(a, b));
         assert_eq!(s.ui_theme, UiTheme::Tc);
         assert_eq!(s.language, "eng");
-        assert_eq!(s.info_title_size, 18);
+        assert_eq!(s.headings, Settings::default().headings, "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

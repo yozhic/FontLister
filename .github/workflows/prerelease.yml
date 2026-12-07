@@ -53,7 +53,7 @@ jobs:
           Copy-Item -Recurse langs dist\
           Copy-Item README.md, docs\DEVMEMO.md dist\docs\
           # Optional files: copied when they exist.
-          foreach ($f in "LICENSE.txt", "docs\README_RU.md") { if (Test-Path $f) { Copy-Item $f dist\docs\ } }
+          foreach ($f in "LICENSE.txt", "docs\README_RU.md", "docs\LICENSE-Lucide.txt") { if (Test-Path $f) { Copy-Item $f dist\docs\ } }
           if (Get-ChildItem config -File -Exclude README.md -ErrorAction SilentlyContinue) {
             New-Item -ItemType Directory -Force dist\config | Out-Null
             Copy-Item config\* dist\config\ -Exclude README.md

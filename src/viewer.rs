@@ -14,7 +14,8 @@ use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_INFO, TABS, UiT
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
 use crate::i18n::{tr, trf};
-use crate::info_page::{self, Fonts, Layout};
+use crate::info_page::{self, Ctx, FoldKey, Fonts, HoverAt, Layout};
+use std::collections::HashSet;
 use crate::ini::{self, Store};
 use crate::keyhook;
 use crate::plugin::*;
@@ -29,14 +30,18 @@ const CMD_COPY_ROW: usize = 2;
 const CMD_COPY_SECTION: usize = 3;
 const CMD_COPY_ALL: usize = 4;
 const CMD_OPEN_LINK: usize = 5;
+const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hover {
     None,
     Tab(usize),
+    /// The face combo box.
     Face,
     Block(usize),
+    /// Fold button of a block.
+    Button(usize),
 }
 
 struct Viewer {
@@ -54,7 +59,12 @@ struct Viewer {
     fonts: Fonts,
     bar_h: i32,
     tab_rects: Vec<RECT>,
+    /// "Face 3/52" label and the combo box with the face names.
+    face_label_rect: Option<RECT>,
     face_rect: Option<RECT>,
+    face_names: Vec<String>,
+    /// Unfolded blocks of the Info page.
+    open: HashSet<FoldKey>,
     layout: Layout,
     top: i32,
     hover: Hover,
@@ -209,13 +219,17 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
             ui: std::ptr::null_mut(),
             bold: std::ptr::null_mut(),
             link: std::ptr::null_mut(),
-            section: std::ptr::null_mut(),
-            title: std::ptr::null_mut(),
+            code: std::ptr::null_mut(),
+            h: [std::ptr::null_mut(); 3],
+            h_small: [std::ptr::null_mut(); 3],
         },
         settings,
         bar_h: 0,
         tab_rects: Vec::new(),
+        face_label_rect: None,
         face_rect: None,
+        face_names: Vec::new(),
+        open: HashSet::new(),
         layout: Layout::default(),
         top: 0,
         hover: Hover::None,
@@ -226,6 +240,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     let p = Box::into_raw(v);
     unsafe { set_ptr(hwnd, p) };
     let v = unsafe { &mut *p };
+    v.face_names = v.file.face_names();
     v.make_fonts();
     v.apply_scrollbar_theme();
     v.relayout();
@@ -244,6 +259,8 @@ pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
     v.file = file;
     v.face = 0;
     v.doc = v.file.info(0);
+    v.face_names = v.file.face_names();
+    v.open.clear();
     v.top = 0;
     v.found = None;
     if v.settings.ui_theme == UiTheme::Tc {
@@ -279,8 +296,9 @@ pub fn hook_key(vk: u16) -> bool {
             true
         }
         VK_NEXT | VK_PRIOR if v.file.face_count() > 1 => {
+            // Stops at the first and the last face.
             let n = v.file.face_count();
-            v.set_face(if vk == VK_NEXT { (v.face + 1) % n } else { (v.face + n - 1) % n });
+            v.set_face(if vk == VK_NEXT { (v.face + 1).min(n - 1) } else { v.face.saturating_sub(1) });
             true
         }
         _ => false,
@@ -356,21 +374,46 @@ impl Viewer {
         let (sys_face, sys_h) = gdi::message_font();
         let face = if self.settings.ui_font.is_empty() { sys_face } else { self.settings.ui_font.clone() };
         let h = if self.settings.ui_font_size > 0 { gdi::pt_to_px(self.settings.ui_font_size, self.dpi) } else { sys_h };
+        let heading = |i: usize, small: bool| {
+            let st = &self.settings.headings[i];
+            // Synthesized small capitals: 75 % of the size.
+            let pt = if small { st.size * 0.75 } else { st.size };
+            let px = -((pt * self.dpi as f32 / 72.0).round() as i32).max(1);
+            make_font(&st.face, px, st.weight, false)
+        };
         self.fonts = Fonts {
             ui: make_font(&face, h, FW_NORMAL as i32, false),
             bold: make_font(&face, h, FW_SEMIBOLD as i32, false),
             link: make_font(&face, h, FW_NORMAL as i32, true),
-            section: make_font(&face, h * 23 / 20, FW_SEMIBOLD as i32, false),
-            title: make_font(&face, gdi::pt_to_px(self.settings.info_title_size, self.dpi), FW_SEMIBOLD as i32, false),
+            code: make_font("Consolas", h, FW_NORMAL as i32, false),
+            h: [heading(0, false), heading(1, false), heading(2, false)],
+            h_small: [heading(0, true), heading(1, true), heading(2, true)],
         };
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
     }
 
     fn delete_fonts(&mut self) {
-        for f in [self.fonts.ui, self.fonts.bold, self.fonts.link, self.fonts.section, self.fonts.title] {
+        let f = &self.fonts;
+        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2]];
+        for f in all {
             if !f.is_null() {
                 unsafe { DeleteObject(f) };
             }
+        }
+    }
+
+    /// What the Info page needs to lay out and draw.
+    fn ctx(&self) -> Ctx<'_> {
+        let hs = &self.settings.headings;
+        let color = |i: usize| gdi::rgb(if self.dark { hs[i].dark } else { hs[i].light });
+        Ctx {
+            fonts: &self.fonts,
+            dpi: self.dpi,
+            fold_lines: self.settings.fold_lines,
+            open: &self.open,
+            margins: [hs[0].margin, hs[1].margin, hs[2].margin],
+            variants: [hs[0].variant, hs[1].variant, hs[2].variant],
+            colors: [color(0), color(1), color(2)],
         }
     }
 
@@ -416,18 +459,30 @@ impl Viewer {
                 r
             })
             .collect();
-        self.face_rect = (self.file.face_count() > 1).then(|| {
-            let w = text_width(dc, &self.face_label()) + 2 * pad;
-            rect((c.right - w - scale(8, self.dpi)).max(x), 0, c.right - scale(8, self.dpi), self.bar_h)
-        });
+        // Faces: "Face 3/52" and a combo box with the face names on the right.
+        if self.file.face_count() > 1 {
+            let edge = c.right - scale(8, self.dpi);
+            let names_w = self.face_names.iter().map(|n| text_width(dc, n)).max().unwrap_or(0);
+            let combo_w = (names_w + scale(40, self.dpi)).clamp(scale(120, self.dpi), scale(280, self.dpi));
+            let combo_l = (edge - combo_w).max(x + scale(8, self.dpi));
+            let vpad = scale(7, self.dpi);
+            self.face_rect = Some(rect(combo_l, vpad, edge.max(combo_l + scale(40, self.dpi)), self.bar_h - vpad));
+            let lw = text_width(dc, &self.face_label()) + scale(10, self.dpi);
+            self.face_label_rect = Some(rect(combo_l - lw, 0, combo_l, self.bar_h));
+        } else {
+            self.face_rect = None;
+            self.face_label_rect = None;
+        }
         // Layout for the width without a scroll bar; if the page is taller
         // than the window, again for the width with the bar.
         let page_h = c.bottom - self.bar_h;
         let mut width = c.right;
-        self.layout = info_page::build(dc, &self.doc, &self.fonts, width, self.dpi);
+        let lay = info_page::build(dc, &self.doc, &self.ctx(), width);
+        self.layout = lay;
         if self.layout.height > page_h {
             width = c.right - self.sb_width();
-            self.layout = info_page::build(dc, &self.doc, &self.fonts, width, self.dpi);
+            let lay = info_page::build(dc, &self.doc, &self.ctx(), width);
+            self.layout = lay;
         }
         unsafe {
             SelectObject(dc, old);
@@ -438,7 +493,15 @@ impl Viewer {
     }
 
     fn face_label(&self) -> String {
-        format!("{}  \u{25BE}", trf("FaceOf", &[&(self.face + 1).to_string(), &self.file.face_count().to_string()]))
+        trf("FaceOf", &[&(self.face + 1).to_string(), &self.file.face_count().to_string()])
+    }
+
+    /// Open or fold a block; the block stays where it is on the screen.
+    fn toggle(&mut self, key: FoldKey) {
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+        self.relayout();
     }
 
     fn update_scrollbar(&mut self) {
@@ -492,6 +555,7 @@ impl Viewer {
         if face != self.face && face < self.file.face_count() {
             self.face = face;
             self.doc = self.file.info(face);
+            self.open.clear();
             self.top = 0;
             self.found = None;
             self.relayout();
@@ -540,10 +604,12 @@ impl Viewer {
             match self.tab {
                 TAB_INFO => {
                     let hover = match self.hover {
-                        Hover::Block(b) => Some(b),
-                        _ => None,
+                        Hover::Block(b) => HoverAt::Block(b),
+                        Hover::Button(b) => HoverAt::Button(b),
+                        _ => HoverAt::None,
                     };
-                    info_page::paint(mem, &self.doc, &self.layout, &self.fonts, &self.pal, self.dpi, &page, self.top, hover, self.found);
+                    let ctx = self.ctx();
+                    info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &page, self.top, hover, self.found);
                 }
                 TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
@@ -577,13 +643,21 @@ impl Viewer {
                 SelectObject(dc, if selected { self.fonts.bold } else { self.fonts.ui });
                 draw_text(dc, &tr(TABS[i].1), r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
-            if let Some(r) = &self.face_rect {
-                if self.hover == Hover::Face {
-                    fill(dc, &rect(r.left, r.top + line, r.right, r.bottom - 1), self.pal.hover);
-                }
+            if let (Some(l), Some(r)) = (&self.face_label_rect, &self.face_rect) {
                 SelectObject(dc, self.fonts.ui);
+                SetTextColor(dc, self.pal.dim);
+                draw_text(dc, &self.face_label(), l, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                // Combo box: current face name and a chevron (Lucide chevron-down).
+                let back = if self.hover == Hover::Face { self.pal.hover } else { self.pal.back };
+                fill(dc, r, back);
+                gdi::frame(dc, r, self.pal.line);
+                let btn = scale(24, self.dpi);
+                let pad = scale(8, self.dpi);
                 SetTextColor(dc, self.pal.text);
-                draw_text(dc, &self.face_label(), r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                let name = self.face_names.get(self.face).cloned().unwrap_or_default();
+                draw_text(dc, &name, &rect(r.left + pad, r.top, r.right - btn, r.bottom), gdi::LINE);
+                let ir = rect(r.right - btn, r.top, r.right, r.bottom);
+                info_page::icon(dc, crate::icons::CHEVRON_DOWN, &ir, scale(16, self.dpi), self.pal.dim, back);
             }
             SelectObject(dc, old);
         }
@@ -620,8 +694,21 @@ impl Viewer {
         if self.tab != TAB_INFO || !in_rect(&self.page(), x, y) {
             return Hover::None;
         }
-        let Some(b) = info_page::hit(&self.layout, self.page_y(y)) else { return Hover::None };
+        let py = self.page_y(y);
+        let Some(b) = info_page::hit(&self.layout, py) else { return Hover::None };
         let dc = unsafe { GetDC(self.hwnd) };
+        let line_h = unsafe {
+            let old = SelectObject(dc, self.fonts.ui);
+            let lh = gdi::line_height(dc);
+            SelectObject(dc, old);
+            lh
+        };
+        if let Some(r) = info_page::button_rect(&self.layout.blocks[b], &self.layout, self.dpi, line_h) {
+            if in_rect(&r, x, py) {
+                unsafe { ReleaseDC(self.hwnd, dc) };
+                return Hover::Button(b);
+            }
+        }
         let link = info_page::over_link(&self.layout, &self.doc, b, x, dc, &self.fonts);
         unsafe { ReleaseDC(self.hwnd, dc) };
         let row = matches!(self.layout.blocks[b].kind, info_page::Kind::GridRow { .. });
@@ -631,6 +718,7 @@ impl Viewer {
     fn is_link(&self, h: Hover) -> bool {
         match h {
             Hover::Block(b) => matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. }),
+            Hover::Button(_) => true,
             _ => false,
         }
     }
@@ -657,6 +745,11 @@ impl Viewer {
         match self.hover_at(x, y) {
             Hover::Tab(i) => self.set_tab(i),
             Hover::Face => self.face_menu(),
+            Hover::Button(b) => {
+                if let Some(k) = info_page::fold_key(&self.layout.blocks[b]) {
+                    self.toggle(k);
+                }
+            }
             h if self.is_link(h) => {
                 if let Hover::Block(b) = h {
                     let blk = &self.layout.blocks[b];
@@ -671,7 +764,7 @@ impl Viewer {
 
     fn face_menu(&mut self) {
         let Some(r) = self.face_rect else { return };
-        let names = self.file.face_names();
+        let names = self.face_names.clone();
         unsafe {
             let menu = CreatePopupMenu();
             for (i, n) in names.iter().enumerate() {
@@ -716,6 +809,7 @@ impl Viewer {
             let c = copies.as_ref();
             add(CMD_COPY_VALUE, "CopyValue", c.is_some_and(|c| c.value.is_some()));
             add(CMD_COPY_ROW, "CopyRow", c.is_some_and(|c| c.row.is_some()));
+            add(CMD_COPY_SUBSECTION, "CopySubsection", c.is_some_and(|c| c.subsection.is_some()));
             add(CMD_COPY_SECTION, "CopySection", c.is_some());
             add(CMD_COPY_ALL, "CopyAll", true);
             if c.is_some_and(|c| c.url.is_some()) {
@@ -728,6 +822,7 @@ impl Viewer {
                 CMD_COPY_VALUE => c.and_then(|c| c.value.clone()),
                 CMD_COPY_ROW => c.and_then(|c| c.row.clone()),
                 CMD_COPY_SECTION => c.map(|c| c.section.clone()),
+                CMD_COPY_SUBSECTION => c.and_then(|c| c.subsection.clone()),
                 CMD_COPY_ALL => Some(self.doc.to_text()),
                 CMD_OPEN_LINK => {
                     if let Some(u) = c.and_then(|c| c.url.clone()) {

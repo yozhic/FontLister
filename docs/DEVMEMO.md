@@ -157,3 +157,30 @@ Type 1, FON, FNT: данные FreeType (`FT_Get_PS_Font_Info`, `FT_Get_WinFNT_H
 - лицензия плагина не выбрана: зависимости допускают MIT, Apache-2.0 или GPL.
 
 **06.12 — первая сборка в Actions упала.** `freetype-sys`: `pngstruct.h: Cannot open include file: 'zlib.h'`. Сам FreeType скомпилировался (ошибка C одна, в `png.c`). Исправлено шагом workflow «zlib headers for the bundled FreeType» (см. «Сборка»). Не проверено до следующего запуска Actions.
+
+**07.12 — версия 0.1.1.0 (номер — по слову владельца).**
+
+Исправлено:
+- Падение TC на `Bahnschrift.woff`. Причина: пустое значение name 1 → пустая ячейка таблицы → `DrawTextW` получала длину 0 и висячий указатель пустого `Vec` и падала внутри `user32`. Теперь пустой текст не рисуется, буфер всегда с нулём в конце (`src/gdi.rs`). Проверено по коду; в TC — проверит владелец.
+- Family: если name 1 пустое, берётся name 16, затем name 4 (Bahnschrift → «Bahnschrift Regular»). Style: name 2, затем name 17.
+- Векторные FON (`modern.fon`, `roman.fon`, `script.fon`): FreeType читает только растровые FNT. Если FreeType отказал, заголовки FNT читаются своим кодом (`src/font/winfnt.rs`: NE, ресурсы FONT, заголовок FNT 1.0/2.0/3.0). В Tech Specs вместо «FreeType» — «Reader: FontLister». Описание модуля FON («FONTRES … : Modern») — в Creator → Description.
+
+Вкладка Info:
+- Заголовки H1 (имя шрифта), H2 (секции), H3 (подсекции Tech Specs) настраиваются в `[Info]`: `Hn` = шрифт, размер (pt), насыщенность, вариант; `HnMargin` = поля сверху, снизу (px при 100 %); `HnLightColor`, `HnDarkColor`. Любую часть `Hn` можно пропустить. Значения по умолчанию — в `FontLister.sample.ini`, тест проверяет, что они совпадают со встроенными.
+- `small-caps`, `all-small-caps` — синтетические: строчные (или все) буквы прописными, шрифтом 75 % размера. GDI не даёт включить фичу `smcp`. Заголовок с вариантом рисуется в одну строку (без переноса).
+- H3: тег таблицы — моноширинный (Consolas) в рамке на сером фоне, затем « · » и расшифровка шрифтом H3.
+- `[Info] TitleSize` убран: размер заголовка теперь в `H1`.
+- Сворачивание: блок, который на экране длиннее `FoldLines` строк (по умолчанию 2), показывается в рамке и свёрнутым; справа кнопка шеврон (Lucide chevron-down / chevron-up). Градиент от прозрачного к цвету фона — через `AlphaBlend`, от верха первой строки до нижней рамки.
+- Таблица `name`: длинные ячейки сворачиваются так же (без рамки). Подряд идущие Font-specific (256 и выше) сворачиваются в одну строку с «…»; в развёрнутом виде кнопка на последней строке группы, линии строк группы кончаются у колонки кнопки.
+- Начертания: «Face 3/52» и поле со списком (по щелчку — меню начертаний). Ctrl+PgDn / Ctrl+PgUp останавливаются на первом и последнем.
+- General: Unique ID (name 3). Creator: Modification date (`head.modified`).
+- Details: Format, Language Support, OpenType Features (без ss/cv), Character Variants, Stylistic Sets, Kerning, Hinting, Units per EM. Hinting: TrueType — есть `fpgm`, `prep` или `cvt `; CFF/CFF2 — в Private DICT есть BlueValues, OtherBlues, StdHW, StdVW, StemSnapH или StemSnapV (`src/font/cff.rs`).
+- Tech Specs: сначала Tables, потом name. GSUB/GPOS: колонка Functionality (реестр фич Microsoft, `src/font/features.rs`), колонка Name — если у ssXX/cvXX есть имя в FeatureParams (проверено на шрифте, собранном fontTools: `ss03 · Slanted Hyphen`, `cv01 · Open four`).
+- Меню: Copy Subsection — от подзаголовка до следующего.
+
+Пиктограммы: Lucide, текст лицензии — `docs/LICENSE-Lucide.txt` (chevron-down/up взяты Lucide из Feather — MIT; Lucide — ISC). Файл попадает в пакет.
+
+Проверено: 33 теста на Linux; `cargo check --release` x86_64/i686 msvc без предупреждений; файлы владельца (Bahnschrift.woff, три FON) — через `cargo run --example dump`.
+Не проверено: рисование в TC (сворачивание, градиент, шевроны, small caps, поле начертаний).
+
+Тестовые FNT: векторные `modern-1.fnt`, `roman-1.fnt`, `script-1.fnt` извлечены из FON владельца (ресурсы FONT). Растровый FNT извлекается так же из любого растрового FON.

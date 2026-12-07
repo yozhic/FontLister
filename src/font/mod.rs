@@ -2,12 +2,15 @@
 //! Platform independent, covered by tests.
 
 pub mod be;
+pub mod cff;
 pub mod dfont;
+pub mod features;
 pub mod labels;
 pub mod legacy;
 pub mod model;
 pub mod pfm;
 pub mod sfnt;
+pub mod winfnt;
 
 use std::path::{Path, PathBuf};
 
@@ -219,7 +222,20 @@ pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, St
                 }
             }
         }
-        Kind::WinFont => Faces::Legacy { faces: legacy::load(data, None)?, container: String::new(), pfm: None },
+        Kind::WinFont => {
+            // FreeType reads raster fonts; vector fonts (and anything FreeType
+            // refuses) are read from the headers by our own code.
+            let (own, description) = winfnt::parse(&data);
+            let mut faces = match legacy::load(data, None) {
+                Ok(f) => f,
+                Err(e) if own.is_empty() => return Err(e),
+                Err(_) => own.into_iter().map(legacy::LegacyFace::from_winfont).collect(),
+            };
+            for f in &mut faces {
+                f.description = description.clone();
+            }
+            Faces::Legacy { faces, container: String::new(), pfm: None }
+        }
     };
     Ok(FontFile { path: path.to_path_buf(), kind, faces })
 }

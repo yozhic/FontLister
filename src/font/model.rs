@@ -23,13 +23,16 @@ pub struct Field {
 pub struct Grid {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Row ranges that fold into one row (name table: font-specific names).
+    pub groups: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Item {
     Field(Field),
-    /// A heading inside a section (Tech Specs: one per table).
-    Heading(String),
+    /// A subsection heading (H3). `tag`: table tag shown as code ("name"),
+    /// `text`: its description ("Naming table").
+    Heading { tag: Option<String>, text: String },
     Grid(Grid),
     /// A remark in grey (for example "table is damaged").
     Note(String),
@@ -69,8 +72,14 @@ impl Section {
         self.items.push(Item::Field(Field { label: label.into(), value, kind }));
     }
 
+    /// Subsection without a table tag ("Tables").
     pub fn heading(&mut self, text: impl Into<String>) {
-        self.items.push(Item::Heading(text.into()));
+        self.items.push(Item::Heading { tag: None, text: text.into() });
+    }
+
+    /// Subsection of a table: `tag` as code, then the description.
+    pub fn table_heading(&mut self, tag: &str, text: &str) {
+        self.items.push(Item::Heading { tag: Some(tag.trim_end().to_string()), text: text.to_string() });
     }
 
     pub fn note(&mut self, text: impl Into<String>) {
@@ -82,7 +91,24 @@ impl Section {
             return;
         }
         let columns = columns.iter().map(|c| c.to_string()).collect();
-        self.items.push(Item::Grid(Grid { columns, rows }));
+        self.items.push(Item::Grid(Grid { columns, rows, groups: Vec::new() }));
+    }
+
+    /// Text of the subsection that contains item `at`: from its heading to
+    /// the next heading.
+    pub fn subsection_text(&self, at: usize) -> String {
+        if self.items.is_empty() {
+            return String::new();
+        }
+        let at = at.min(self.items.len() - 1);
+        let start = self.items[..=at].iter().rposition(|i| matches!(i, Item::Heading { .. })).unwrap_or(0);
+        let end = self.items[start + 1..]
+            .iter()
+            .position(|i| matches!(i, Item::Heading { .. }))
+            .map(|p| start + 1 + p)
+            .unwrap_or(self.items.len());
+        let out: String = self.items[start..end].iter().map(item_text).collect();
+        out.trim_start_matches('\n').to_string()
     }
 }
 
@@ -117,22 +143,27 @@ impl InfoDoc {
             out.push_str(&"=".repeat(s.title.chars().count()));
             out.push('\n');
             for item in &s.items {
-                match item {
-                    Item::Field(f) => out.push_str(&field_text(f)),
-                    Item::Heading(h) => {
-                        out.push('\n');
-                        out.push_str(h);
-                        out.push('\n');
-                    }
-                    Item::Note(n) => {
-                        out.push_str(n);
-                        out.push('\n');
-                    }
-                    Item::Grid(g) => out.push_str(&grid_text(g)),
-                }
+                out.push_str(&item_text(item));
             }
         }
         out
+    }
+}
+
+/// Heading as text: "name · Naming table".
+pub fn heading_text(tag: &Option<String>, text: &str) -> String {
+    match tag {
+        Some(t) => format!("{t} · {text}"),
+        None => text.to_string(),
+    }
+}
+
+pub fn item_text(item: &Item) -> String {
+    match item {
+        Item::Field(f) => field_text(f),
+        Item::Heading { tag, text } => format!("\n{}\n", heading_text(tag, text)),
+        Item::Note(n) => format!("{n}\n"),
+        Item::Grid(g) => grid_text(g),
     }
 }
 

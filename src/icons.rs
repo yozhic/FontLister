@@ -1,0 +1,71 @@
+//! Icons from Lucide (https://lucide.dev). chevron-down and chevron-up come
+//! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
+//! docs/LICENSE-Lucide.txt.
+//! Lucide icons are 24×24 strokes, width 2, round caps and joins. The paths
+//! used here are polylines; they are drawn pixel by pixel with anti-aliasing
+//! (distance to the stroke), because GDI lines are not anti-aliased.
+//! Platform independent, covered by tests.
+
+/// chevron-down: `<path d="m6 9 6 6 6-6"/>`
+pub const CHEVRON_DOWN: &[(f32, f32)] = &[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)];
+/// chevron-up: `<path d="m18 15-6-6-6 6"/>`
+pub const CHEVRON_UP: &[(f32, f32)] = &[(18.0, 15.0), (12.0, 9.0), (6.0, 15.0)];
+
+fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 == 0.0 { 0.0 } else { (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0) };
+    let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
+}
+
+/// Pixels of a polyline icon drawn in a `size`×`size` square at (x0, y0).
+/// Returns (x, y, coverage 1…255).
+pub fn raster(icon: &[(f32, f32)], x0: i32, y0: i32, size: i32) -> Vec<(i32, i32, u8)> {
+    let k = size as f32 / 24.0;
+    // Stroke 2 of 24, at least one pixel.
+    let stroke = (2.0 * k).max(1.0);
+    let pts: Vec<(f32, f32)> = icon.iter().map(|&(x, y)| (x0 as f32 + x * k, y0 as f32 + y * k)).collect();
+    let mut out = Vec::new();
+    for y in y0..y0 + size {
+        for x in x0..x0 + size {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = pts.windows(2).map(|w| dist_to_segment(px, py, w[0], w[1])).fold(f32::MAX, f32::min);
+            let cov = (stroke / 2.0 + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                out.push((x, y, (cov * 255.0).round().max(1.0) as u8));
+            }
+        }
+    }
+    out
+}
+
+/// Mix two 0x00BBGGRR colours: `a` at 0, `b` at 255.
+pub fn mix(a: u32, b: u32, t: u32) -> u32 {
+    let ch = |s: u32| {
+        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
+        ((x * (255 - t) + y * t + 127) / 255) << s
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chevrons_mirror() {
+        let down = raster(CHEVRON_DOWN, 0, 0, 16);
+        let up = raster(CHEVRON_UP, 0, 0, 16);
+        let get = |v: &[(i32, i32, u8)], x: i32, y: i32| v.iter().find(|p| p.0 == x && p.1 == y).map(|p| p.2).unwrap_or(0);
+        // Up is down turned upside down (the 24 grid is symmetric about y = 12).
+        for &(x, y, c) in &down {
+            assert_eq!(c, get(&up, x, 15 - y), "({x},{y})");
+        }
+        // Apex of the down chevron near the middle, below the centre.
+        assert!(get(&down, 7, 9) > 100 || get(&down, 8, 9) > 100);
+        assert_eq!(get(&down, 8, 2), 0);
+        assert_eq!(mix(0x000000, 0xFFFFFF, 255), 0xFFFFFF);
+        assert_eq!(mix(0x0000FF, 0x000000, 0), 0x0000FF);
+    }
+}

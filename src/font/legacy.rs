@@ -124,6 +124,27 @@ pub struct LegacyFace {
     pub sizes: Vec<(i16, i16)>,
     pub ps: Option<PsInfo>,
     pub fnt: Option<FntInfo>,
+    /// FON: module description ("FONTRES 100,96,96 : Modern").
+    pub description: String,
+    /// Read by our own code (winfnt.rs), not by FreeType.
+    pub own_reader: bool,
+}
+
+impl LegacyFace {
+    /// A face from our own FNT header reader (vector fonts).
+    pub fn from_winfont(w: super::winfnt::WinFont) -> LegacyFace {
+        let h = &w.header;
+        let (first, last, _, _) = h.chars;
+        LegacyFace {
+            family: w.face_name.clone(),
+            format: "Windows FNT".into(),
+            glyphs: (last as i64 - first as i64 + 1).max(0),
+            sizes: if w.vector { Vec::new() } else { vec![(h.pixel_size.0 as i16, h.pixel_size.1 as i16)] },
+            fnt: Some(w.header),
+            own_reader: true,
+            ..Default::default()
+        }
+    }
 }
 
 fn cstr(p: *const c_char) -> String {
@@ -265,6 +286,9 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
     let psname = if f.postscript.is_empty() { pfm.map(|p| p.postscript_name.clone()).unwrap_or_default() } else { f.postscript.clone() };
     general.field(tr("PostscriptName"), psname);
 
+    let mut creator = Section::new(tr("SecCreator"));
+    creator.field(tr("Description"), f.description.clone());
+
     let mut legal = Section::new(tr("SecLegal"));
     let mut copyright = ps.notice.clone();
     if copyright.is_empty() {
@@ -285,7 +309,7 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
 
     let mut tech = Section::new(tr("SecTechSpecs"));
     if let Some(p) = &f.ps {
-        tech.heading("FontInfo — Type 1 font dictionary");
+        tech.table_heading("FontInfo", "Type 1 font dictionary");
         tech.field("version", p.version.clone());
         tech.field("Notice", p.notice.clone());
         tech.field("FullName", p.full_name.clone());
@@ -297,7 +321,7 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         tech.field("UnderlineThickness", p.underline_thickness.to_string());
     }
     if let Some(h) = fnt {
-        tech.heading("FNT — Windows font header");
+        tech.table_heading("FNT", "Windows font header");
         tech.field("dfVersion", format!("{:#06X}", h.version));
         tech.field("dfCopyright", h.copyright.clone());
         tech.field("dfType", format!("{:#06X} {}", h.file_type, if h.file_type & 1 != 0 { "vector" } else { "raster" }));
@@ -320,14 +344,19 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         tech.grid(&["Width", "Height"], rows);
     }
     if let Some(p) = pfm {
-        tech.heading("PFM — Printer font metrics");
+        tech.table_heading("PFM", "Printer font metrics");
         for (k, v) in p.fields() {
             tech.field(k, v);
         }
     }
-    tech.heading("FreeType");
-    tech.field("Driver format", f.format.clone());
+    if f.own_reader {
+        tech.heading("Reader");
+        tech.field("Read by", "FontLister (FreeType does not read this font)");
+    } else {
+        tech.heading("FreeType");
+        tech.field("Driver format", f.format.clone());
+    }
     tech.field("Faces in file", faces.len().to_string());
 
-    InfoDoc { title, sections: vec![general, legal, details, tech].into_iter().filter(|s| !s.items.is_empty()).collect() }
+    InfoDoc { title, sections: vec![general, creator, legal, details, tech].into_iter().filter(|s| !s.items.is_empty()).collect() }
 }

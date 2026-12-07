@@ -6,6 +6,7 @@ use read_fonts::{FontRef, TableProvider};
 
 use super::be::Be;
 use super::labels::{self, bits, num};
+use super::features;
 use super::model::{InfoDoc, Section};
 use crate::i18n::tr;
 
@@ -163,6 +164,21 @@ fn layout_scripts(t: Be) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// TrueType: instructions tables (fpgm, prep, cvt). CFF / CFF2: hint
+/// operators in a Private DICT.
+fn hinted(font: &FontRef) -> bool {
+    if has(font, b"fpgm") || has(font, b"prep") || has(font, b"cvt ") {
+        return true;
+    }
+    if let Some(t) = table(font, b"CFF ") {
+        return super::cff::cff_hinted(t.0);
+    }
+    if let Some(t) = table(font, b"CFF2") {
+        return super::cff::cff2_hinted(t.0);
+    }
+    false
+}
+
 fn kerning(font: &FontRef) -> bool {
     has(font, b"kern") || feature_tags(font).iter().any(|t| t == "kern")
 }
@@ -208,8 +224,9 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
     let n = |id| best_name(&names, id).unwrap_or_default();
     let os2 = table(font, b"OS/2");
 
-    let family = n(1);
-    let style = n(2);
+    // An empty name 1 happens (Bahnschrift): use the typographic family, then the full name.
+    let family = [1, 16, 4].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
+    let style = [2, 17].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
     let title = [family.as_str(), style.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
 
     let mut general = Section::new(tr("SecGeneral"));
@@ -220,9 +237,11 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
     general.field(tr("Faces"), faces.to_string());
     general.field(tr("FullName"), n(4));
     general.field(tr("PostscriptName"), n(6));
+    general.field(tr("UniqueId"), n(3));
 
     let mut creator = Section::new(tr("SecCreator"));
     creator.field(tr("CreationDate"), table(font, b"head").and_then(|h| h.i64(20)).map(labels::long_date_time).unwrap_or_default());
+    creator.field(tr("ModificationDate"), table(font, b"head").and_then(|h| h.i64(28)).map(labels::long_date_time).unwrap_or_default());
     creator.field(tr("Description"), n(10));
     creator.field(tr("Designer"), n(9));
     creator.field(tr("Manufacturer"), n(8));
@@ -238,10 +257,16 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
     legal.field(tr("Embedding"), os2.and_then(|o| o.u16(8)).map(labels::embedding).unwrap_or_default());
 
     let mut details = Section::new(tr("SecDetails"));
+    let tags = feature_tags(font);
+    let pick = |f: fn(&str) -> bool| tags.iter().filter(|t| f(t)).cloned().collect::<Vec<_>>().join(" ");
     details.field(tr("Format"), format_text(font, wrapper, is_otc));
-    details.field(tr("Kerning"), tr(if kerning(font) { "Yes" } else { "No" }));
-    details.field(tr("Features"), feature_tags(font).join(" "));
     details.field(tr("Languages"), languages(font));
+    details.field(tr("Features"), pick(|t| !features::is_stylistic_set(t) && !features::is_character_variant(t)));
+    details.field(tr("CharacterVariants"), pick(features::is_character_variant));
+    details.field(tr("StylisticSets"), pick(features::is_stylistic_set));
+    details.field(tr("Kerning"), tr(if kerning(font) { "Yes" } else { "No" }));
+    details.field(tr("Hinting"), tr(if hinted(font) { "Yes" } else { "No" }));
+    details.field(tr("UnitsPerEm"), table(font, b"head").and_then(|h| h.u16(18)).map(|v| v.to_string()).unwrap_or_default());
 
     let mut tech = Section::new(tr("SecTechSpecs"));
     tech_specs(&mut tech, font, &names, &lang_tags);
@@ -250,25 +275,7 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
 }
 
 fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &[String]) {
-    // Names: the whole table in order.
-    s.heading("name — Naming table");
-    let rows = names
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            vec![
-                i.to_string(),
-                format!("{} {}", e.name_id, labels::name_id(e.name_id)),
-                format!("{} {}", e.platform, labels::platform(e.platform)),
-                labels::encoding(e.platform, e.encoding),
-                labels::language(e.platform, e.language, lang_tags),
-                e.value.clone(),
-            ]
-        })
-        .collect();
-    s.grid(&["#", "Name ID", "Platform", "Encoding", "Language", "Value"], rows);
-
-    // Table directory.
+    // Table directory first, then the names.
     s.heading("Tables");
     let rows = font
         .table_directory()
@@ -285,14 +292,35 @@ fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &
         .collect();
     s.grid(&["Tag", "Checksum", "Offset", "Length"], rows);
 
+    s.table_heading("name", "Naming table");
+    let rows = names
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            vec![
+                i.to_string(),
+                format!("{} {}", e.name_id, labels::name_id(e.name_id)),
+                format!("{} {}", e.platform, labels::platform(e.platform)),
+                labels::encoding(e.platform, e.encoding),
+                labels::language(e.platform, e.language, lang_tags),
+                e.value.clone(),
+            ]
+        })
+        .collect();
+    s.grid(&["#", "Name ID", "Platform", "Encoding", "Language", "Value"], rows);
+    // Runs of font-specific names (256 and up) fold into one row.
+    if let Some(super::model::Item::Grid(g)) = s.items.last_mut() {
+        g.groups = runs(names.iter().map(|e| e.name_id >= 256));
+    }
+
     if let Some(t) = table(font, b"head") {
         head(s, t);
     }
     if let Some(t) = table(font, b"hhea") {
-        hhea(s, t, "hhea — Horizontal header");
+        hhea(s, t, "hhea");
     }
     if let Some(t) = table(font, b"vhea") {
-        hhea(s, t, "vhea — Vertical header");
+        hhea(s, t, "vhea");
     }
     if let Some(t) = table(font, b"maxp") {
         maxp(s, t);
@@ -311,7 +339,7 @@ fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &
     }
     for tag in [b"GSUB", b"GPOS"] {
         if let Some(t) = table(font, tag) {
-            layout(s, t, tag);
+            layout(s, t, tag, names);
         }
     }
     if let Some(t) = table(font, b"gasp") {
@@ -319,28 +347,50 @@ fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &
     }
     let meta = meta_entries(font);
     if !meta.is_empty() {
-        s.heading("meta — Metadata");
+        s.table_heading("meta", "Metadata");
         for (k, v) in meta {
             s.field(k, v);
         }
     }
     if let Some(t) = table(font, b"DSIG") {
-        s.heading("DSIG — Digital signature");
+        s.table_heading("DSIG", "Digital signature");
         s.field("version", t.u32(0).map(|v| v.to_string()).unwrap_or_default());
         s.field("numSignatures", t.u16(4).map(|v| v.to_string()).unwrap_or_default());
     }
     if let Some(t) = table(font, b"COLR") {
-        s.heading("COLR — Color table");
+        s.table_heading("COLR", "Color table");
         s.field("version", t.u16(0).map(|v| v.to_string()).unwrap_or_default());
         s.field("numBaseGlyphRecords", t.u16(2).map(|v| v.to_string()).unwrap_or_default());
         s.field("numLayerRecords", t.u16(12).map(|v| v.to_string()).unwrap_or_default());
     }
     if let Some(t) = table(font, b"CPAL") {
-        s.heading("CPAL — Color palette");
+        s.table_heading("CPAL", "Color palette");
         s.field("version", t.u16(0).map(|v| v.to_string()).unwrap_or_default());
         s.field("numPaletteEntries", t.u16(2).map(|v| v.to_string()).unwrap_or_default());
         s.field("numPalettes", t.u16(4).map(|v| v.to_string()).unwrap_or_default());
     }
+}
+
+/// Ranges of consecutive `true` values.
+fn runs(flags: impl Iterator<Item = bool>) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut n = 0;
+    for (i, f) in flags.enumerate() {
+        match (f, start) {
+            (true, None) => start = Some(i),
+            (false, Some(st)) => {
+                out.push(st..i);
+                start = None;
+            }
+            _ => {}
+        }
+        n = i + 1;
+    }
+    if let Some(st) = start {
+        out.push(st..n);
+    }
+    out
 }
 
 fn opt<T: ToString>(v: Option<T>) -> String {
@@ -348,7 +398,7 @@ fn opt<T: ToString>(v: Option<T>) -> String {
 }
 
 fn head(s: &mut Section, t: Be) {
-    s.heading("head — Font header");
+    s.table_heading("head", "Font header");
     s.field("version", opt(t.u16(0).zip(t.u16(2)).map(|(a, b)| format!("{a}.{b}"))));
     s.field("fontRevision", opt(t.fixed(4).map(|v| format!("{v:.3}"))));
     s.field("checksumAdjustment", opt(t.u32(8).map(|v| format!("{v:#010X}"))));
@@ -365,9 +415,9 @@ fn head(s: &mut Section, t: Be) {
     s.field("glyphDataFormat", opt(t.i16(52)));
 }
 
-fn hhea(s: &mut Section, t: Be, title: &str) {
-    s.heading(title);
-    let vertical = title.starts_with("vhea");
+fn hhea(s: &mut Section, t: Be, tag: &str) {
+    let vertical = tag == "vhea";
+    s.table_heading(tag, if vertical { "Vertical header" } else { "Horizontal header" });
     let (asc, desc, gap, max, min1, min2, ext) = if vertical {
         ("vertTypoAscender", "vertTypoDescender", "vertTypoLineGap", "advanceHeightMax", "minTopSideBearing", "minBottomSideBearing", "yMaxExtent")
     } else {
@@ -388,7 +438,7 @@ fn hhea(s: &mut Section, t: Be, title: &str) {
 }
 
 fn maxp(s: &mut Section, t: Be) {
-    s.heading("maxp — Maximum profile");
+    s.table_heading("maxp", "Maximum profile");
     let v = t.u32(0).unwrap_or(0);
     s.field("version", if v == 0x00005000 { "0.5".into() } else { opt(t.fixed(0).map(num)) });
     s.field("numGlyphs", opt(t.u16(4)));
@@ -415,7 +465,7 @@ fn maxp(s: &mut Section, t: Be) {
 }
 
 fn os2(s: &mut Section, t: Be) {
-    s.heading("OS/2 — OS/2 and Windows metrics");
+    s.table_heading("OS/2", "OS/2 and Windows metrics");
     let ver = t.u16(0).unwrap_or(0);
     s.field("version", ver.to_string());
     s.field("xAvgCharWidth", opt(t.i16(2)));
@@ -460,7 +510,7 @@ fn os2(s: &mut Section, t: Be) {
 }
 
 fn post(s: &mut Section, t: Be) {
-    s.heading("post — PostScript");
+    s.table_heading("post", "PostScript");
     let v = t.u32(0).unwrap_or(0);
     let ver = match v {
         0x00010000 => "1.0",
@@ -480,7 +530,7 @@ fn post(s: &mut Section, t: Be) {
 }
 
 fn cmap(s: &mut Section, t: Be) {
-    s.heading("cmap — Character to glyph mapping");
+    s.table_heading("cmap", "Character to glyph mapping");
     let n = t.u16(2).unwrap_or(0) as usize;
     let rows = (0..n)
         .filter_map(|i| {
@@ -501,7 +551,7 @@ fn cmap(s: &mut Section, t: Be) {
 }
 
 fn fvar(s: &mut Section, t: Be, names: &[NameEntry]) {
-    s.heading("fvar — Font variations");
+    s.table_heading("fvar", "Font variations");
     let axes_off = t.u16(4).unwrap_or(0) as usize;
     let axis_count = t.u16(8).unwrap_or(0) as usize;
     let axis_size = t.u16(10).unwrap_or(20) as usize;
@@ -538,30 +588,77 @@ fn fvar(s: &mut Section, t: Be, names: &[NameEntry]) {
     s.grid(&["Instance", "Coordinates", "PostScript name"], rows);
 }
 
-fn layout(s: &mut Section, t: Be, tag: &[u8; 4]) {
-    let title = if tag == b"GSUB" { "GSUB — Glyph substitution" } else { "GPOS — Glyph positioning" };
-    s.heading(title);
+/// FeatureParams name of a stylistic set (UINameID) or a character
+/// variant (FeatUILabelNameID): the second u16 of the parameters.
+fn feature_ui_name(t: Be, feature_tag: &str, feature_offset: usize, names: &[NameEntry]) -> Option<String> {
+    if !features::is_stylistic_set(feature_tag) && !features::is_character_variant(feature_tag) {
+        return None;
+    }
+    let params = t.u16(feature_offset)? as usize;
+    if params == 0 {
+        return None;
+    }
+    let id = t.u16(feature_offset + params + 2)?;
+    if id < 256 {
+        return None;
+    }
+    best_name(names, id)
+}
+
+fn layout(s: &mut Section, t: Be, tag: &[u8; 4], names: &[NameEntry]) {
+    if tag == b"GSUB" {
+        s.table_heading("GSUB", "Glyph substitution");
+    } else {
+        s.table_heading("GPOS", "Glyph positioning");
+    }
     let rows = layout_scripts(t).into_iter().map(|(sc, langs)| vec![sc, langs.join(" ")]).collect();
     s.grid(&["Script", "Languages"], rows);
-    let mut feats = layout_features(t);
+
     // One row per tag: the same tag often repeats for each script.
-    feats.sort();
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for (f, lookups) in feats {
-        match rows.last_mut() {
-            Some(r) if r[0] == f => {
-                let n: u32 = r[2].parse().unwrap_or(0);
-                r[1] = (r[1].parse::<u32>().unwrap_or(0) + lookups as u32).to_string();
-                r[2] = (n + 1).to_string();
+    let fl_off = t.u16(6).unwrap_or(0) as usize;
+    let fl = t.from(fl_off).unwrap_or(Be(&[]));
+    let n = if fl_off == 0 { 0 } else { fl.u16(0).unwrap_or(0) as usize };
+    let mut rows: Vec<(String, String, u32, u32)> = Vec::new(); // tag, name, lookups, records
+    for i in 0..n {
+        let Some(ftag) = fl.tag(2 + i * 6) else { continue };
+        let Some(f_off) = fl.u16(2 + i * 6 + 4).map(|v| v as usize) else { continue };
+        let lookups = fl.u16(f_off + 2).unwrap_or(0) as u32;
+        let ftag = ftag.trim().to_string();
+        let ui = feature_ui_name(fl, &ftag, f_off, names).unwrap_or_default();
+        match rows.iter_mut().find(|r| r.0 == ftag) {
+            Some(r) => {
+                r.2 += lookups;
+                r.3 += 1;
+                if r.1.is_empty() {
+                    r.1 = ui;
+                }
             }
-            _ => rows.push(vec![f, lookups.to_string(), "1".into()]),
+            None => rows.push((ftag, ui, lookups, 1)),
         }
     }
-    s.grid(&["Feature", "Lookups", "Records"], rows);
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let with_names = rows.iter().any(|r| !r.1.is_empty());
+    let grid: Vec<Vec<String>> = rows
+        .into_iter()
+        .map(|(f, name, l, r)| {
+            let mut row = vec![f.clone(), features::functionality(&f)];
+            if with_names {
+                row.push(name);
+            }
+            row.push(l.to_string());
+            row.push(r.to_string());
+            row
+        })
+        .collect();
+    if with_names {
+        s.grid(&["Feature", "Functionality", "Name", "Lookups", "Records"], grid);
+    } else {
+        s.grid(&["Feature", "Functionality", "Lookups", "Records"], grid);
+    }
 }
 
 fn gasp(s: &mut Section, t: Be) {
-    s.heading("gasp — Grid-fitting and scan-conversion");
+    s.table_heading("gasp", "Grid-fitting and scan-conversion");
     let n = t.u16(2).unwrap_or(0) as usize;
     let rows = (0..n)
         .filter_map(|i| {
