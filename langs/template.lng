@@ -11,10 +11,10 @@
 ; --- Tabs ---
 ; Specimen
 TabSpecimen=Specimen
-; Glyphs
-TabGlyphs=Glyphs
 ; Coverage
 TabCoverage=Coverage
+; Glyphs
+TabGlyphs=Glyphs
 ; Info
 TabInfo=Info
 ; Tester
@@ -103,6 +103,34 @@ UnitsPerEm=Units per EM
 Yes=Yes
 ; No
 No=No
+
+; --- Glyphs ---
+; All Glyphs: %1
+AllGlyphs=All Glyphs: %1
+; Other code points: %1
+OtherCodes=Other code points: %1
+; Unencoded glyphs: %1
+Unencoded=Unencoded glyphs: %1
+; Unicode Ranges
+UnicodeRanges=Unicode Ranges
+; Not covered
+NotCoveredSwitch=Not covered
+; Cell Size
+CellSize=Cell Size
+; Show Metrics
+ShowMetrics=Show Metrics
+; Glyph not covered by font
+GlyphNotCovered=Glyph not covered by font
+; ascender
+MetricAscender=ascender
+; cap height
+MetricCapHeight=cap height
+; x-height
+MetricXHeight=x-height
+; baseline
+MetricBaseline=baseline
+; descender
+MetricDescender=descender
 
 ; --- Context menu ---
 ; Copy Value

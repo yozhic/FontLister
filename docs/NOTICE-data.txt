@@ -1,0 +1,13 @@
+FontLister embeds data/unicode.z, built by tools/gen_unicode.py from:
+
+1. The Unicode Character Database 17.0.0 (UnicodeData.txt, Blocks.txt,
+   NameAliases.txt), https://www.unicode.org/Public/17.0.0/ucd/
+   Copyright © Unicode, Inc. Unicode License V3: see
+   LICENSE-Unicode.txt.
+
+2. The list of HTML named character references (entities.json) of the HTML
+   Living Standard, https://html.spec.whatwg.org/entities.json
+   Copyright © WHATWG (Apple, Google, Mozilla, Microsoft). Licensed under the
+   Creative Commons Attribution 4.0 International License,
+   https://creativecommons.org/licenses/by/4.0/
+   Change: only single-character references are kept, one name per character.

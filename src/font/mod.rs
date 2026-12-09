@@ -8,8 +8,10 @@ pub mod features;
 pub mod labels;
 pub mod legacy;
 pub mod model;
+pub mod nfnt;
 pub mod pfm;
 pub mod sfnt;
+pub mod typ1;
 pub mod winfnt;
 
 use std::path::{Path, PathBuf};
@@ -28,7 +30,10 @@ pub enum Kind {
     Collection,
     Woff,
     Woff2,
+    /// A Mac resource fork: DFONT, or a classic suitcase without extension.
     Dfont,
+    /// MacBinary (II, III) with a font in its resource fork.
+    MacBinary,
     /// PostScript Type 1 (PFB binary, PFA text).
     Type1,
     /// Printer Font Metrics: shown with its PFB when one lies next to it.
@@ -37,7 +42,9 @@ pub enum Kind {
     WinFont,
 }
 
-pub fn detect(data: &[u8], ext: &str) -> Option<Kind> {
+/// Format by the first bytes. `data` may be only the start of the file
+/// (4 KB); `file_len` is the whole size.
+pub fn detect(data: &[u8], file_len: usize, ext: &str) -> Option<Kind> {
     let head = data.get(..4)?;
     match head {
         [0, 1, 0, 0] | b"true" | b"OTTO" | b"typ1" => return Some(Kind::Sfnt),
@@ -52,17 +59,20 @@ pub fn detect(data: &[u8], ext: &str) -> Option<Kind> {
     if data.starts_with(b"MZ") {
         return Some(Kind::WinFont);
     }
+    if nfnt::is_macbinary(data, file_len) {
+        return Some(Kind::MacBinary);
+    }
     let ext = ext.to_ascii_lowercase();
-    if pfm::looks_like(data) && ext != "fnt" {
+    if pfm::looks_like_len(data, file_len) && ext != "fnt" {
         return Some(Kind::Pfm);
     }
     // FNT: version 0x0200 or 0x0300, dfSize close to the file size.
     let ver = u16::from_le_bytes([data[0], data[1]]);
     let size = u32::from_le_bytes([data[2], data[3], *data.get(4)?, *data.get(5)?]) as usize;
-    if (ver == 0x0200 || ver == 0x0300 || ver == 0x0100) && size <= data.len() + 16 && size >= 118 {
+    if (ver == 0x0200 || ver == 0x0300 || ver == 0x0100) && size <= file_len + 16 && size >= 118 {
         return Some(Kind::WinFont);
     }
-    if dfont::looks_like(data) {
+    if dfont::looks_like_len(data, file_len) {
         return Some(Kind::Dfont);
     }
     None
@@ -72,8 +82,8 @@ pub fn detect(data: &[u8], ext: &str) -> Option<Kind> {
 pub enum Faces {
     /// sfnt data (one font or a collection) and how it was wrapped.
     Sfnt { data: Vec<u8>, wrapper: Wrapper, count: usize, otc: bool },
-    /// DFONT: one sfnt per resource.
-    Many { fonts: Vec<Vec<u8>> },
+    /// Resource fork (DFONT, suitcase, MacBinary): one sfnt per resource.
+    Many { fonts: Vec<Vec<u8>>, wrapper: Wrapper },
     /// Read with FreeType.
     Legacy { faces: Vec<legacy::LegacyFace>, container: String, pfm: Option<pfm::Pfm> },
 }
@@ -88,7 +98,7 @@ impl FontFile {
     pub fn face_count(&self) -> usize {
         match &self.faces {
             Faces::Sfnt { count, .. } => *count,
-            Faces::Many { fonts } => fonts.len(),
+            Faces::Many { fonts, .. } => fonts.len(),
             Faces::Legacy { faces, .. } => faces.len(),
         }
     }
@@ -102,8 +112,8 @@ impl FontFile {
                 Ok(f) => sfnt::info(&f, *wrapper, *otc, count),
                 Err(e) => broken(&e.to_string()),
             },
-            Faces::Many { fonts } => match FontRef::new(&fonts[index]) {
-                Ok(f) => sfnt::info(&f, Wrapper::Dfont, false, count),
+            Faces::Many { fonts, wrapper } => match FontRef::new(&fonts[index]) {
+                Ok(f) => sfnt::info(&f, *wrapper, false, count),
                 Err(e) => broken(&e.to_string()),
             },
             Faces::Legacy { faces, container, pfm } => legacy::info(faces, index, container, pfm.as_ref()),
@@ -164,10 +174,58 @@ fn sibling(path: &Path, exts: &[&str]) -> Option<PathBuf> {
 }
 
 pub fn load(path: &Path) -> Result<FontFile, String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    use std::io::Read;
+    // Files without extension and .bin files reach the plugin too: look at
+    // the first 4 KB before reading the whole file.
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file_len = f.metadata().map_err(|e| e.to_string())?.len() as usize;
+    let mut head = vec![0u8; file_len.min(4096)];
+    f.read_exact(&mut head).map_err(|e| e.to_string())?;
     let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
-    let kind = detect(&data, &ext).ok_or_else(|| "unknown format".to_string())?;
+    let kind = detect(&head, file_len, &ext).ok_or_else(|| "unknown format".to_string())?;
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
     load_bytes(path, data, kind)
+}
+
+/// Fonts of a Mac resource fork: sfnt resources; else PostScript (POST,
+/// read by FreeType from the original bytes); else bitmap fonts (NFNT, FONT).
+fn resource_fork_faces(fork: &[u8], original: Vec<u8>, wrapper: Wrapper) -> Result<Faces, String> {
+    let fonts: Vec<Vec<u8>> = dfont::sfnt_resources(fork).into_iter().filter(|f| FontRef::new(f).is_ok()).collect();
+    if !fonts.is_empty() {
+        return Ok(Faces::Many { fonts, wrapper });
+    }
+    let container = sfnt::wrapper_text(wrapper).to_string();
+    // Apple sfnt-wrapped Type 1 ("typ1"): rebuilt as PFA for FreeType. The
+    // family comes from the FOND record (the Type 1 FamilyName is often short).
+    // The style too: the FOND entry of size 0 that points to the resource.
+    let fonds: Vec<nfnt::Fond> =
+        dfont::resources(fork, b"FOND").into_iter().filter_map(|r| nfnt::parse_fond(r.name, &r.data)).collect();
+    let mut faces = Vec::new();
+    for r in dfont::resources(fork, b"sfnt") {
+        let Some(pfa) = typ1::sfnt_typ1_to_pfa(&r.data) else { continue };
+        let Ok(mut fs) = legacy::load(pfa, None) else { continue };
+        let entry = fonds.iter().find_map(|fd| fd.assoc.iter().find(|a| a.id == r.id && a.size == 0).map(|a| (fd, a.style)));
+        for f in &mut fs {
+            if let Some((fd, style)) = entry.filter(|(fd, _)| !fd.family.is_empty()) {
+                f.family = fd.family.clone();
+                f.style = if style == 0 { "Regular".into() } else { nfnt::style_name(style) };
+            }
+            f.format = "Type 1 (Apple sfnt wrapper)".into();
+        }
+        faces.extend(fs);
+    }
+    if !faces.is_empty() {
+        return Ok(Faces::Legacy { faces, container, pfm: None });
+    }
+    if !dfont::resources(fork, b"POST").is_empty() {
+        let faces = legacy::load(original, None)?;
+        return Ok(Faces::Legacy { faces, container, pfm: None });
+    }
+    let faces = legacy::mac_bitmap_faces(fork);
+    if faces.is_empty() {
+        return Err("no font in the resource fork".into());
+    }
+    Ok(Faces::Legacy { faces, container, pfm: None })
 }
 
 fn sfnt_faces(data: Vec<u8>, wrapper: Wrapper) -> Result<Faces, String> {
@@ -183,15 +241,16 @@ pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, St
         Kind::Sfnt | Kind::Collection => sfnt_faces(data, Wrapper::None)?,
         Kind::Woff => sfnt_faces(wuff::decompress_woff1(&data).map_err(|e| format!("WOFF: {e:?}"))?, Wrapper::Woff)?,
         Kind::Woff2 => sfnt_faces(wuff::decompress_woff2(&data).map_err(|e| format!("WOFF2: {e:?}"))?, Wrapper::Woff2)?,
-        Kind::Dfont => {
-            let fonts: Vec<Vec<u8>> = dfont::sfnt_resources(&data).into_iter().filter(|f| FontRef::new(f).is_ok()).collect();
-            if fonts.is_empty() {
-                // No sfnt resources (bitmap-only suitcase): let FreeType try.
-                let faces = legacy::load(data, None)?;
-                Faces::Legacy { faces, container: "in Mac DFONT".into(), pfm: None }
+        Kind::Dfont | Kind::MacBinary => {
+            let (fork, wrapper) = if kind == Kind::MacBinary {
+                let fork = nfnt::macbinary_resource_fork(&data).ok_or_else(|| "damaged MacBinary".to_string())?.to_vec();
+                (fork, Wrapper::MacBinary)
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dfont")) {
+                (data.clone(), Wrapper::Dfont)
             } else {
-                Faces::Many { fonts }
-            }
+                (data.clone(), Wrapper::Suitcase)
+            };
+            resource_fork_faces(&fork, data, wrapper)?
         }
         Kind::Type1 => {
             // Metrics next to the font: PFM (Windows) or AFM.

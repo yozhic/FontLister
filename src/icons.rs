@@ -6,10 +6,15 @@
 //! (distance to the stroke), because GDI lines are not anti-aliased.
 //! Platform independent, covered by tests.
 
+/// An icon: one or more polylines in the 24×24 grid.
+pub type Icon = &'static [&'static [(f32, f32)]];
+
 /// chevron-down: `<path d="m6 9 6 6 6-6"/>`
-pub const CHEVRON_DOWN: &[(f32, f32)] = &[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)];
+pub const CHEVRON_DOWN: Icon = &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]];
 /// chevron-up: `<path d="m18 15-6-6-6 6"/>`
-pub const CHEVRON_UP: &[(f32, f32)] = &[(18.0, 15.0), (12.0, 9.0), (6.0, 15.0)];
+pub const CHEVRON_UP: Icon = &[&[(18.0, 15.0), (12.0, 9.0), (6.0, 15.0)]];
+/// x: `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`
+pub const X: Icon = &[&[(18.0, 6.0), (6.0, 18.0)], &[(6.0, 6.0), (18.0, 18.0)]];
 
 fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -21,16 +26,20 @@ fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
 
 /// Pixels of a polyline icon drawn in a `size`×`size` square at (x0, y0).
 /// Returns (x, y, coverage 1…255).
-pub fn raster(icon: &[(f32, f32)], x0: i32, y0: i32, size: i32) -> Vec<(i32, i32, u8)> {
+pub fn raster(icon: Icon, x0: i32, y0: i32, size: i32) -> Vec<(i32, i32, u8)> {
     let k = size as f32 / 24.0;
     // Stroke 2 of 24, at least one pixel.
     let stroke = (2.0 * k).max(1.0);
-    let pts: Vec<(f32, f32)> = icon.iter().map(|&(x, y)| (x0 as f32 + x * k, y0 as f32 + y * k)).collect();
+    let lines: Vec<Vec<(f32, f32)>> =
+        icon.iter().map(|l| l.iter().map(|&(x, y)| (x0 as f32 + x * k, y0 as f32 + y * k)).collect()).collect();
     let mut out = Vec::new();
     for y in y0..y0 + size {
         for x in x0..x0 + size {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = pts.windows(2).map(|w| dist_to_segment(px, py, w[0], w[1])).fold(f32::MAX, f32::min);
+            let d = lines
+                .iter()
+                .flat_map(|pts| pts.windows(2).map(|w| dist_to_segment(px, py, w[0], w[1])))
+                .fold(f32::MAX, f32::min);
             let cov = (stroke / 2.0 + 0.5 - d).clamp(0.0, 1.0);
             if cov > 0.0 {
                 out.push((x, y, (cov * 255.0).round().max(1.0) as u8));

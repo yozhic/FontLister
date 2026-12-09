@@ -195,3 +195,78 @@ pub const DARK: Palette = Palette {
     hover: rgb(0x3A3A3A),
     found: rgb(0x6B5A1E),
 };
+
+/// Pixels of a 32-bit top-down DIB section (the back buffer): for drawing
+/// glyph coverage and anti-aliased shapes directly. Call `GdiFlush` before
+/// writing after GDI calls.
+#[derive(Clone, Copy)]
+pub struct Canvas {
+    pub bits: *mut u32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// COLORREF (0x00BBGGRR) to a DIB pixel (0x00RRGGBB).
+fn px_of(c: u32) -> (u32, u32, u32) {
+    (c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+}
+
+impl Canvas {
+    /// Mix `color` over the pixel with coverage `a` (0–255), inside `clip`.
+    pub fn blend(&self, x: i32, y: i32, color: u32, a: u32, clip: &RECT) {
+        if a == 0 || x < clip.left || y < clip.top || x >= clip.right || y >= clip.bottom || x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        unsafe {
+            let p = self.bits.add((y * self.w + x) as usize);
+            let (r, g, b) = px_of(color);
+            let d = *p;
+            let (dr, dg, db) = ((d >> 16) & 0xFF, (d >> 8) & 0xFF, d & 0xFF);
+            let a = a.min(255);
+            let mix = |s: u32, t: u32| (t * (255 - a) + s * a + 127) / 255;
+            *p = mix(r, dr) << 16 | mix(g, dg) << 8 | mix(b, db);
+        }
+    }
+
+    /// Glyph coverage with its pen position at (`pen_x`, `base`), each
+    /// bitmap pixel drawn as `scale`×`scale` pixels.
+    pub fn glyph(&self, bm: &crate::render::Bitmap, pen_x: i32, base: i32, color: u32, scale: i32, clip: &RECT) {
+        let s = scale.max(1);
+        let x0 = pen_x + bm.left * s;
+        let y0 = base - bm.top * s;
+        for y in 0..bm.h as i32 {
+            for x in 0..bm.w as i32 {
+                let a = bm.alpha[(y as usize) * bm.w + x as usize] as u32;
+                if a == 0 {
+                    continue;
+                }
+                for dy in 0..s {
+                    for dx in 0..s {
+                        self.blend(x0 + x * s + dx, y0 + y * s + dy, color, a, clip);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Anti-aliased rounded rectangle with radius `rad` (a pill when rad = h/2).
+    pub fn round_rect(&self, l: f32, t: f32, r: f32, b: f32, rad: f32, color: u32, clip: &RECT) {
+        for y in t.floor() as i32..b.ceil() as i32 {
+            for x in l.floor() as i32..r.ceil() as i32 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Distance outside the rounded rectangle (negative inside).
+                let qx = (px - (l + r) / 2.0).abs() - ((r - l) / 2.0 - rad);
+                let qy = (py - (t + b) / 2.0).abs() - ((b - t) / 2.0 - rad);
+                let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad;
+                let cov = (0.5 - out).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend(x, y, color, (cov * 255.0) as u32, clip);
+                }
+            }
+        }
+    }
+
+    pub fn circle(&self, cx: f32, cy: f32, rad: f32, color: u32, clip: &RECT) {
+        self.round_rect(cx - rad, cy - rad, cx + rad, cy + rad, rad, color, clip);
+    }
+}

@@ -7,13 +7,14 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_INFO, TABS, UiTheme};
+use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_GLYPHS, TAB_INFO, TABS, UiTheme};
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
 use crate::i18n::{tr, trf};
+use crate::glyphs_page::{self, GHover, GlyphsView};
 use crate::info_page::{self, Ctx, FoldKey, Fonts, HoverAt, Layout};
 use std::collections::HashSet;
 use crate::ini::{self, Store};
@@ -71,7 +72,18 @@ struct Viewer {
     tracking_leave: bool,
     found: Option<usize>,
     wheel_rest: i32,
+    /// Glyphs tab, its search field and the field's background brush.
+    gv: GlyphsView,
+    edit: HWND,
+    edit_brush: HBRUSH,
+    edit_brush_color: u32,
+    /// Interface font face and height (pixels) for the Glyphs fonts.
+    ui_face: String,
+    ui_h: i32,
 }
+
+const WM_EDIT_HOVER: u32 = WM_APP + 1;
+const ID_SEARCH: usize = 100;
 
 // ---------------------------------------------------------------------------
 // Window pointer
@@ -201,6 +213,24 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         )
     };
 
+    let edit_class = wide("EDIT");
+    let edit = unsafe {
+        CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            ID_SEARCH as _,
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+    unsafe { SetWindowSubclass(edit, Some(edit_subclass), 1, 0) };
     let dark = resolve_dark(&settings, show_flags);
     let tab = settings.tab;
     let doc = file.info(0);
@@ -236,6 +266,12 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         tracking_leave: false,
         found: None,
         wheel_rest: 0,
+        gv: GlyphsView::new(0),
+        edit,
+        edit_brush: std::ptr::null_mut(),
+        edit_brush_color: u32::MAX,
+        ui_face: String::new(),
+        ui_h: 0,
     });
     let p = Box::into_raw(v);
     unsafe { set_ptr(hwnd, p) };
@@ -244,6 +280,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     v.make_fonts();
     v.apply_scrollbar_theme();
     v.relayout();
+    if v.tab == TAB_GLYPHS {
+        v.ensure_glyphs();
+    }
     Some(hwnd)
 }
 
@@ -262,6 +301,7 @@ pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
     v.face_names = v.file.face_names();
     v.open.clear();
     v.top = 0;
+    v.reset_glyphs();
     v.found = None;
     if v.settings.ui_theme == UiTheme::Tc {
         v.set_dark(resolve_dark(&v.settings, show_flags));
@@ -390,6 +430,10 @@ impl Viewer {
             h_small: [heading(0, true), heading(1, true), heading(2, true)],
         };
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
+        self.ui_face = face.clone();
+        self.ui_h = h;
+        self.gv.make_fonts(&self.settings, &face, h, self.dpi);
+        unsafe { SendMessageW(self.edit, WM_SETFONT, self.fonts.ui as WPARAM, 0) };
     }
 
     fn delete_fonts(&mut self) {
@@ -427,15 +471,29 @@ impl Viewer {
         unsafe { GetSystemMetrics(SM_CXVSCROLL) }
     }
 
-    fn needs_bar(&self) -> bool {
+    /// The scrolling area of the tab, its content height and scroll offset.
+    fn scroll_view(&self) -> Option<(RECT, i32, i32)> {
         let c = self.client();
-        self.tab == TAB_INFO && self.layout.height > c.bottom - self.bar_h
+        match self.tab {
+            TAB_INFO => Some((rect(0, self.bar_h, c.right, c.bottom), self.layout.height, self.top)),
+            TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
+            _ => None,
+        }
+    }
+
+    fn needs_bar(&self) -> bool {
+        self.scroll_view().is_some_and(|(r, h, _)| h > r.bottom - r.top)
+    }
+
+    fn geo(&self) -> glyphs_page::Geo {
+        glyphs_page::geo(&self.client(), self.bar_h, self.dpi, self.sb_width())
     }
 
     /// The page area under the tab bar (without the scroll bar).
     fn page(&self) -> RECT {
         let c = self.client();
-        let right = if self.needs_bar() { c.right - self.sb_width() } else { c.right };
+        // Glyphs: the scroll bar belongs to the table area, not the page.
+        let right = if self.needs_bar() && self.tab != TAB_GLYPHS { c.right - self.sb_width() } else { c.right };
         rect(0, self.bar_h, right.max(0), c.bottom.max(self.bar_h))
     }
 
@@ -461,7 +519,7 @@ impl Viewer {
             .collect();
         // Faces: "Face 3/52" and a combo box with the face names on the right.
         if self.file.face_count() > 1 {
-            let edge = c.right - scale(8, self.dpi);
+            let edge = c.right - scale(16, self.dpi);
             let names_w = self.face_names.iter().map(|n| text_width(dc, n)).max().unwrap_or(0);
             let combo_w = (names_w + scale(40, self.dpi)).clamp(scale(120, self.dpi), scale(280, self.dpi));
             let combo_l = (edge - combo_w).max(x + scale(8, self.dpi));
@@ -488,6 +546,9 @@ impl Viewer {
             SelectObject(dc, old);
             ReleaseDC(self.hwnd, dc);
         }
+        if self.tab == TAB_GLYPHS {
+            self.layout_glyphs();
+        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -504,23 +565,33 @@ impl Viewer {
         self.relayout();
     }
 
+    fn set_top(&mut self, top: i32) {
+        match self.tab {
+            TAB_GLYPHS => self.gv.top = top,
+            _ => self.top = top,
+        }
+    }
+
     fn update_scrollbar(&mut self) {
-        let c = self.client();
-        let page_h = (c.bottom - self.bar_h).max(0);
-        let max_top = (self.layout.height - page_h).max(0);
-        self.top = self.top.clamp(0, max_top);
-        let show = self.needs_bar();
+        let Some((r, content, top)) = self.scroll_view() else {
+            unsafe { ShowWindow(self.vbar, SW_HIDE) };
+            return;
+        };
+        let view_h = (r.bottom - r.top).max(0);
+        let top = top.clamp(0, (content - view_h).max(0));
+        self.set_top(top);
+        let show = content > view_h;
         unsafe {
             if show {
                 let w = self.sb_width();
-                MoveWindow(self.vbar, c.right - w, self.bar_h, w, page_h, 1);
+                MoveWindow(self.vbar, r.right - w, r.top, w, view_h, 1);
                 let si = SCROLLINFO {
                     cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
                     fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
                     nMin: 0,
-                    nMax: self.layout.height - 1,
-                    nPage: page_h as u32,
-                    nPos: self.top,
+                    nMax: content - 1,
+                    nPage: view_h as u32,
+                    nPos: top,
                     nTrackPos: 0,
                 };
                 SetScrollInfo(self.vbar, SB_CTL, &si, 1);
@@ -530,13 +601,108 @@ impl Viewer {
     }
 
     fn scroll_to(&mut self, top: i32) {
-        let page_h = self.page().bottom - self.page().top;
-        let top = top.clamp(0, (self.layout.height - page_h).max(0));
-        if top != self.top {
-            self.top = top;
+        let Some((r, content, cur)) = self.scroll_view() else { return };
+        let top = top.clamp(0, (content - (r.bottom - r.top)).max(0));
+        if top != cur {
+            self.set_top(top);
             self.update_scrollbar();
             self.invalidate();
         }
+    }
+
+    /// Height of the scrolling area.
+    fn view_h(&self) -> i32 {
+        self.scroll_view().map(|(r, _, _)| r.bottom - r.top).unwrap_or(0)
+    }
+
+    // -- Glyphs tab --
+
+    fn reset_glyphs(&mut self) {
+        self.gv.glyphs = None;
+        self.gv.sections.clear();
+        self.gv.sel = None;
+        self.gv.top = 0;
+        self.gv.search_fail = false;
+        if self.tab == TAB_GLYPHS {
+            self.ensure_glyphs();
+        }
+    }
+
+    /// Load the glyphs of the current face (first use of the tab) and lay
+    /// out the tables.
+    fn ensure_glyphs(&mut self) {
+        if self.gv.glyphs.is_none() || self.gv.face != self.face {
+            self.gv.glyphs = Some(crate::render::Glyphs::of(&self.file, self.face));
+            self.gv.face = self.face;
+            self.gv.sel = None;
+            self.gv.top = 0;
+        }
+        self.layout_glyphs();
+    }
+
+    fn layout_glyphs(&mut self) {
+        if self.gv.glyphs.is_none() {
+            return;
+        }
+        let g = self.geo();
+        let dc = unsafe { GetDC(self.hwnd) };
+        let full = g.area.right - g.area.left;
+        self.gv.build(dc, &self.settings, &self.doc.title, full, self.dpi);
+        if self.gv.height > g.area.bottom - g.area.top {
+            self.gv.build(dc, &self.settings, &self.doc.title, full - self.sb_width(), self.dpi);
+        }
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        let e = g.edit;
+        unsafe {
+            MoveWindow(self.edit, e.left, e.top, e.right - e.left, e.bottom - e.top, 1);
+            ShowWindow(self.edit, if self.tab == TAB_GLYPHS { SW_SHOWNA } else { SW_HIDE });
+        }
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    /// Scroll so that the selected cell is visible.
+    fn show_selected(&mut self) {
+        let Some((si, ci)) = self.gv.sel.and_then(|s| self.gv.find_cell(s)) else { return };
+        let dc = unsafe { GetDC(self.hwnd) };
+        let plaque = self.gv.plaque_h(dc, self.dpi);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        let r = self.gv.cell_rect(&self.settings, self.dpi, plaque, si, ci);
+        let vh = self.view_h();
+        if r.top < self.gv.top {
+            self.scroll_to(r.top - scale(8, self.dpi));
+        } else if r.bottom > self.gv.top + vh {
+            self.scroll_to(r.bottom - vh + scale(8, self.dpi));
+        }
+        self.invalidate();
+    }
+
+    fn glyph_setting(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.make_fonts();
+        self.layout_glyphs();
+        self.show_selected();
+    }
+
+    fn on_search_change(&mut self) {
+        let mut buf = vec![0u16; 512];
+        let n = unsafe { GetWindowTextW(self.edit, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        let text = String::from_utf16_lossy(&buf[..n]);
+        self.gv.search_text = text.clone();
+        if text.trim().is_empty() && text.is_empty() {
+            self.gv.search_fail = false;
+        } else {
+            match self.gv.search(&text) {
+                Some(sel) => {
+                    self.gv.search_fail = false;
+                    self.gv.sel = Some(sel);
+                    self.show_selected();
+                }
+                None => self.gv.search_fail = true,
+            }
+        }
+        unsafe { InvalidateRect(self.edit, std::ptr::null(), 1) };
+        self.invalidate();
     }
 
     fn line_step(&self) -> i32 {
@@ -546,6 +712,11 @@ impl Viewer {
     fn set_tab(&mut self, tab: usize) {
         if tab != self.tab && tab < TABS.len() {
             self.tab = tab;
+            if tab == TAB_GLYPHS {
+                self.ensure_glyphs();
+            } else {
+                unsafe { ShowWindow(self.edit, SW_HIDE) };
+            }
             self.update_scrollbar();
             self.invalidate();
         }
@@ -559,6 +730,7 @@ impl Viewer {
             self.top = 0;
             self.found = None;
             self.relayout();
+            self.reset_glyphs();
         }
     }
 
@@ -567,6 +739,7 @@ impl Viewer {
             self.dark = dark;
             self.pal = if dark { DARK } else { LIGHT };
             self.apply_scrollbar_theme();
+            unsafe { InvalidateRect(self.edit, std::ptr::null(), 1) };
             self.invalidate();
         }
     }
@@ -584,6 +757,21 @@ impl Viewer {
         if self.tab != self.settings.tab {
             self.store.set(SEC_CACHE, KEY_TAB, TABS[self.tab].0);
         }
+        // Glyphs tab state: only what changed since the file was read.
+        let old = self.store.load();
+        let s = &self.settings;
+        let b = |v: bool| if v { "1" } else { "0" };
+        let changes = [
+            ("GlyphRanges", old.glyph_ranges != s.glyph_ranges, b(s.glyph_ranges).to_string()),
+            ("GlyphNotCovered", old.glyph_not_covered != s.glyph_not_covered, b(s.glyph_not_covered).to_string()),
+            ("GlyphCellSize", old.glyph_cell != s.glyph_cell, s.glyph_cell.to_string()),
+            ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
+        ];
+        for (k, changed, v) in changes {
+            if changed {
+                self.store.set(SEC_CACHE, k, &v);
+            }
+        }
     }
 
     // -- drawing --
@@ -592,8 +780,23 @@ impl Viewer {
         let c = self.client();
         let (w, h) = (c.right.max(1), c.bottom.max(1));
         unsafe {
+            // The back buffer is a 32-bit DIB: glyphs and anti-aliased shapes
+            // are written into its pixels (gdi::Canvas).
             let mem = CreateCompatibleDC(dc);
-            let bmp = CreateCompatibleBitmap(dc, w, h);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(mem);
+                return;
+            }
+            let canvas = gdi::Canvas { bits: bits as *mut u32, w, h };
             let old_bmp = SelectObject(mem, bmp);
             SetBkMode(mem, TRANSPARENT as _);
             fill(mem, &c, self.pal.back);
@@ -610,6 +813,11 @@ impl Viewer {
                     };
                     let ctx = self.ctx();
                     info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &page, self.top, hover, self.found);
+                }
+                TAB_GLYPHS => {
+                    let geo = self.geo();
+                    let title = self.doc.title.clone();
+                    self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title);
                 }
                 TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
@@ -695,7 +903,7 @@ impl Viewer {
             return Hover::None;
         }
         let py = self.page_y(y);
-        let Some(b) = info_page::hit(&self.layout, py) else { return Hover::None };
+        let Some(b) = info_page::hit(&self.layout, x, py) else { return Hover::None };
         let dc = unsafe { GetDC(self.hwnd) };
         let line_h = unsafe {
             let old = SelectObject(dc, self.fonts.ui);
@@ -739,9 +947,70 @@ impl Viewer {
             self.hover = h;
             self.invalidate();
         }
+        if self.tab == TAB_GLYPHS {
+            if self.gv.slider_drag {
+                let v = glyphs_page::slider_value(&self.geo().slider, x);
+                if v != self.settings.glyph_cell {
+                    self.glyph_setting(|s| s.glyph_cell = v);
+                }
+                return;
+            }
+            let gh = self.glyph_hover(x, y);
+            if gh != self.gv.hover {
+                self.gv.hover = gh;
+                self.invalidate();
+            }
+        }
+    }
+
+    fn glyph_hover(&self, x: i32, y: i32) -> GHover {
+        if y < self.bar_h || self.gv.fonts.is_none() {
+            return GHover::None;
+        }
+        let dc = unsafe { GetDC(self.hwnd) };
+        let plaque = self.gv.plaque_h(dc, self.dpi);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        glyphs_page::hover_at(&self.gv, &self.settings, self.dpi, plaque, &self.geo(), x, y)
+    }
+
+    /// A click on the Glyphs tab (below the tab bar).
+    fn glyph_click(&mut self, x: i32, y: i32) {
+        match self.glyph_hover(x, y) {
+            GHover::Cell(s, c) => {
+                self.gv.sel = self.gv.sections.get(s).and_then(|sec| sec.cells.get(c)).and_then(|cell| match (cell.cp, cell.gid) {
+                    (Some(cp), _) => Some(glyphs_page::Sel::Cp(cp)),
+                    (None, Some(g)) => Some(glyphs_page::Sel::Gid(g)),
+                    _ => None,
+                });
+                self.invalidate();
+            }
+            GHover::Ranges => self.glyph_setting(|s| s.glyph_ranges = !s.glyph_ranges),
+            GHover::NotCovered => self.glyph_setting(|s| s.glyph_not_covered = !s.glyph_not_covered),
+            GHover::Metrics => {
+                self.settings.glyph_metrics = !self.settings.glyph_metrics;
+                self.invalidate();
+            }
+            GHover::Slider => {
+                self.gv.slider_drag = true;
+                unsafe { SetCapture(self.hwnd) };
+                let v = glyphs_page::slider_value(&self.geo().slider, x);
+                if v != self.settings.glyph_cell {
+                    self.glyph_setting(|s| s.glyph_cell = v);
+                }
+            }
+            GHover::Clear => {
+                let empty = wide("");
+                unsafe { SetWindowTextW(self.edit, empty.as_ptr()) };
+            }
+            GHover::None => {}
+        }
     }
 
     fn on_click(&mut self, x: i32, y: i32) {
+        if self.tab == TAB_GLYPHS && y >= self.bar_h {
+            self.glyph_click(x, y);
+            return;
+        }
         match self.hover_at(x, y) {
             Hover::Tab(i) => self.set_tab(i),
             Hover::Face => self.face_menu(),
@@ -772,9 +1041,10 @@ impl Viewer {
                 let flags = MF_STRING | if i == self.face { MF_CHECKED } else { 0 };
                 AppendMenuW(menu, flags, CMD_FACE_BASE + i, label.as_ptr());
             }
-            let mut pt = POINT { x: r.left, y: r.bottom };
+            // The right edge of the list on the right edge of the combo box.
+            let mut pt = POINT { x: r.right, y: r.bottom };
             ClientToScreen(self.hwnd, &mut pt);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
             DestroyMenu(menu);
             if cmd as usize >= CMD_FACE_BASE {
                 self.set_face(cmd as usize - CMD_FACE_BASE);
@@ -798,7 +1068,7 @@ impl Viewer {
                 (pt.x, pt.y, scale(16, self.dpi), self.bar_h + scale(16, self.dpi))
             }
         };
-        let block = if cy >= self.bar_h { info_page::hit(&self.layout, self.page_y(cy)) } else { None };
+        let block = if cy >= self.bar_h { info_page::hit(&self.layout, cx, self.page_y(cy)) } else { None };
         let copies = block.map(|b| info_page::copies(&self.layout, &self.doc, b, cx));
         unsafe {
             let menu = CreatePopupMenu();
@@ -839,6 +1109,25 @@ impl Viewer {
     }
 
     fn on_key(&mut self, vk: u16) {
+        if self.tab == TAB_GLYPHS {
+            let cols = self.gv.cols;
+            let rows_page = (self.view_h() / scale(self.settings.glyph_cell * 3 / 2, self.dpi).max(1)).max(1);
+            let moved = match vk {
+                VK_LEFT => self.gv.step(-1, 0),
+                VK_RIGHT => self.gv.step(1, 0),
+                VK_UP => self.gv.step(0, -1),
+                VK_DOWN => self.gv.step(0, 1),
+                VK_PRIOR => self.gv.step(-cols * rows_page, 0),
+                VK_NEXT => self.gv.step(cols * rows_page, 0),
+                VK_HOME => self.gv.step(i32::MIN / 2, 0),
+                VK_END => self.gv.step(i32::MAX / 2, 0),
+                _ => false,
+            };
+            if moved {
+                self.show_selected();
+            }
+            return;
+        }
         if self.tab != TAB_INFO {
             return;
         }
@@ -856,13 +1145,14 @@ impl Viewer {
     }
 
     fn on_scroll(&mut self, code: i32) {
-        let page_h = self.page().bottom - self.page().top;
+        let page_h = self.view_h();
         let step = self.line_step();
+        let cur = self.scroll_view().map(|v| v.2).unwrap_or(0);
         let top = match code as u32 {
-            x if x == SB_LINEUP as u32 => self.top - step,
-            x if x == SB_LINEDOWN as u32 => self.top + step,
-            x if x == SB_PAGEUP as u32 => self.top - page_h,
-            x if x == SB_PAGEDOWN as u32 => self.top + page_h,
+            x if x == SB_LINEUP as u32 => cur - step,
+            x if x == SB_LINEDOWN as u32 => cur + step,
+            x if x == SB_PAGEUP as u32 => cur - page_h,
+            x if x == SB_PAGEDOWN as u32 => cur + page_h,
             x if x == SB_TOP as u32 => 0,
             x if x == SB_BOTTOM as u32 => i32::MAX / 2,
             x if x == SB_THUMBTRACK as u32 || x == SB_THUMBPOSITION as u32 => {
@@ -884,14 +1174,15 @@ impl Viewer {
     }
 
     fn on_wheel(&mut self, delta: i32) {
-        if self.tab != TAB_INFO {
+        if self.tab != TAB_INFO && self.tab != TAB_GLYPHS {
             return;
         }
         self.wheel_rest += delta;
         let notches = self.wheel_rest / 120;
         self.wheel_rest %= 120;
         if notches != 0 {
-            self.scroll_to(self.top - notches * self.line_step() * 2);
+            let cur = self.scroll_view().map(|v| v.2).unwrap_or(0);
+            self.scroll_to(cur - notches * self.line_step() * 2);
         }
     }
 }
@@ -899,6 +1190,10 @@ impl Viewer {
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.delete_fonts();
+        self.gv.delete_fonts();
+        if !self.edit_brush.is_null() {
+            unsafe { DeleteObject(self.edit_brush) };
+        }
     }
 }
 
@@ -914,6 +1209,23 @@ fn open_url(hwnd: HWND, url: &str) {
     let op = wide("open");
     let u = wide(url);
     unsafe { ShellExecuteW(hwnd, op.as_ptr(), u.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
+/// The search field tells its parent when the mouse enters and leaves it
+/// (the clear cross is shown while the mouse is over the field).
+unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => unsafe {
+            let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            TrackMouseEvent(&mut tme);
+            PostMessageW(GetParent(hwnd), WM_EDIT_HOVER, 1, 0);
+        },
+        WM_MOUSELEAVE_MSG => unsafe {
+            PostMessageW(GetParent(hwnd), WM_EDIT_HOVER, 0, 0);
+        },
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
@@ -999,6 +1311,49 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         WM_CONTEXTMENU => {
             let screen = if lparam == -1 { None } else { Some(lparam_xy(lparam)) };
             viewer_of(hwnd)?.context_menu(screen);
+            Some(0)
+        }
+        WM_LBUTTONUP => {
+            let v = viewer_of(hwnd)?;
+            if v.gv.slider_drag {
+                v.gv.slider_drag = false;
+                unsafe { ReleaseCapture() };
+                v.invalidate();
+            }
+            Some(0)
+        }
+        WM_COMMAND => {
+            let v = viewer_of(hwnd)?;
+            let (id, code) = (wparam & 0xFFFF, (wparam >> 16) & 0xFFFF);
+            if id == ID_SEARCH && code == EN_CHANGE as usize {
+                v.on_search_change();
+            }
+            Some(0)
+        }
+        WM_CTLCOLOREDIT => {
+            let v = viewer_of(hwnd)?;
+            let back = glyphs_page::edit_back(&v.pal, v.gv.search_fail);
+            if v.edit_brush_color != back {
+                if !v.edit_brush.is_null() {
+                    unsafe { DeleteObject(v.edit_brush) };
+                }
+                v.edit_brush = unsafe { CreateSolidBrush(back) };
+                v.edit_brush_color = back;
+            }
+            let dc = wparam as HDC;
+            unsafe {
+                SetTextColor(dc, v.pal.text);
+                SetBkColor(dc, back);
+            }
+            Some(v.edit_brush as LRESULT)
+        }
+        WM_EDIT_HOVER => {
+            let v = viewer_of(hwnd)?;
+            let on = wparam != 0;
+            if v.gv.edit_hover != on {
+                v.gv.edit_hover = on;
+                v.invalidate();
+            }
             Some(0)
         }
         WM_DESTROY => {

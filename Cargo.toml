@@ -1,6 +1,6 @@
 [package]
 name = "fontlister"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "FontLister: Total Commander Lister plugin (WLX) to view font files."
 publish = false
@@ -19,6 +19,8 @@ read-fonts = "0.47"
 wuff = "0.2"
 # Type 1 (PFB), Windows FON/FNT: FreeType, built from source into the plugin.
 freetype-rs = { version = "0.38", features = ["bundled"] }
+# Unicode data (data/unicode.z) is zlib-compressed.
+miniz_oxide = "0.9"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

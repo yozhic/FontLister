@@ -10,6 +10,18 @@ pub fn looks_like(data: &[u8]) -> bool {
     header(Be(data)).is_some()
 }
 
+/// The same with only the start of the file (the map may lie beyond it):
+/// checks the four header numbers against the file size.
+pub fn looks_like_len(data: &[u8], file_len: usize) -> bool {
+    if data.len() >= file_len {
+        return looks_like(data);
+    }
+    let b = Be(data);
+    let (Some(d_off), Some(m_off), Some(d_len), Some(m_len)) = (b.u32(0), b.u32(4), b.u32(8), b.u32(12)) else { return false };
+    let (d_off, m_off, d_len, m_len) = (d_off as usize, m_off as usize, d_len as usize, m_len as usize);
+    d_off >= 16 && m_len >= 30 && d_off + d_len <= file_len && m_off + m_len <= file_len && m_off >= d_off + d_len
+}
+
 fn header(b: Be) -> Option<(usize, usize)> {
     let data_off = b.u32(0)? as usize;
     let map_off = b.u32(4)? as usize;
@@ -25,16 +37,25 @@ fn header(b: Be) -> Option<(usize, usize)> {
     ok.then_some((data_off, map_off))
 }
 
-/// The `sfnt` resources, in map order.
-pub fn sfnt_resources(data: &[u8]) -> Vec<Vec<u8>> {
+/// One resource: id, name (from the name list) and data.
+#[derive(Clone, Debug)]
+pub struct Resource {
+    pub id: u16,
+    pub name: Option<String>,
+    pub data: Vec<u8>,
+}
+
+/// Resources of one type (e.g. `b"sfnt"`), in map order.
+pub fn resources(data: &[u8], typ: &[u8; 4]) -> Vec<Resource> {
     let b = Be(data);
     let Some((data_off, map_off)) = header(b) else { return Vec::new() };
     let Some(type_list) = b.u16(map_off + 24).map(|o| map_off + o as usize) else { return Vec::new() };
-    let types = b.u16(type_list).map(|n| n as usize + 1).unwrap_or(0);
+    let name_list = b.u16(map_off + 26).map(|o| map_off + o as usize);
+    let types = b.u16(type_list).map(|n| (n as usize + 1) & 0xFFFF).unwrap_or(0);
     let mut out = Vec::new();
     for i in 0..types.min(1024) {
         let at = type_list + 2 + i * 8;
-        if b.bytes(at, 4) != Some(b"sfnt") {
+        if b.bytes(at, 4) != Some(typ) {
             continue;
         }
         let count = b.u16(at + 4).map(|n| n as usize + 1).unwrap_or(0);
@@ -44,12 +65,23 @@ pub fn sfnt_resources(data: &[u8]) -> Vec<Vec<u8>> {
             let Some(off) = b.u24(r + 5) else { continue };
             let start = data_off + off as usize;
             let Some(len) = b.u32(start) else { continue };
-            if let Some(font) = b.bytes(start + 4, len as usize) {
-                out.push(font.to_vec());
-            }
+            let Some(bytes) = b.bytes(start + 4, len as usize) else { continue };
+            let name = match (name_list, b.i16(r + 2)) {
+                (Some(nl), Some(no)) if no >= 0 => {
+                    let p = nl + no as usize;
+                    b.u8(p).and_then(|n| b.bytes(p + 1, n as usize)).map(super::nfnt::mac_roman)
+                }
+                _ => None,
+            };
+            out.push(Resource { id: b.u16(r).unwrap_or(0), name, data: bytes.to_vec() });
         }
     }
     out
+}
+
+/// The `sfnt` resources, in map order.
+pub fn sfnt_resources(data: &[u8]) -> Vec<Vec<u8>> {
+    resources(data, b"sfnt").into_iter().map(|r| r.data).collect()
 }
 
 #[cfg(test)]

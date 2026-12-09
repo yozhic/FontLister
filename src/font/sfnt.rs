@@ -76,6 +76,21 @@ pub enum Wrapper {
     Woff,
     Woff2,
     Dfont,
+    /// Classic Mac suitcase: a resource fork in a file without extension.
+    Suitcase,
+    MacBinary,
+}
+
+/// "in Mac DFONT" and so on; empty for a plain file.
+pub fn wrapper_text(w: Wrapper) -> &'static str {
+    match w {
+        Wrapper::None | Wrapper::Collection => "",
+        Wrapper::Woff => "in WOFF",
+        Wrapper::Woff2 => "in WOFF2",
+        Wrapper::Dfont => "in Mac DFONT",
+        Wrapper::Suitcase => "in Mac font suitcase (resource fork)",
+        Wrapper::MacBinary => "in MacBinary",
+    }
 }
 
 /// Outline format and extras: "OpenType (CFF), variable".
@@ -110,9 +125,7 @@ pub fn format_text(font: &FontRef, wrapper: Wrapper, is_otc: bool) -> String {
     match wrapper {
         Wrapper::None => {}
         Wrapper::Collection => parts.push(if is_otc { "in OpenType Collection" } else { "in TrueType Collection" }.into()),
-        Wrapper::Woff => parts.push("in WOFF".into()),
-        Wrapper::Woff2 => parts.push("in WOFF2".into()),
-        Wrapper::Dfont => parts.push("in Mac DFONT".into()),
+        w => parts.push(wrapper_text(w).into()),
     }
     parts.join(", ")
 }
@@ -270,6 +283,7 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
 
     let mut tech = Section::new(tr("SecTechSpecs"));
     tech_specs(&mut tech, font, &names, &lang_tags);
+    tech.fields_to_grids();
 
     InfoDoc { title, sections: vec![general, creator, legal, details, tech] }
 }
@@ -291,6 +305,9 @@ fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &
         })
         .collect();
     s.grid(&["Tag", "Checksum", "Offset", "Length"], rows);
+    if let Some(super::model::Item::Grid(g)) = s.items.last_mut() {
+        g.split = true;
+    }
 
     s.table_heading("name", "Naming table");
     let rows = names
@@ -602,7 +619,31 @@ fn feature_ui_name(t: Be, feature_tag: &str, feature_offset: usize, names: &[Nam
     if id < 256 {
         return None;
     }
-    best_name(names, id)
+    all_languages(names, id)
+}
+
+/// A name in every language it has: "en-US: …\nru-RU: …" (one language:
+/// the text alone). Windows records first; Mac records only for languages
+/// that Windows does not have.
+pub fn all_languages(names: &[NameEntry], id: u16) -> Option<String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for plat in [3u16, 0, 1] {
+        for n in names.iter().filter(|n| n.name_id == id && n.platform == plat && !n.value.trim().is_empty()) {
+            let lang = read_fonts::tables::name::language_id_to_bcp47(n.platform, n.language)
+                .map(str::to_string)
+                .unwrap_or_else(|| if n.platform == 0 { "und".into() } else { format!("{:#06X}", n.language) });
+            // "en" (Mac) repeats "en-US" (Windows): compare the language part.
+            let primary = |l: &str| l.split('-').next().unwrap_or("").to_string();
+            if !seen.iter().any(|(l, _)| *l == lang || (plat != 3 && primary(l) == primary(&lang))) {
+                seen.push((lang, n.value.trim().to_string()));
+            }
+        }
+    }
+    match seen.len() {
+        0 => None,
+        1 => Some(seen.remove(0).1),
+        _ => Some(seen.into_iter().map(|(l, v)| format!("{l}: {v}")).collect::<Vec<_>>().join("\n")),
+    }
 }
 
 fn layout(s: &mut Section, t: Be, tag: &[u8; 4], names: &[NameEntry]) {

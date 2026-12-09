@@ -3,9 +3,13 @@
 use super::*;
 use model::{InfoDoc, Item};
 
+/// A field value, or a Property / Value row of Tech Specs.
 fn field(doc: &InfoDoc, label: &str) -> Option<String> {
     doc.sections.iter().flat_map(|s| &s.items).find_map(|i| match i {
         Item::Field(f) if f.label == label => Some(f.value.clone()),
+        Item::Grid(g) if g.columns == ["Property", "Value"] => {
+            g.rows.iter().find(|r| r[0] == label).map(|r| r[1].clone())
+        }
         _ => None,
     })
 }
@@ -19,16 +23,20 @@ fn try_load(p: &str) -> Option<FontFile> {
     Some(load(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
 }
 
+fn det(d: &[u8], ext: &str) -> Option<Kind> {
+    detect(d, d.len(), ext)
+}
+
 #[test]
 fn detect_kinds() {
-    assert_eq!(detect(b"\0\x01\0\0xxxx", "ttf"), Some(Kind::Sfnt));
-    assert_eq!(detect(b"OTTOxxxx", "otf"), Some(Kind::Sfnt));
-    assert_eq!(detect(b"ttcfxxxx", "ttc"), Some(Kind::Collection));
-    assert_eq!(detect(b"wOF2xxxx", "woff2"), Some(Kind::Woff2));
-    assert_eq!(detect(b"\x80\x01xxxxxx", "pfb"), Some(Kind::Type1));
-    assert_eq!(detect(b"MZxxxxxx", "fon"), Some(Kind::WinFont));
-    assert_eq!(detect(&pfm::build("A", "B"), "pfm"), Some(Kind::Pfm));
-    assert_eq!(detect(b"hello world", "txt"), None);
+    assert_eq!(det(b"\0\x01\0\0xxxx", "ttf"), Some(Kind::Sfnt));
+    assert_eq!(det(b"OTTOxxxx", "otf"), Some(Kind::Sfnt));
+    assert_eq!(det(b"ttcfxxxx", "ttc"), Some(Kind::Collection));
+    assert_eq!(det(b"wOF2xxxx", "woff2"), Some(Kind::Woff2));
+    assert_eq!(det(b"\x80\x01xxxxxx", "pfb"), Some(Kind::Type1));
+    assert_eq!(det(b"MZxxxxxx", "fon"), Some(Kind::WinFont));
+    assert_eq!(det(&pfm::build("A", "B"), "pfm"), Some(Kind::Pfm));
+    assert_eq!(det(b"hello world", "txt"), None);
 }
 
 /// A tiny Windows FNT 2.0 raster font: two 8×8 glyphs (A, B), charset 204.
@@ -79,7 +87,7 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 #[test]
 fn fnt_through_freetype() {
     let d = build_fnt();
-    assert_eq!(detect(&d, "fnt"), Some(Kind::WinFont));
+    assert_eq!(det(&d, "fnt"), Some(Kind::WinFont));
     let f = load_bytes(Path::new("x.fnt"), d, Kind::WinFont).expect("FreeType opens the FNT");
     let doc = f.info(0);
     assert_eq!(doc.title, "TestFnt Bold");
@@ -110,7 +118,7 @@ fn truetype_fields() {
 fn dfont_with_two_fonts() {
     let Ok(ttf) = std::fs::read(DEJAVU) else { return };
     let file = dfont::build(&[&ttf, &ttf]);
-    assert_eq!(detect(&file, "dfont"), Some(Kind::Dfont));
+    assert_eq!(det(&file, "dfont"), Some(Kind::Dfont));
     let f = load_bytes(Path::new("x.dfont"), file, Kind::Dfont).unwrap();
     assert_eq!(f.face_count(), 2);
     let doc = f.info(1);

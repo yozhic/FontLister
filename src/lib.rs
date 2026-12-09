@@ -8,12 +8,16 @@ pub mod i18n;
 pub mod icons;
 pub mod inifile;
 pub mod paths;
+pub mod render;
+pub mod unicode;
 
 #[cfg(windows)]
 #[macro_use]
 mod log;
 #[cfg(windows)]
 mod gdi;
+#[cfg(windows)]
+mod glyphs_page;
 #[cfg(windows)]
 mod info_page;
 #[cfg(windows)]

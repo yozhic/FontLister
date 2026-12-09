@@ -126,8 +126,44 @@ pub struct LegacyFace {
     pub fnt: Option<FntInfo>,
     /// FON: module description ("FONTRES 100,96,96 : Modern").
     pub description: String,
-    /// Read by our own code (winfnt.rs), not by FreeType.
+    /// Read by our own code (winfnt.rs, nfnt.rs), not by FreeType.
     pub own_reader: bool,
+    /// Mac bitmap font (NFNT / FONT resource) and its point size.
+    pub nfnt: Option<(super::nfnt::Nfnt, u16)>,
+    /// The bytes FreeType read and the face index: for drawing glyphs.
+    pub src: Option<(std::rc::Rc<Vec<u8>>, isize)>,
+}
+
+/// Bitmap fonts of a Mac resource fork: one face per NFNT (or FONT)
+/// resource, named from the FOND family record that lists it.
+pub fn mac_bitmap_faces(fork: &[u8]) -> Vec<LegacyFace> {
+    use super::dfont::resources;
+    use super::nfnt;
+    let fonds: Vec<nfnt::Fond> = resources(fork, b"FOND").into_iter().filter_map(|r| nfnt::parse_fond(r.name, &r.data)).collect();
+    let mut out = Vec::new();
+    for typ in [b"NFNT", b"FONT"] {
+        for r in resources(fork, typ) {
+            let Some(f) = nfnt::parse_nfnt(&r.data) else { continue };
+            let assoc = fonds.iter().find_map(|fd| fd.assoc.iter().find(|a| a.id == r.id).map(|a| (fd, a.clone())));
+            let (family, size, style) = match &assoc {
+                Some((fd, a)) => (fd.family.clone(), a.size, a.style),
+                None => (r.name.clone().unwrap_or_default(), 0, 0),
+            };
+            let style_text = nfnt::style_name(style);
+            let style_text = if size > 0 { format!("{size} {style_text}") } else { style_text };
+            out.push(LegacyFace {
+                family,
+                style: style_text,
+                format: "Mac bitmap (NFNT)".into(),
+                glyphs: f.glyph_count() as i64,
+                sizes: vec![(f.rect_width, f.rect_height)],
+                own_reader: true,
+                nfnt: Some((f, size)),
+                ..Default::default()
+            });
+        }
+    }
+    out
 }
 
 impl LegacyFace {
@@ -188,6 +224,7 @@ pub fn load(data: Vec<u8>, attach: Option<&[u8]>) -> Result<Vec<LegacyFace>, Str
             kerning: face.has_kerning(),
             scalable: face.is_scalable(),
             fs_type: unsafe { ffi::FT_Get_FSType_Flags(raw) },
+            src: Some((data.clone(), i)),
             ..Default::default()
         };
         let r = unsafe { &*raw };
@@ -338,6 +375,16 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         let (a, b, c, d) = h.chars;
         tech.field("dfFirstChar, dfLastChar, dfDefaultChar, dfBreakChar", format!("{a}, {b}, {c}, {d}"));
     }
+    if let Some((n, size)) = &f.nfnt {
+        tech.table_heading("NFNT", "Mac bitmap font");
+        tech.field("Point size", size.to_string());
+        tech.field("fontType", format!("{:#06X}", n.font_type));
+        tech.field("firstChar, lastChar", format!("{}, {}", n.first_char, n.last_char));
+        tech.field("widMax, kernMax", format!("{}, {}", n.wid_max, n.kern_max));
+        tech.field("fRectWidth, fRectHeight", format!("{}, {}", n.rect_width, n.rect_height));
+        tech.field("ascent, descent, leading", format!("{}, {}, {}", n.ascent, n.descent, n.leading));
+        tech.field("rowWords", n.row_words.to_string());
+    }
     if !f.sizes.is_empty() {
         tech.heading("Bitmap sizes");
         let rows = f.sizes.iter().map(|(w, h)| vec![w.to_string(), h.to_string()]).collect();
@@ -358,5 +405,6 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
     }
     tech.field("Faces in file", faces.len().to_string());
 
+    tech.fields_to_grids();
     InfoDoc { title, sections: vec![general, creator, legal, details, tech].into_iter().filter(|s| !s.items.is_empty()).collect() }
 }

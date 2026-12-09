@@ -63,7 +63,8 @@ pub enum Kind {
     GridHead { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32> },
     /// `button`: this row shows the fold button (`fold` or `group`).
     /// `group`: the row belongs to an unfolded group.
-    GridRow { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32>, fold: Option<Fold>, group: Option<FoldKey>, button: bool },
+    /// `last`: the last row of an unfolded group (its line goes to the right edge).
+    GridRow { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32>, fold: Option<Fold>, group: Option<FoldKey>, button: bool, last: bool },
     /// A folded group of rows: one empty row with "…".
     GroupFolded { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32>, key: FoldKey, end: usize },
     Note,
@@ -73,6 +74,9 @@ pub enum Kind {
 pub struct Block {
     pub y: i32,
     pub h: i32,
+    /// Horizontal extent for hit testing (parts of a split grid).
+    pub x0: i32,
+    pub x1: i32,
     pub sec: usize,
     pub item: usize,
     pub row: usize,
@@ -87,7 +91,10 @@ pub struct Layout {
 }
 
 struct Metrics {
+    /// Left and right page margins, top margin.
     pad: i32,
+    pad_r: i32,
+    top: i32,
     row_gap: i32,
     label_gap: i32,
     cell: i32,
@@ -98,7 +105,9 @@ struct Metrics {
 
 fn metrics(dpi: i32) -> Metrics {
     Metrics {
-        pad: scale(16, dpi),
+        pad: scale(20, dpi),
+        pad_r: scale(12, dpi),
+        top: scale(8, dpi),
         row_gap: scale(4, dpi),
         label_gap: scale(16, dpi),
         cell: scale(6, dpi),
@@ -108,21 +117,21 @@ fn metrics(dpi: i32) -> Metrics {
     }
 }
 
-fn with_font<T>(dc: HDC, f: HFONT, op: impl FnOnce() -> T) -> T {
+pub fn with_font<T>(dc: HDC, f: HFONT, op: impl FnOnce() -> T) -> T {
     let old = unsafe { SelectObject(dc, f) };
     let r = op();
     unsafe { SelectObject(dc, old) };
     r
 }
 
-fn ascent(dc: HDC) -> i32 {
+pub fn ascent(dc: HDC) -> i32 {
     let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
     unsafe { GetTextMetricsW(dc, &mut tm) };
     tm.tmAscent
 }
 
 /// Text at a baseline, one line.
-fn text_out(dc: HDC, x: i32, baseline: i32, s: &str) {
+pub fn text_out(dc: HDC, x: i32, baseline: i32, s: &str) {
     if s.is_empty() {
         return;
     }
@@ -140,7 +149,7 @@ fn text_out(dc: HDC, x: i32, baseline: i32, s: &str) {
 /// Runs of a heading text for a variant: (text, small). Small runs are drawn
 /// upper-case with the small font (synthesized small capitals: GDI has no
 /// access to the smcp feature).
-fn caps_runs(s: &str, v: Variant) -> Vec<(String, bool)> {
+pub fn caps_runs(s: &str, v: Variant) -> Vec<(String, bool)> {
     if v == Variant::Normal {
         return vec![(s.to_string(), false)];
     }
@@ -193,8 +202,18 @@ fn paint_heading(dc: HDC, ctx: &Ctx, pal: &Palette, level: usize, tag: Option<&s
         let (ca, ch) = with_font(dc, ctx.fonts.code, || (ascent(dc), gdi::line_height(dc)));
         let top = base - ca - scale(2, ctx.dpi);
         let chip = rect(x, top, x + cw, top + ch + scale(4, ctx.dpi));
-        fill(dc, &chip, pal.head);
-        frame(dc, &chip, pal.line);
+        // Frame with corners rounded by 2 px (CSS border-radius: 2px).
+        unsafe {
+            let pen = CreatePen(PS_SOLID, 1, pal.line);
+            let brush = CreateSolidBrush(pal.head);
+            let (op, ob) = (SelectObject(dc, pen), SelectObject(dc, brush));
+            let r2 = scale(4, ctx.dpi);
+            RoundRect(dc, chip.left, chip.top, chip.right, chip.bottom, r2, r2);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(pen);
+            DeleteObject(brush);
+        }
         with_font(dc, ctx.fonts.code, || {
             unsafe { SetTextColor(dc, pal.text) };
             text_out(dc, x + scale(4, ctx.dpi), base, t);
@@ -230,26 +249,38 @@ fn label_width(dc: HDC, doc: &InfoDoc, secs: std::ops::Range<usize>, max: i32) -
     w.min(max)
 }
 
+/// Text that may fold: it has line breaks, or it is one very long line.
+fn foldable_text(s: &str) -> bool {
+    s.contains('\n') || s.chars().count() > LONG_LINE
+}
+
+/// A one-line value longer than this (characters with spaces) folds.
+const LONG_LINE: usize = 1300;
+
 /// Does a grid need the fold button column?
 fn grid_needs_button(g: &Grid) -> bool {
-    !g.groups.is_empty() || g.rows.iter().flatten().any(|c| c.contains('\n') || c.chars().count() > 80)
+    !g.groups.is_empty() || g.rows.iter().flatten().any(|c| foldable_text(c))
+}
+
+fn blk(y: i32, h: i32, sec: usize, item: usize, row: usize, kind: Kind) -> Block {
+    Block { y, h, x0: 0, x1: i32::MAX, sec, item, row, kind }
 }
 
 pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
     let m = metrics(ctx.dpi);
     let fonts = ctx.fonts;
-    let inner = (width - 2 * m.pad).max(scale(120, ctx.dpi));
+    let inner = (width - m.pad - m.pad_r).max(scale(120, ctx.dpi));
     let mg = |level: usize| (scale(ctx.margins[level].0, ctx.dpi), scale(ctx.margins[level].1, ctx.dpi));
     let line_h = with_font(dc, fonts.ui, || gdi::line_height(dc));
     let fold_h = line_h * ctx.fold_lines.max(1);
     let mut blocks = Vec::new();
-    let mut y = m.pad;
+    let mut y = m.top;
 
     if !doc.title.is_empty() {
         let (top, bottom) = mg(0);
         y += top;
         let h = heading_height(dc, ctx, 0, None, &doc.title, inner);
-        blocks.push(Block { y, h, sec: 0, item: 0, row: 0, kind: Kind::Title });
+        blocks.push(blk(y, h, 0, 0, 0, Kind::Title));
         y += h + bottom;
     }
 
@@ -259,23 +290,22 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
         y += top;
         // The H2 line is drawn at the bottom of the block.
         let h = heading_height(dc, ctx, 1, None, &s.title, inner) + scale(4, ctx.dpi);
-        blocks.push(Block { y, h, sec: si, item: 0, row: 0, kind: Kind::Section });
+        blocks.push(blk(y, h, si, 0, 0, Kind::Section));
         y += h + bottom;
         let lw = if si < 4 { common } else { with_font(dc, fonts.ui, || label_width(dc, doc, si..si + 1, inner * 2 / 5)) };
         for (ii, it) in s.items.iter().enumerate() {
             match it {
                 Item::Field(f) => {
                     let value_x = m.pad + lw + m.label_gap;
-                    let vw = (width - m.pad - value_x).max(scale(60, ctx.dpi));
+                    let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
                     let url = f.kind == FieldKind::Url;
                     let (lh, vh, boxed, fold) = with_font(dc, fonts.ui, || {
                         let lh = text_height(dc, &f.label, lw.max(1));
-                        // A value with line breaks, or one that wraps beyond the
-                        // fold, is a framed block; a tall block folds.
-                        let plain = text_height(dc, &f.value, vw);
-                        let boxed = f.kind == FieldKind::Multi || plain > fold_h;
+                        // A framed block: a value with line breaks, or one very
+                        // long line. A framed block taller than the fold folds.
+                        let boxed = f.kind == FieldKind::Multi || f.value.chars().count() > LONG_LINE;
                         if !boxed {
-                            return (lh, plain, false, None);
+                            return (lh, text_height(dc, &f.value, vw), false, None);
                         }
                         let tw = vw - 2 * m.box_pad;
                         let th = text_height(dc, &f.value, tw);
@@ -289,20 +319,24 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
                         (lh, shown + 2 * m.box_pad, true, Some(Fold { key, open }))
                     });
                     let h = lh.max(vh);
-                    blocks.push(Block { y, h, sec: si, item: ii, row: 0, kind: Kind::Field { value_x, boxed, url, fold } });
+                    blocks.push(blk(y, h, si, ii, 0, Kind::Field { value_x, boxed, url, fold }));
                     y += h + m.row_gap;
                 }
                 Item::Heading { tag, text } => {
                     let (top, bottom) = mg(2);
                     y += top;
                     let h = heading_height(dc, ctx, 2, tag.as_deref(), text, inner);
-                    blocks.push(Block { y, h, sec: si, item: ii, row: 0, kind: Kind::Heading });
+                    blocks.push(blk(y, h, si, ii, 0, Kind::Heading));
                     y += h + bottom;
                 }
                 Item::Note(t) => {
                     let h = with_font(dc, fonts.ui, || text_height(dc, t, inner));
-                    blocks.push(Block { y, h, sec: si, item: ii, row: 0, kind: Kind::Note });
+                    blocks.push(blk(y, h, si, ii, 0, Kind::Note));
                     y += h + m.row_gap;
+                }
+                Item::Grid(g) if g.split => {
+                    y = split_grid(dc, ctx, g, si, ii, inner, y, &mut blocks);
+                    y += m.row_gap * 2;
                 }
                 Item::Grid(g) => {
                     let need_btn = grid_needs_button(g);
@@ -312,7 +346,7 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
                     let cols: Rc<Vec<(i32, i32)>> = Rc::new(cols.into_iter().map(|(x, w)| (x0 + x, w)).collect());
                     let btn_x = need_btn.then(|| cols.last().map(|&(x, w)| x + w).unwrap_or(x0 + grid_w));
                     let hh = with_font(dc, fonts.bold, || row_height(dc, &g.columns, &cols, m.cell));
-                    blocks.push(Block { y, h: hh, sec: si, item: ii, row: 0, kind: Kind::GridHead { cols: cols.clone(), btn_x } });
+                    blocks.push(blk(y, hh, si, ii, 0, Kind::GridHead { cols: cols.clone(), btn_x }));
                     y += hh;
                     let mut ri = 0;
                     while ri < g.rows.len() {
@@ -321,7 +355,7 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
                             if !ctx.open.contains(&key) {
                                 let h = line_h + m.cell / 2 + m.cell;
                                 let kind = Kind::GroupFolded { cols: cols.clone(), btn_x, key, end: gr.end };
-                                blocks.push(Block { y, h, sec: si, item: ii, row: ri, kind });
+                                blocks.push(blk(y, h, si, ii, ri, kind));
                                 y += h;
                                 ri = gr.end;
                                 continue;
@@ -333,24 +367,27 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
                                     btn_x,
                                     fold: None,
                                     group: Some(key),
-                                    button: r + 1 == gr.end,
+                                    // The button stays on the first row of the group.
+                                    button: r == gr.start,
+                                    last: r + 1 == gr.end,
                                 };
-                                blocks.push(Block { y, h, sec: si, item: ii, row: r, kind });
+                                blocks.push(blk(y, h, si, ii, r, kind));
                                 y += h;
                             }
                             ri = gr.end;
                             continue;
                         }
                         let full = with_font(dc, fonts.ui, || cells_height(dc, &g.rows[ri], &cols, m.cell));
-                        let (h, fold) = if full > fold_h && btn_x.is_some() {
+                        let may_fold = g.rows[ri].iter().any(|c| foldable_text(c));
+                        let (h, fold) = if may_fold && full > fold_h && btn_x.is_some() {
                             let key = FoldKey { sec: si, item: ii, row: ri, group: false };
                             let open = ctx.open.contains(&key);
                             (if open { full } else { fold_h } + m.cell / 2 + m.cell, Some(Fold { key, open }))
                         } else {
                             (full + m.cell / 2 + m.cell, None)
                         };
-                        let kind = Kind::GridRow { cols: cols.clone(), btn_x, fold, group: None, button: fold.is_some() };
-                        blocks.push(Block { y, h, sec: si, item: ii, row: ri, kind });
+                        let kind = Kind::GridRow { cols: cols.clone(), btn_x, fold, group: None, button: fold.is_some(), last: false };
+                        blocks.push(blk(y, h, si, ii, ri, kind));
                         y += h;
                         ri += 1;
                     }
@@ -359,7 +396,57 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
             }
         }
     }
-    Layout { width, height: y + m.pad, blocks }
+    Layout { width, height: y + m.top, blocks }
+}
+
+/// A long grid of short rows in parts side by side, as many as fit (1–4).
+/// Rows go down the first part, then the next (column order). Returns the y
+/// below the grid.
+#[allow(clippy::too_many_arguments)]
+fn split_grid(dc: HDC, ctx: &Ctx, g: &Grid, si: usize, ii: usize, inner: i32, y0: i32, blocks: &mut Vec<Block>) -> i32 {
+    let m = metrics(ctx.dpi);
+    let fonts = ctx.fonts;
+    // Natural column widths (no stretching of the last column).
+    let natural: Vec<i32> = (0..g.columns.len())
+        .map(|c| {
+            let head = with_font(dc, fonts.bold, || text_width(dc, &g.columns[c]));
+            let body = with_font(dc, fonts.ui, || g.rows.iter().filter_map(|r| r.get(c)).map(|s| text_width(dc, s)).max().unwrap_or(0));
+            head.max(body) + 2 * m.cell + scale(8, ctx.dpi)
+        })
+        .collect();
+    let part_w: i32 = natural.iter().sum();
+    let gap = scale(24, ctx.dpi);
+    let fit = ((inner + gap) / (part_w + gap).max(1)).clamp(1, 4) as usize;
+    let parts = fit.min(g.rows.len().max(1));
+    let per = g.rows.len().div_ceil(parts).max(1);
+    let line_h = with_font(dc, fonts.ui, || gdi::line_height(dc));
+    let head_h = with_font(dc, fonts.bold, || gdi::line_height(dc)) + m.cell / 2 + m.cell;
+    let row_h = line_h + m.cell / 2 + m.cell;
+    for p in 0..parts {
+        let left = m.pad + p as i32 * (part_w + gap);
+        let mut x = left;
+        let cols: Rc<Vec<(i32, i32)>> = Rc::new(
+            natural
+                .iter()
+                .map(|&w| {
+                    let c = (x, w);
+                    x += w;
+                    c
+                })
+                .collect(),
+        );
+        let (x0, x1) = (left, left + part_w);
+        let mut b = blk(y0, head_h, si, ii, 0, Kind::GridHead { cols: cols.clone(), btn_x: None });
+        (b.x0, b.x1) = (x0, x1);
+        blocks.push(b);
+        for (k, r) in (p * per..((p + 1) * per).min(g.rows.len())).enumerate() {
+            let kind = Kind::GridRow { cols: cols.clone(), btn_x: None, fold: None, group: None, button: false, last: false };
+            let mut b = blk(y0 + head_h + k as i32 * row_h, row_h, si, ii, r, kind);
+            (b.x0, b.x1) = (x0, x1);
+            blocks.push(b);
+        }
+    }
+    y0 + head_h + per as i32 * row_h
 }
 
 /// Column (x, width) inside the grid. Columns fit their longest cell; the
@@ -460,8 +547,17 @@ fn fade(dc: HDC, r: &RECT, color: u32) {
     }
 }
 
+/// Vertical dashed line (3 px on, 3 px off).
+fn dashed_v(dc: HDC, x: i32, y0: i32, y1: i32, color: u32) {
+    for y in y0..y1 {
+        if y.rem_euclid(6) < 3 {
+            unsafe { SetPixelV(dc, x, y, color) };
+        }
+    }
+}
+
 /// A Lucide icon centred in `r`, mixed over `back`.
-pub fn icon(dc: HDC, shape: &[(f32, f32)], r: &RECT, size: i32, color: u32, back: u32) {
+pub fn icon(dc: HDC, shape: icons::Icon, r: &RECT, size: i32, color: u32, back: u32) {
     let x0 = r.left + (r.right - r.left - size) / 2;
     let y0 = r.top + (r.bottom - r.top - size) / 2;
     for (x, y, c) in icons::raster(shape, x0, y0, size) {
@@ -474,14 +570,16 @@ pub fn button_rect(b: &Block, lay: &Layout, dpi: i32, line_h: i32) -> Option<REC
     let m = metrics(dpi);
     match &b.kind {
         Kind::Field { fold: Some(_), .. } => {
-            let right = lay.width - m.pad;
+            let right = lay.width - m.pad_r;
             let top = b.y + m.box_pad;
             Some(rect(right - m.btn - 1, top - m.box_pad / 2, right - 1, top + line_h + m.box_pad / 2))
         }
-        Kind::GridRow { btn_x: Some(x), button: true, .. } | Kind::GroupFolded { btn_x: Some(x), .. } => {
+        Kind::GridRow { btn_x: Some(x), button: true, .. } => {
             let top = b.y + m.cell / 2;
             Some(rect(*x, top - m.cell / 2, *x + m.btn, top + line_h + m.cell / 2))
         }
+        // A folded group: the chevron in the middle between the two lines.
+        Kind::GroupFolded { btn_x: Some(x), .. } => Some(rect(*x, b.y, *x + m.btn, b.y + b.h - 1)),
         _ => None,
     }
 }
@@ -526,11 +624,11 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
         let btn = button_rect(b, lay, ctx.dpi, line_h).map(|r| rect(r.left, r.top + dy, r.right, r.bottom + dy));
         let btn_hover = hover == HoverAt::Button(bi);
         match &b.kind {
-            Kind::Title => paint_heading(dc, ctx, pal, 0, None, &doc.title, &rect(m.pad, y, width - m.pad, y + b.h)),
+            Kind::Title => paint_heading(dc, ctx, pal, 0, None, &doc.title, &rect(m.pad, y, width - m.pad_r, y + b.h)),
             Kind::Section => {
                 let s = &doc.sections[b.sec];
-                paint_heading(dc, ctx, pal, 1, None, &s.title, &rect(m.pad, y, width - m.pad, y + b.h - scale(4, ctx.dpi)));
-                fill(dc, &rect(m.pad, y + b.h - 1, width - m.pad, y + b.h), pal.line);
+                paint_heading(dc, ctx, pal, 1, None, &s.title, &rect(m.pad, y, width - m.pad_r, y + b.h - scale(4, ctx.dpi)));
+                fill(dc, &rect(m.pad, y + b.h - 1, width - m.pad_r, y + b.h), pal.line);
             }
             Kind::Field { value_x, boxed, url, fold } => {
                 let Item::Field(f) = &doc.sections[b.sec].items[b.item] else { continue };
@@ -538,7 +636,7 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
                     unsafe { SetTextColor(dc, pal.dim) };
                     draw_text(dc, &f.label, &rect(m.pad, y, value_x - m.label_gap, y + b.h), gdi::WRAP);
                 });
-                let vr = rect(*value_x, y, width - m.pad, y + b.h);
+                let vr = rect(*value_x, y, width - m.pad_r, y + b.h);
                 if *boxed {
                     fill(dc, &vr, pal.boxed);
                     frame(dc, &vr, pal.line);
@@ -566,20 +664,21 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
             }
             Kind::Heading => {
                 let Item::Heading { tag, text } = &doc.sections[b.sec].items[b.item] else { continue };
-                paint_heading(dc, ctx, pal, 2, tag.as_deref(), text, &rect(m.pad, y, width - m.pad, y + b.h));
+                paint_heading(dc, ctx, pal, 2, tag.as_deref(), text, &rect(m.pad, y, width - m.pad_r, y + b.h));
             }
             Kind::Note => {
                 let Item::Note(t) = &doc.sections[b.sec].items[b.item] else { continue };
                 with_font(dc, fonts.ui, || {
                     unsafe { SetTextColor(dc, pal.dim) };
-                    draw_text(dc, t, &rect(m.pad, y, width - m.pad, y + b.h), gdi::WRAP);
+                    draw_text(dc, t, &rect(m.pad, y, width - m.pad_r, y + b.h), gdi::WRAP);
                 });
             }
             Kind::GridHead { cols, btn_x } => {
                 let Item::Grid(g) = &doc.sections[b.sec].items[b.item] else { continue };
-                let right = btn_x.map(|x| x + m.btn).unwrap_or_else(|| cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad));
-                fill(dc, &rect(m.pad, y, right, y + b.h), pal.head);
-                fill(dc, &rect(m.pad, y + b.h - 1, right, y + b.h), pal.line);
+                let right = btn_x.map(|x| x + m.btn).unwrap_or_else(|| cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad_r));
+                let left = cols.first().map(|c| c.0).unwrap_or(m.pad);
+                fill(dc, &rect(left, y, right, y + b.h), pal.head);
+                fill(dc, &rect(left, y + b.h - 1, right, y + b.h), pal.line);
                 with_font(dc, fonts.bold, || {
                     unsafe { SetTextColor(dc, pal.dim) };
                     for (&(x, w), s) in cols.iter().zip(&g.columns) {
@@ -587,17 +686,23 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
                     }
                 });
             }
-            Kind::GridRow { cols, btn_x, fold, group, .. } => {
+            Kind::GridRow { cols, btn_x, fold, group, last, .. } => {
                 let Item::Grid(g) = &doc.sections[b.sec].items[b.item] else { continue };
-                let text_right = cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad);
+                let left = cols.first().map(|c| c.0).unwrap_or(m.pad);
+                let text_right = cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad_r);
                 let right = btn_x.map(|x| x + m.btn).unwrap_or(text_right);
                 let row_back = if hover == HoverAt::Block(bi) { pal.hover } else { pal.back };
                 if row_back != pal.back {
-                    fill(dc, &rect(m.pad, y, text_right, y + b.h), row_back);
+                    fill(dc, &rect(left, y, text_right, y + b.h), row_back);
                 }
-                // Rows of an unfolded group: the line stops before the button column.
-                let line_right = if group.is_some() { btn_x.unwrap_or(right) } else { right };
-                fill(dc, &rect(m.pad, y + b.h - 1, line_right, y + b.h), pal.line);
+                // Rows of an unfolded group: the line stops before the button
+                // column, except under the last row; a dashed line on the left
+                // marks the rows of the group.
+                let line_right = if group.is_some() && !*last { btn_x.unwrap_or(right) } else { right };
+                fill(dc, &rect(left, y + b.h - 1, line_right, y + b.h), pal.line);
+                if group.is_some() {
+                    dashed_v(dc, left, y, y + b.h - 1, pal.dim);
+                }
                 with_font(dc, fonts.ui, || {
                     unsafe { SetTextColor(dc, pal.text) };
                     for (&(x, w), s) in cols.iter().zip(&g.rows[b.row]) {
@@ -619,7 +724,8 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
                 }
             }
             Kind::GroupFolded { cols, btn_x, .. } => {
-                let line_right = btn_x.unwrap_or_else(|| cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad));
+                let text_right = cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad_r);
+                let line_right = btn_x.map(|x| x + m.btn).unwrap_or(text_right);
                 fill(dc, &rect(m.pad, y + b.h - 1, line_right, y + b.h), pal.line);
                 with_font(dc, fonts.ui, || {
                     unsafe { SetTextColor(dc, pal.dim) };
@@ -638,8 +744,8 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
 // Hit testing, copying, search
 
 /// Block under a point of the page (page coordinates: y includes the scroll).
-pub fn hit(lay: &Layout, y: i32) -> Option<usize> {
-    lay.blocks.iter().position(|b| y >= b.y && y < b.y + b.h)
+pub fn hit(lay: &Layout, x: i32, y: i32) -> Option<usize> {
+    lay.blocks.iter().position(|b| y >= b.y && y < b.y + b.h && x >= b.x0 && x < b.x1)
 }
 
 /// The fold key of a block's button.

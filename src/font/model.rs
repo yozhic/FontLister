@@ -25,6 +25,8 @@ pub struct Grid {
     pub rows: Vec<Vec<String>>,
     /// Row ranges that fold into one row (name table: font-specific names).
     pub groups: Vec<std::ops::Range<usize>>,
+    /// Long grid of short rows: shown in several parts side by side (Tables).
+    pub split: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +93,31 @@ impl Section {
             return;
         }
         let columns = columns.iter().map(|c| c.to_string()).collect();
-        self.items.push(Item::Grid(Grid { columns, rows, groups: Vec::new() }));
+        self.items.push(Item::Grid(Grid { columns, rows, groups: Vec::new(), split: false }));
+    }
+
+    /// Fields after a heading become one Property / Value grid (Tech Specs
+    /// shows every table as a grid).
+    pub fn fields_to_grids(&mut self) {
+        let mut out: Vec<Item> = Vec::new();
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let flush = |out: &mut Vec<Item>, rows: &mut Vec<Vec<String>>| {
+            if !rows.is_empty() {
+                let columns = vec!["Property".to_string(), "Value".to_string()];
+                out.push(Item::Grid(Grid { columns, rows: std::mem::take(rows), groups: Vec::new(), split: false }));
+            }
+        };
+        for it in std::mem::take(&mut self.items) {
+            match it {
+                Item::Field(f) => rows.push(vec![f.label, f.value]),
+                other => {
+                    flush(&mut out, &mut rows);
+                    out.push(other);
+                }
+            }
+        }
+        flush(&mut out, &mut rows);
+        self.items = out;
     }
 
     /// Text of the subsection that contains item `at`: from its heading to

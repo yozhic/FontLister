@@ -27,8 +27,13 @@ pub struct Pfm {
 }
 
 pub fn looks_like(data: &[u8]) -> bool {
+    looks_like_len(data, data.len())
+}
+
+/// `data` = start of the file, `file_len` = its size.
+pub fn looks_like_len(data: &[u8], file_len: usize) -> bool {
     let l = Le(data);
-    data.len() >= 147 && l.u16(0) == Some(0x0100) && l.u32(2).is_some_and(|s| s as usize <= data.len() + 16 && s >= 117)
+    file_len >= 147 && l.u16(0) == Some(0x0100) && l.u32(2).is_some_and(|s| s as usize <= file_len + 16 && s >= 117)
 }
 
 pub fn parse(data: &[u8]) -> Option<Pfm> {

@@ -22,7 +22,11 @@ pub const LCS_MATCHCASE: i32 = 2;
 pub const LCS_BACKWARDS: i32 = 8;
 
 
-const DETECT_STRING: &str = "EXT=\"TTF\" | EXT=\"OTF\" | EXT=\"TTC\" | EXT=\"OTC\" | EXT=\"WOFF\" | EXT=\"WOFF2\" | EXT=\"FON\" | EXT=\"FNT\" | EXT=\"PFB\" | EXT=\"PFM\" | EXT=\"DFONT\"";
+/// Extensions, plus two content tests for files without a usable extension
+/// (WLX help, ListGetDetectString: `[n]` = byte n, numbers and "c" allowed):
+/// a Mac resource fork (data at offset 256: 00 00 01 00), MacBinary III
+/// ("mBIN" at 102) and MacBinary II of a font (file type LWFN or FFIL at 65).
+const DETECT_STRING: &str = "EXT=\"TTF\" | EXT=\"OTF\" | EXT=\"TTC\" | EXT=\"OTC\" | EXT=\"WOFF\" | EXT=\"WOFF2\" | EXT=\"FON\" | EXT=\"FNT\" | EXT=\"PFB\" | EXT=\"PFA\" | EXT=\"PFM\" | EXT=\"DFONT\" | EXT=\"BIN\" | ([0]=0 & [1]=0 & [2]=1 & [3]=0) | ([0]=0 & [102]=\"m\" & [103]=\"B\" & [104]=\"I\" & [105]=\"N\") | ([0]=0 & [65]=\"L\" & [66]=\"W\" & [67]=\"F\" & [68]=\"N\") | ([0]=0 & [65]=\"F\" & [66]=\"F\" & [67]=\"I\" & [68]=\"L\")";
 
 #[repr(C)]
 pub struct ListDefaultParamStruct {
