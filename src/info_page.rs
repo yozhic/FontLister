@@ -8,10 +8,11 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-use crate::config::Variant;
+use crate::config::{TablesLayout, Variant};
 use crate::font::model::{FieldKind, Grid, InfoDoc, Item, field_text, heading_text};
 use crate::gdi::{self, Palette, draw_text, fill, frame, rect, scale, text_height, text_width};
 use crate::icons;
+use crate::pack;
 
 /// Fonts of the page. `h` = H1, H2, H3; `h_small` = the same at small-caps size.
 pub struct Fonts {
@@ -36,6 +37,8 @@ pub struct Ctx<'a> {
     pub variants: [Variant; 3],
     /// Heading colours for the current theme (COLORREF).
     pub colors: [u32; 3],
+    /// How narrow Tech Specs tables are laid out.
+    pub tables_layout: TablesLayout,
 }
 
 /// A foldable place: a field, a grid row (long cell), a group of grid rows.
@@ -500,6 +503,124 @@ fn layout_unit(
     y
 }
 
+enum SecEntry {
+    Unit { start: usize, end: usize, full_width: bool, tile_w: i32 },
+    Other(usize),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_narrow_group(
+    dc: HDC,
+    ctx: &Ctx,
+    m: &Metrics,
+    items: &[Item],
+    si: usize,
+    units: &[(usize, usize, i32)],
+    y0: i32,
+    inner: i32,
+    tile_gap: i32,
+    use_skyline: bool,
+    sort_by_height: bool,
+    line_h: i32,
+    fold_h: i32,
+    blocks: &mut Vec<Block>,
+) -> i32 {
+    if units.is_empty() {
+        return y0;
+    }
+    let mut measured: Vec<(usize, usize, i32, i32)> = units
+        .iter()
+        .map(|&(start, end, tile_w)| {
+            let mut scratch = Vec::new();
+            let h = layout_unit(dc, ctx, m, items, si, start, end, 0, 0, tile_w, true, line_h, fold_h, &mut scratch);
+            (start, end, tile_w, h)
+        })
+        .collect();
+    if sort_by_height {
+        measured.sort_by_key(|&(_, _, _, h)| h);
+    }
+    let sizes: Vec<(i32, i32)> = measured.iter().map(|&(_, _, w, h)| (w, h)).collect();
+    let (placed, total_h) = if use_skyline {
+        pack::pack_skyline(&sizes, inner, tile_gap)
+    } else {
+        pack::pack_rows(&sizes, inner, tile_gap)
+    };
+    for p in placed {
+        let (start, end, tile_w, _) = measured[p.index];
+        layout_unit(dc, ctx, m, items, si, start, end, m.pad + p.x, y0 + p.y, tile_w, true, line_h, fold_h, blocks);
+    }
+    y0 + total_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_other(
+    dc: HDC,
+    ctx: &Ctx,
+    m: &Metrics,
+    items: &[Item],
+    si: usize,
+    ii: usize,
+    width: i32,
+    inner: i32,
+    lw: i32,
+    y0: i32,
+    line_h: i32,
+    fold_h: i32,
+    blocks: &mut Vec<Block>,
+) -> i32 {
+    let fonts = ctx.fonts;
+    let mg2 = (scale(ctx.margins[2].0, ctx.dpi), scale(ctx.margins[2].1, ctx.dpi));
+    let mut y = y0;
+    match &items[ii] {
+        Item::Field(f) => {
+            let value_x = m.pad + lw + m.label_gap;
+            let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
+            let url = f.kind == FieldKind::Url;
+            let (lh, vh, boxed, fold) = with_font(dc, fonts.ui, || {
+                let lh = text_height(dc, &f.label, lw.max(1));
+                // A framed block: a value with line breaks, or one very
+                // long line. A framed block taller than the fold folds.
+                let boxed = f.kind == FieldKind::Multi || f.value.chars().count() > LONG_LINE;
+                if !boxed {
+                    return (lh, text_height(dc, &f.value, vw), false, None);
+                }
+                let tw = vw - 2 * m.box_pad;
+                let th = text_height(dc, &f.value, tw);
+                if th <= fold_h {
+                    return (lh, th + 2 * m.box_pad, true, None);
+                }
+                let th = text_height(dc, &f.value, tw - m.btn);
+                let key = FoldKey { sec: si, item: ii, row: 0, group: false };
+                let open = ctx.open.contains(&key);
+                let shown = if open { th } else { fold_h };
+                (lh, shown + 2 * m.box_pad, true, Some(Fold { key, open }))
+            });
+            let h = lh.max(vh);
+            blocks.push(blk(y, h, si, ii, 0, Kind::Field { value_x, boxed, url, fold }));
+            y += h + m.row_gap;
+        }
+        Item::Heading { tag, text } => {
+            y += mg2.0;
+            let h = heading_height(dc, ctx, 2, tag.as_deref(), text, inner);
+            blocks.push(blk(y, h, si, ii, 0, Kind::Heading));
+            y += h + mg2.1;
+        }
+        Item::Note(t) => {
+            let h = with_font(dc, fonts.ui, || text_height(dc, t, inner));
+            blocks.push(blk(y, h, si, ii, 0, Kind::Note));
+            y += h + m.row_gap;
+        }
+        Item::Grid(g) if g.split => {
+            y = split_grid(dc, ctx, g, si, ii, inner, y, blocks);
+            y += m.row_gap * 2;
+        }
+        Item::Grid(_) => {
+            y = layout_unit(dc, ctx, m, items, si, ii, ii + 1, m.pad, y, inner, false, line_h, fold_h, blocks);
+        }
+    }
+    y
+}
+
 pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
     let m = metrics(ctx.dpi);
     let fonts = ctx.fonts;
@@ -529,16 +650,10 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
         y += h + bottom;
         let lw = if si < 4 { common } else { with_font(dc, fonts.ui, || label_width(dc, doc, si..si + 1, inner * 2 / 5)) };
 
-        // Horizontal row state for narrow table subsections tiled left-to-right.
-        let mut row_y = y;
-        let mut row_x = m.pad;
-        let mut row_max_y = y;
-        let mut in_row = false;
-
+        // Parse section items into subsection units (Heading + non-split Grids) and other items.
+        let mut entries: Vec<SecEntry> = Vec::new();
         let mut ii = 0;
         while ii < s.items.len() {
-            // A subsection heading followed by one or more non-split grids (and
-            // optional notes) forms a tileable table unit.
             if matches!(s.items[ii], Item::Heading { .. }) {
                 let mut end = ii + 1;
                 let mut has_grid = false;
@@ -573,91 +688,69 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
                             Item::Field(_) => {}
                         }
                     }
-                    if full_width || nat_w > inner {
-                        if in_row {
-                            y = row_max_y;
-                            in_row = false;
-                        }
-                        y = layout_unit(dc, ctx, &m, &s.items, si, ii, end, m.pad, y, inner, false, line_h, fold_h, &mut blocks);
-                    } else {
-                        let tile_w = nat_w.max(scale(100, ctx.dpi)).min(inner);
-                        if in_row && row_x + tile_gap + tile_w <= m.pad + inner {
-                            let x0 = row_x + tile_gap;
-                            let end_y = layout_unit(dc, ctx, &m, &s.items, si, ii, end, x0, row_y, tile_w, true, line_h, fold_h, &mut blocks);
-                            row_x = x0 + tile_w;
-                            row_max_y = row_max_y.max(end_y);
-                        } else {
-                            if in_row {
-                                y = row_max_y;
-                            }
-                            in_row = true;
-                            row_y = y;
-                            let end_y = layout_unit(dc, ctx, &m, &s.items, si, ii, end, m.pad, row_y, tile_w, true, line_h, fold_h, &mut blocks);
-                            row_x = m.pad + tile_w;
-                            row_max_y = end_y;
-                        }
-                    }
+                    let full_width = full_width || nat_w > inner;
+                    let tile_w = nat_w.max(scale(100, ctx.dpi)).min(inner);
+                    entries.push(SecEntry::Unit { start: ii, end, full_width, tile_w });
                     ii = end;
                     continue;
                 }
             }
-
-            if in_row {
-                y = row_max_y;
-                in_row = false;
-            }
-            match &s.items[ii] {
-                Item::Field(f) => {
-                    let value_x = m.pad + lw + m.label_gap;
-                    let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
-                    let url = f.kind == FieldKind::Url;
-                    let (lh, vh, boxed, fold) = with_font(dc, fonts.ui, || {
-                        let lh = text_height(dc, &f.label, lw.max(1));
-                        // A framed block: a value with line breaks, or one very
-                        // long line. A framed block taller than the fold folds.
-                        let boxed = f.kind == FieldKind::Multi || f.value.chars().count() > LONG_LINE;
-                        if !boxed {
-                            return (lh, text_height(dc, &f.value, vw), false, None);
-                        }
-                        let tw = vw - 2 * m.box_pad;
-                        let th = text_height(dc, &f.value, tw);
-                        if th <= fold_h {
-                            return (lh, th + 2 * m.box_pad, true, None);
-                        }
-                        let th = text_height(dc, &f.value, tw - m.btn);
-                        let key = FoldKey { sec: si, item: ii, row: 0, group: false };
-                        let open = ctx.open.contains(&key);
-                        let shown = if open { th } else { fold_h };
-                        (lh, shown + 2 * m.box_pad, true, Some(Fold { key, open }))
-                    });
-                    let h = lh.max(vh);
-                    blocks.push(blk(y, h, si, ii, 0, Kind::Field { value_x, boxed, url, fold }));
-                    y += h + m.row_gap;
-                }
-                Item::Heading { tag, text } => {
-                    let (top, bottom) = mg(2);
-                    y += top;
-                    let h = heading_height(dc, ctx, 2, tag.as_deref(), text, inner);
-                    blocks.push(blk(y, h, si, ii, 0, Kind::Heading));
-                    y += h + bottom;
-                }
-                Item::Note(t) => {
-                    let h = with_font(dc, fonts.ui, || text_height(dc, t, inner));
-                    blocks.push(blk(y, h, si, ii, 0, Kind::Note));
-                    y += h + m.row_gap;
-                }
-                Item::Grid(g) if g.split => {
-                    y = split_grid(dc, ctx, g, si, ii, inner, y, &mut blocks);
-                    y += m.row_gap * 2;
-                }
-                Item::Grid(_) => {
-                    y = layout_unit(dc, ctx, &m, &s.items, si, ii, ii + 1, m.pad, y, inner, false, line_h, fold_h, &mut blocks);
-                }
-            }
+            entries.push(SecEntry::Other(ii));
             ii += 1;
         }
-        if in_row {
-            y = row_max_y;
+
+        match ctx.tables_layout {
+            TablesLayout::Default | TablesLayout::Compact => {
+                let use_skyline = ctx.tables_layout == TablesLayout::Compact;
+                let mut narrow: Vec<(usize, usize, i32)> = Vec::new();
+                for e in entries {
+                    match e {
+                        SecEntry::Unit { start, end, full_width: false, tile_w } => {
+                            narrow.push((start, end, tile_w));
+                        }
+                        SecEntry::Unit { start, end, full_width: true, .. } => {
+                            if !narrow.is_empty() {
+                                y = place_narrow_group(dc, ctx, &m, &s.items, si, &narrow, y, inner, tile_gap, use_skyline, false, line_h, fold_h, &mut blocks);
+                                narrow.clear();
+                            }
+                            y = layout_unit(dc, ctx, &m, &s.items, si, start, end, m.pad, y, inner, false, line_h, fold_h, &mut blocks);
+                        }
+                        SecEntry::Other(idx) => {
+                            if !narrow.is_empty() {
+                                y = place_narrow_group(dc, ctx, &m, &s.items, si, &narrow, y, inner, tile_gap, use_skyline, false, line_h, fold_h, &mut blocks);
+                                narrow.clear();
+                            }
+                            y = layout_other(dc, ctx, &m, &s.items, si, idx, width, inner, lw, y, line_h, fold_h, &mut blocks);
+                        }
+                    }
+                }
+                if !narrow.is_empty() {
+                    y = place_narrow_group(dc, ctx, &m, &s.items, si, &narrow, y, inner, tile_gap, use_skyline, false, line_h, fold_h, &mut blocks);
+                }
+            }
+            TablesLayout::Dense | TablesLayout::Height => {
+                // Keep non-unit items (such as Tables) and full-width subsections first,
+                // then pack all narrow subsections together without interruption.
+                let mut all_narrow: Vec<(usize, usize, i32)> = Vec::new();
+                for e in entries {
+                    match e {
+                        SecEntry::Unit { start, end, full_width: false, tile_w } => {
+                            all_narrow.push((start, end, tile_w));
+                        }
+                        SecEntry::Unit { start, end, full_width: true, .. } => {
+                            y = layout_unit(dc, ctx, &m, &s.items, si, start, end, m.pad, y, inner, false, line_h, fold_h, &mut blocks);
+                        }
+                        SecEntry::Other(idx) => {
+                            y = layout_other(dc, ctx, &m, &s.items, si, idx, width, inner, lw, y, line_h, fold_h, &mut blocks);
+                        }
+                    }
+                }
+                if !all_narrow.is_empty() {
+                    let use_skyline = ctx.tables_layout == TablesLayout::Dense;
+                    let sort_by_height = ctx.tables_layout == TablesLayout::Height;
+                    y = place_narrow_group(dc, ctx, &m, &s.items, si, &all_narrow, y, inner, tile_gap, use_skyline, sort_by_height, line_h, fold_h, &mut blocks);
+                }
+            }
         }
     }
     Layout { width, height: y + m.top, blocks }
@@ -855,7 +948,8 @@ pub fn button_rect(b: &Block, lay: &Layout, dpi: i32, line_h: i32) -> Option<REC
         Kind::Field { fold: Some(_), .. } => {
             let right = lay.width - m.pad_r;
             let top = b.y + m.box_pad;
-            Some(rect(right - m.btn - 1, top - m.box_pad / 2, right - 1, top + line_h + m.box_pad / 2))
+            let bottom = (top + line_h + m.box_pad / 2).min(b.y + b.h - 1);
+            Some(rect(right - m.btn - 1, b.y + 1, right - 1, bottom))
         }
         Kind::GridRow { btn_x: Some(x), button: true, .. } => {
             let top = b.y + m.cell / 2;
@@ -887,9 +981,20 @@ pub enum HoverAt {
 }
 
 /// Draw the blocks that intersect the view. `top` = scroll offset; `found` =
-/// block of the last search hit.
+/// block of the last search hit; `flash` = fading anchor highlight `(block, alpha 0..=255)`.
 #[allow(clippy::too_many_arguments)]
-pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, view: &RECT, top: i32, hover: HoverAt, found: Option<usize>) {
+pub fn paint(
+    dc: HDC,
+    doc: &InfoDoc,
+    lay: &Layout,
+    ctx: &Ctx,
+    pal: &Palette,
+    view: &RECT,
+    top: i32,
+    hover: HoverAt,
+    found: Option<usize>,
+    flash: Option<(usize, u8)>,
+) {
     let m = metrics(ctx.dpi);
     let fonts = ctx.fonts;
     let dy = view.top - top;
@@ -904,6 +1009,16 @@ pub fn paint(dc: HDC, doc: &InfoDoc, lay: &Layout, ctx: &Ctx, pal: &Palette, vie
         if found == Some(bi) {
             let (fx0, fx1) = if b.x1 < i32::MAX { (b.x0 - scale(4, ctx.dpi), b.x1 + scale(4, ctx.dpi)) } else { (m.pad / 2, width - m.pad / 2) };
             fill(dc, &rect(fx0, y - 1, fx1, y + b.h + 1), pal.found);
+        }
+        if let Some((fi, alpha)) = flash {
+            if fi == bi && alpha > 0 {
+                let left = if b.x1 < i32::MAX { b.x0 } else { m.pad };
+                let right = if b.x1 < i32::MAX { b.x1 } else { width - m.pad_r };
+                let pad_x = scale(4, ctx.dpi);
+                let pad_y = scale(2, ctx.dpi);
+                let col = icons::mix(pal.back, pal.found, alpha as u32);
+                fill(dc, &rect((left - pad_x).max(0), y - pad_y, (right + pad_x).min(width), y + b.h + pad_y), col);
+            }
         }
         let btn = button_rect(b, lay, ctx.dpi, line_h).map(|r| rect(r.left, r.top + dy, r.right, r.bottom + dy));
         let btn_hover = hover == HoverAt::Button(bi);
@@ -1057,6 +1172,33 @@ pub fn over_link(lay: &Layout, doc: &InfoDoc, bi: usize, x: i32, dc: HDC, fonts:
     let Item::Field(f) = &doc.sections[b.sec].items[b.item] else { return false };
     let w = with_font(dc, fonts.ui, || text_width(dc, &f.value));
     x >= value_x && x < value_x + w
+}
+
+/// For a row in the `Tables` directory grid, the block index of the matching
+/// H3 subsection heading (if that table has a subsection in Tech Specs).
+pub fn table_target(lay: &Layout, doc: &InfoDoc, bi: usize) -> Option<usize> {
+    let b = lay.blocks.get(bi)?;
+    if !matches!(b.kind, Kind::GridRow { .. }) {
+        return None;
+    }
+    let Item::Grid(g) = doc.sections.get(b.sec)?.items.get(b.item)? else {
+        return None;
+    };
+    if !g.split {
+        return None;
+    }
+    let tag = g.rows.get(b.row)?.first()?.trim_end();
+    if tag.is_empty() {
+        return None;
+    }
+    lay.blocks.iter().position(|h| {
+        h.sec == b.sec
+            && matches!(h.kind, Kind::Heading)
+            && matches!(
+                doc.sections[h.sec].items.get(h.item),
+                Some(Item::Heading { tag: Some(t), .. }) if t == tag
+            )
+    })
 }
 
 /// What the context menu copies for a block.

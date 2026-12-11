@@ -46,6 +46,30 @@ pub fn tab_index(name: &str) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TablesLayout {
+    /// Fixed logical order, narrow tables in horizontal rows.
+    Default,
+    /// Fixed logical order, consecutive narrow tables packed into free space (skyline).
+    Compact,
+    /// Full-width tables first, then all narrow tables packed into free space (skyline).
+    Dense,
+    /// Full-width tables first, then narrow tables sorted by height in horizontal rows.
+    Height,
+}
+
+impl TablesLayout {
+    pub fn parse(s: &str) -> Option<TablesLayout> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Some(TablesLayout::Default),
+            "compact" => Some(TablesLayout::Compact),
+            "dense" => Some(TablesLayout::Dense),
+            "height" => Some(TablesLayout::Height),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     Normal,
     /// Lower-case letters as small capitals (CSS font-variant: small-caps).
@@ -147,6 +171,8 @@ pub struct Settings {
     pub headings: [HeadingStyle; 3],
     /// Lines shown by a folded text block.
     pub fold_lines: i32,
+    /// How narrow Tech Specs tables are laid out.
+    pub tables_layout: TablesLayout,
     /// Glyphs tab headings: [0] H1 font name, [1] H2 table titles.
     pub glyph_headings: [HeadingStyle; 2],
     /// Glyphs tab state ([Cache]): tables by Unicode ranges, characters of
@@ -175,6 +201,7 @@ impl Default for Settings {
                 HeadingStyle::new(9.0, (10, 4), 0x1A1A1A, 0xE6E6E6),
             ],
             fold_lines: 2,
+            tables_layout: TablesLayout::Default,
             glyph_headings: [
                 HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
                 HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (6, 8), 0x1A1A1A, 0xE6E6E6) },
@@ -242,6 +269,9 @@ impl Settings {
         if let Some(v) = int(SEC_INFO, "FoldLines", 1, 20) {
             s.fold_lines = v;
         }
+        if let Some(v) = get(SEC_INFO, "TablesLayout").and_then(|v| TablesLayout::parse(&v)) {
+            s.tables_layout = v;
+        }
         if let Some(t) = get(SEC_CACHE, KEY_TAB).and_then(|v| tab_index(&v)) {
             s.tab = t;
         }
@@ -259,7 +289,7 @@ mod tests {
         let s = Settings::from_lookup(|_, _| None);
         assert_eq!(s.tab, TAB_INFO);
         assert_eq!(s.headings[0].size, 18.0);
-        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\n[Cache]\nTab=About\n");
+        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=About\n");
         let s = Settings::from_lookup(|a, b| ini.get(a, b));
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.language, "rus");
@@ -268,6 +298,7 @@ mod tests {
         assert_eq!((s.headings[1].face.as_str(), s.headings[1].weight, s.headings[1].variant), ("Segoe UI", 700, Variant::SmallCaps));
         assert_eq!(s.headings[1].margin, (30, 8));
         assert_eq!(s.headings[2].dark, 0xFF8800);
+        assert_eq!(s.tables_layout, TablesLayout::Dense);
         assert_eq!(s.tab, TAB_ABOUT);
     }
 
@@ -280,6 +311,7 @@ mod tests {
         assert_eq!(s.ui_theme, UiTheme::Tc);
         assert_eq!(s.language, "eng");
         assert_eq!(s.headings, Settings::default().headings, "sample = defaults");
+        assert_eq!(s.tables_layout, TablesLayout::Default);
         assert_eq!(s.glyph_headings, Settings::default().glyph_headings, "sample = defaults");
         assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics), (false, false, 36, true));
         assert_eq!(s.tab, TAB_INFO);

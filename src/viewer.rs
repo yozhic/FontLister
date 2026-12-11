@@ -71,6 +71,8 @@ struct Viewer {
     hover: Hover,
     tracking_leave: bool,
     found: Option<usize>,
+    /// Fading highlight after jumping from a `Tables` row to its H3 heading.
+    flash: Option<(usize, std::time::Instant)>,
     wheel_rest: i32,
     /// Glyphs tab, its search field and the field's background brush.
     gv: GlyphsView,
@@ -84,6 +86,9 @@ struct Viewer {
 
 const WM_EDIT_HOVER: u32 = WM_APP + 1;
 const ID_SEARCH: usize = 100;
+const TIMER_FLASH: usize = 1;
+const FLASH_HOLD_MS: u128 = 300;
+const FLASH_FADE_MS: u128 = 900;
 
 // ---------------------------------------------------------------------------
 // Window pointer
@@ -265,6 +270,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         hover: Hover::None,
         tracking_leave: false,
         found: None,
+        flash: None,
         wheel_rest: 0,
         gv: GlyphsView::new(0),
         edit,
@@ -303,6 +309,7 @@ pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
     v.top = 0;
     v.reset_glyphs();
     v.found = None;
+    v.stop_flash();
     if v.settings.ui_theme == UiTheme::Tc {
         v.set_dark(resolve_dark(&v.settings, show_flags));
     }
@@ -458,6 +465,7 @@ impl Viewer {
             margins: [hs[0].margin, hs[1].margin, hs[2].margin],
             variants: [hs[0].variant, hs[1].variant, hs[2].variant],
             colors: [color(0), color(1), color(2)],
+            tables_layout: self.settings.tables_layout,
         }
     }
 
@@ -503,6 +511,7 @@ impl Viewer {
 
     /// Tab rectangles, face button, Info layout, scroll bar.
     fn relayout(&mut self) {
+        self.stop_flash();
         let c = self.client();
         let dc = unsafe { GetDC(self.hwnd) };
         let old = unsafe { SelectObject(dc, self.fonts.ui) };
@@ -712,6 +721,9 @@ impl Viewer {
     fn set_tab(&mut self, tab: usize) {
         if tab != self.tab && tab < TABS.len() {
             self.tab = tab;
+            if tab != TAB_INFO {
+                self.stop_flash();
+            }
             if tab == TAB_GLYPHS {
                 self.ensure_glyphs();
             } else {
@@ -812,7 +824,8 @@ impl Viewer {
                         _ => HoverAt::None,
                     };
                     let ctx = self.ctx();
-                    info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &page, self.top, hover, self.found);
+                    let flash = self.flash_alpha();
+                    info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &page, self.top, hover, self.found, flash);
                 }
                 TAB_GLYPHS => {
                     let geo = self.geo();
@@ -925,10 +938,56 @@ impl Viewer {
 
     fn is_link(&self, h: Hover) -> bool {
         match h {
-            Hover::Block(b) => matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. }),
+            Hover::Block(b) => {
+                matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. })
+                    || info_page::table_target(&self.layout, &self.doc, b).is_some()
+            }
             Hover::Button(_) => true,
             _ => false,
         }
+    }
+
+    fn stop_flash(&mut self) {
+        if self.flash.take().is_some() {
+            unsafe { KillTimer(self.hwnd, TIMER_FLASH) };
+        }
+    }
+
+    fn jump_to_block(&mut self, bi: usize) {
+        if bi >= self.layout.blocks.len() {
+            return;
+        }
+        let target_top = (self.layout.blocks[bi].y - scale(16, self.dpi)).max(0);
+        self.scroll_to(target_top);
+        self.flash = Some((bi, std::time::Instant::now()));
+        unsafe { SetTimer(self.hwnd, TIMER_FLASH, 30, None) };
+        self.invalidate();
+    }
+
+    fn flash_alpha(&self) -> Option<(usize, u8)> {
+        let (bi, start) = self.flash?;
+        let ms = start.elapsed().as_millis();
+        if ms >= FLASH_HOLD_MS + FLASH_FADE_MS {
+            return None;
+        }
+        let a = if ms <= FLASH_HOLD_MS {
+            255
+        } else {
+            let t = (ms - FLASH_HOLD_MS) as f32 / FLASH_FADE_MS as f32;
+            let k = (1.0 - t).clamp(0.0, 1.0);
+            (k * k * 255.0).round() as u8
+        };
+        Some((bi, a))
+    }
+
+    fn on_timer(&mut self, id: usize) {
+        if id != TIMER_FLASH {
+            return;
+        }
+        if self.flash_alpha().is_none() {
+            self.stop_flash();
+        }
+        self.invalidate();
     }
 
     fn on_mouse_move(&mut self, x: i32, y: i32) {
@@ -1019,8 +1078,10 @@ impl Viewer {
                     self.toggle(k);
                 }
             }
-            h if self.is_link(h) => {
-                if let Hover::Block(b) = h {
+            Hover::Block(b) => {
+                if let Some(target) = info_page::table_target(&self.layout, &self.doc, b) {
+                    self.jump_to_block(target);
+                } else if matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. }) {
                     let blk = &self.layout.blocks[b];
                     if let font::model::Item::Field(f) = &self.doc.sections[blk.sec].items[blk.item] {
                         open_url(self.hwnd, &f.value);
@@ -1356,8 +1417,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             Some(0)
         }
+        WM_TIMER => {
+            viewer_of(hwnd)?.on_timer(wparam);
+            Some(0)
+        }
         WM_DESTROY => {
             if let Some(v) = viewer_of(hwnd) {
+                v.stop_flash();
                 v.save_settings();
             }
             None

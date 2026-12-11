@@ -7,6 +7,7 @@ pub mod font;
 pub mod i18n;
 pub mod icons;
 pub mod inifile;
+pub mod pack;
 pub mod paths;
 pub mod render;
 pub mod unicode;
