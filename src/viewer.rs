@@ -416,8 +416,8 @@ impl Viewer {
         let h = if self.settings.ui_font_size > 0 { gdi::pt_to_px(self.settings.ui_font_size, self.dpi) } else { sys_h };
         let heading = |i: usize, small: bool| {
             let st = &self.settings.headings[i];
-            // Synthesized small capitals: 75 % of the size.
-            let pt = if small { st.size * 0.75 } else { st.size };
+            // Synthesized small capitals: 80 % of the size.
+            let pt = if small { st.size * 0.80 } else { st.size };
             let px = -((pt * self.dpi as f32 / 72.0).round() as i32).max(1);
             make_font(&st.face, px, st.weight, false)
         };

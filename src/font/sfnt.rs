@@ -296,15 +296,17 @@ fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &
         .table_records()
         .iter()
         .map(|r| {
+            let tag = r.tag().to_string();
             vec![
-                r.tag().to_string(),
+                tag.clone(),
+                labels::table_name(&tag).to_string(),
                 format!("{:#010X}", r.checksum()),
                 r.offset().to_string(),
                 r.length().to_string(),
             ]
         })
         .collect();
-    s.grid(&["Tag", "Checksum", "Offset", "Length"], rows);
+    s.grid(&["Tag", "Name", "Checksum", "Offset", "Length"], rows);
     if let Some(super::model::Item::Grid(g)) = s.items.last_mut() {
         g.split = true;
     }

@@ -189,7 +189,7 @@ impl GlyphsView {
         self.delete_fonts();
         let hd = |i: usize, small: bool| {
             let s = &st.glyph_headings[i];
-            let pt = if small { s.size * 0.75 } else { s.size };
+            let pt = if small { s.size * 0.80 } else { s.size };
             make_font(&s.face, -((pt * dpi as f32 / 72.0).round() as i32).max(1), s.weight, false)
         };
         let small_h = gdi::pt_to_px(7, dpi);

@@ -293,6 +293,126 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Human-readable name of an sfnt table tag (OpenType specification, Apple AAT,
+/// Graphite, and common font-tool tables). Unknown tags return "".
+pub fn table_name(tag: &str) -> &'static str {
+    match tag {
+        // Required OpenType tables
+        "cmap" => "Character to glyph mapping",
+        "head" => "Font header",
+        "hhea" => "Horizontal header",
+        "hmtx" => "Horizontal metrics",
+        "maxp" => "Maximum profile",
+        "name" => "Naming table",
+        "OS/2" => "OS/2 and Windows metrics",
+        "post" => "PostScript",
+        // TrueType outlines
+        "cvt " | "cvt" => "Control value",
+        "fpgm" => "Font program",
+        "glyf" => "Glyph data",
+        "loca" => "Index to location",
+        "prep" => "CVT program",
+        "gasp" => "Grid-fitting and scan-conversion",
+        // CFF / PostScript outlines
+        "CFF " | "CFF" => "Compact Font Format",
+        "CFF2" => "Compact Font Format 2",
+        "VORG" => "Vertical origin",
+        // SVG outlines
+        "SVG " | "SVG" => "Scalable Vector Graphics",
+        // Bitmap glyphs
+        "EBDT" => "Embedded bitmap data",
+        "EBLC" => "Embedded bitmap location",
+        "EBSC" => "Embedded bitmap scaling",
+        "CBDT" => "Color bitmap data",
+        "CBLC" => "Color bitmap location",
+        "sbix" => "Standard bitmap graphics",
+        // Advanced typographic (OpenType Layout)
+        "BASE" => "Baseline data",
+        "GDEF" => "Glyph definition",
+        "GPOS" => "Glyph positioning",
+        "GSUB" => "Glyph substitution",
+        "JSTF" => "Justification data",
+        "MATH" => "Mathematical typesetting",
+        // OpenType font variations
+        "avar" => "Axis variations",
+        "cvar" => "CVT variations",
+        "fvar" => "Font variations",
+        "gvar" => "Glyph variations",
+        "HVAR" => "Horizontal metrics variations",
+        "MVAR" => "Metrics variations",
+        "STAT" => "Style attributes",
+        "VVAR" => "Vertical metrics variations",
+        // Color fonts
+        "COLR" => "Color table",
+        "CPAL" => "Color palette",
+        // Other OpenType tables
+        "DSIG" => "Digital signature",
+        "hdmx" => "Horizontal device metrics",
+        "kern" => "Kerning",
+        "LTSH" => "Linear threshold",
+        "MERG" => "Merge",
+        "meta" => "Metadata",
+        "PCLT" => "PCL 5 data",
+        "VDMX" => "Vertical device metrics",
+        "vhea" => "Vertical header",
+        "vmtx" => "Vertical metrics",
+        // Apple AAT / TrueType GX
+        "acnt" => "Accent attachment",
+        "ankr" => "Anchor point",
+        "bdat" => "Bitmap data (Apple)",
+        "bhed" => "Bitmap font header",
+        "bloc" => "Bitmap location (Apple)",
+        "bsln" => "Baseline (Apple)",
+        "cidg" => "CID to glyph mapping",
+        "CID " | "CID" => "Apple sfnt-wrapped CID",
+        "fdsc" => "Font descriptor",
+        "feat" => "Feature name (AAT)",
+        "fmtx" => "Font metrics",
+        "fond" => "Font family compatibility",
+        "gcid" => "Glyph to CID mapping",
+        "hsty" => "Horizontal style",
+        "just" => "Justification (AAT)",
+        "kerx" => "Extended kerning",
+        "lcar" => "Ligature caret",
+        "ltag" => "Language tag",
+        "mort" => "Glyph metamorphosis",
+        "morx" => "Extended glyph metamorphosis",
+        "opbd" => "Optical bounds",
+        "prop" => "Glyph properties",
+        "trak" => "Tracking",
+        "TYP1" => "Apple sfnt-wrapped Type 1",
+        "Zapf" => "Glyph reference (AAT)",
+        // Graphite (SIL)
+        "Feat" => "Graphite features",
+        "Glat" => "Graphite glyph attributes",
+        "Gloc" => "Graphite glyph locations",
+        "Silf" => "Graphite rendering rules",
+        "Sill" => "Graphite languages",
+        // Common tool / legacy tables
+        "FFTM" => "FontForge Time Stamp",
+        "PfEd" => "FontForge private data",
+        "TeX " | "TeX" => "FontForge TeX metrics",
+        "BDF " | "BDF" => "X11 BDF properties",
+        "Debg" => "Debug info",
+        "SING" => "Smart Independent Glyphlet",
+        "META" => "Metadata (legacy)",
+        "TSI0" => "VTT hinting index",
+        "TSI1" => "VTT hinting source",
+        "TSI2" => "VTT hinting index (extra)",
+        "TSI3" => "VTT hinting source (extra)",
+        "TSI5" => "VTT character groups",
+        "TSIB" => "VTT BASE source",
+        "TSID" => "VTT GDEF source",
+        "TSIP" => "VTT GPOS source",
+        "TSIS" => "VTT GSUB source",
+        "TSIV" => "VTT variation source",
+        "TTFA" => "ttfautohint parameters",
+        "VTT " | "VTT" => "Visual TrueType data",
+        "webf" => "Webfont metadata",
+        _ => "",
+    }
+}
+
 /// A number without trailing zeros: 1.5, 2, 0.001.
 pub fn num(v: f64) -> String {
     let s = format!("{v:.4}");
@@ -330,5 +450,18 @@ mod tests {
         assert_eq!(language(3, 0x0409, &[]), "en-US (0x0409)");
         assert_eq!(language(1, 0, &[]), "en (0)");
         assert_eq!(language(3, 0x8001, &["de".into(), "fr".into()]), "fr (tag 1)");
+    }
+
+    #[test]
+    fn table_names() {
+        assert_eq!(table_name("head"), "Font header");
+        assert_eq!(table_name("DSIG"), "Digital signature");
+        assert_eq!(table_name("FFTM"), "FontForge Time Stamp");
+        assert_eq!(table_name("GDEF"), "Glyph definition");
+        assert_eq!(table_name("GPOS"), "Glyph positioning");
+        assert_eq!(table_name("GSUB"), "Glyph substitution");
+        assert_eq!(table_name("cvt "), "Control value");
+        assert_eq!(table_name("CFF "), "Compact Font Format");
+        assert_eq!(table_name("ZZZZ"), "");
     }
 }

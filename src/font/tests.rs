@@ -197,6 +197,17 @@ fn details_order_and_new_fields() {
         .take(3)
         .collect();
     assert_eq!(heads, ["Tables", "name · Naming table", "head · Font header"]);
+    // Tables grid includes the Name column with decoded tag names.
+    if let Item::Grid(g) = &doc.sections[4].items[1] {
+        assert_eq!(g.columns, ["Tag", "Name", "Checksum", "Offset", "Length"]);
+        let row = |tag: &str| g.rows.iter().find(|r| r[0] == tag).map(|r| r[1].as_str());
+        assert_eq!(row("head"), Some("Font header"));
+        assert_eq!(row("FFTM"), Some("FontForge Time Stamp"));
+        assert_eq!(row("GSUB"), Some("Glyph substitution"));
+        assert_eq!(row("cvt "), Some("Control value"));
+    } else {
+        panic!("expected Tables grid");
+    }
     // Subsection copy: from the heading to the next heading.
     let sub = doc.sections[4].subsection_text(3);
     assert!(sub.starts_with("name · Naming table\n#\tName ID"), "{sub}");
