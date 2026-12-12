@@ -228,12 +228,46 @@ impl Canvas {
         }
     }
 
-    /// Glyph coverage with its pen position at (`pen_x`, `base`), each
-    /// bitmap pixel drawn as `scale`×`scale` pixels.
+    /// Blend a premultiplied BGRA pixel over the destination pixel inside `clip`.
+    pub fn blend_premul(&self, x: i32, y: i32, sb: u32, sg: u32, sr: u32, sa: u32, clip: &RECT) {
+        if sa == 0 || x < clip.left || y < clip.top || x >= clip.right || y >= clip.bottom || x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        unsafe {
+            let p = self.bits.add((y * self.w + x) as usize);
+            let d = *p;
+            let (dr, dg, db) = ((d >> 16) & 0xFF, (d >> 8) & 0xFF, d & 0xFF);
+            let inv = 255 - sa.min(255);
+            let r = (sr + (dr * inv + 127) / 255).min(255);
+            let g = (sg + (dg * inv + 127) / 255).min(255);
+            let b = (sb + (db * inv + 127) / 255).min(255);
+            *p = (r << 16) | (g << 8) | b;
+        }
+    }
+
+    /// Glyph coverage (or premultiplied BGRA for color emoji) with its pen
+    /// position at (`pen_x`, `base`), each bitmap pixel drawn as `scale`×`scale` pixels.
     pub fn glyph(&self, bm: &crate::render::Bitmap, pen_x: i32, base: i32, color: u32, scale: i32, clip: &RECT) {
         let s = scale.max(1);
         let x0 = pen_x + bm.left * s;
         let y0 = base - bm.top * s;
+        if !bm.bgra.is_empty() {
+            for y in 0..bm.h as i32 {
+                for x in 0..bm.w as i32 {
+                    let i = ((y as usize) * bm.w + x as usize) * 4;
+                    let (b, g, r, a) = (bm.bgra[i] as u32, bm.bgra[i + 1] as u32, bm.bgra[i + 2] as u32, bm.bgra[i + 3] as u32);
+                    if a == 0 {
+                        continue;
+                    }
+                    for dy in 0..s {
+                        for dx in 0..s {
+                            self.blend_premul(x0 + x * s + dx, y0 + y * s + dy, b, g, r, a, clip);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for y in 0..bm.h as i32 {
             for x in 0..bm.w as i32 {
                 let a = bm.alpha[(y as usize) * bm.w + x as usize] as u32;

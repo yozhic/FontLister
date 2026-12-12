@@ -62,7 +62,6 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Glyphs", "NotCoveredSwitch", "Not covered"),
     ("Glyphs", "CellSize", "Cell Size"),
     ("Glyphs", "ShowMetrics", "Show Metrics"),
-    ("Glyphs", "GlyphNotCovered", "Glyph not covered by font"),
     ("Glyphs", "MetricAscender", "ascender"),
     ("Glyphs", "MetricCapHeight", "cap height"),
     ("Glyphs", "MetricXHeight", "x-height"),

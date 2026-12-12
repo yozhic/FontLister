@@ -251,3 +251,23 @@ Glyphs:
 
 Проверено: 41 тест на Linux (включая `pack::tests` и `config::tests::sample_ini_parses`); `cargo check --release --locked` x86_64/i686 без предупреждений.
 Не проверено: визуальная отрисовка и анимация в TC на Windows (убранный зазор кнопки шеврона, переходы по строкам `Tables` и затухание подсветки H3, все 4 режима `TablesLayout`).
+
+**12.12 — версия 0.2.3 (номер — по слову владельца).**
+
+Цветные шрифты (Color Emoji):
+- Поддержка цветных глифов `COLR`/`CPAL` (v0 и v1), `CBDT`/`CBLC` (Noto Color Emoji) и `sbix` (Apple Color Emoji) работает через уже встроенный FreeType 2.13.2 (`FT_LOAD_COLOR` + `FT_PIXEL_MODE_BGRA`, без новых крейтов).
+- Premultiplied BGRA рисуется в 32-битный DIB через `gdi::Canvas::blend_premul`; для `COLR`/`CPAL` выставляется цвет переднего плана текущей темы (`FT_Palette_Set_Foreground_Color`).
+- Цветные растровые шрифты (`CBDT`/`CBLC`, `sbix`) выбирают ближайший strike и плавно масштабируются под запрошенный `px` (area-box при уменьшении, билинейно при увеличении) в `src/render.rs::scale_bgra`; высокие шрифты дополнительно вписываются в высоту ячейки.
+
+Выбор вертикальных метрик (`resolve_metrics`, `src/render.rs`):
+- Учтены расхождения `hhea` / `OS/2` / `head`: флаг `OS/2.fsSelection` `USE_TYPO_METRICS` (`0x0080`); случай `hhea.ascender < sCapHeight` (как в `Rockwell.ttc`: `1391 < 1507` → берётся `OS/2` `sTypoAscender=1548`, `sTypoDescender=-498`); положительный `descender` (инверсия знака); нулевой `hhea` (откат на `OS/2 Typo` → `OS/2 Win` → `head bbox`); неправдоподобные `sCapHeight`/`sxHeight` (`<= 0`, `> 2*upem` или `sxHeight > sCapHeight` → замер по `H`/`x`).
+
+Вкладка Glyphs:
+- Панель инструментов внизу: бегунок `Cell Size` перенесён налево и выровнен по левому краю таблиц глифов (`20 px`); переключатели `Unicode Ranges` и `Not covered` перенесены направо под панель предпросмотра.
+- `Not covered`: области Private Use (`U+E000–F8FF`, `U+F0000–FFFFD`, `U+100000–10FFFD`) не разворачиваются пустыми непокрытыми ячейками (`unicode::is_private_use`).
+- Правая панель предпросмотра: `Show Metrics` перенесён вверх над блоком глифа и выровнен по левому краю надписи `ascender`; блок предпросмотра сдвинут на 40 px вниз, нижняя граница — на 60 px ниже прежнего (плюс 20 px высоты); плашка под надписями метрик поверх пунктира теперь цвета фона панели (`pal.bar`); блок имён и кодов сдвинут на 20 px ниже верхней линии с увеличенным запасом снизу (`info_bottom = preview.bottom + 140 px`); базовые линии левых меток (`small_bold`) и правых значений (`ui`) в блоке кодов строго выровнены (`ui_asc - sm_asc`).
+- Список диапазонов (TOC / оглавление) в нижней части правой панели: при включённом `Unicode Ranges` показывает все отображаемые диапазоны со своей полосой прокрутки (`toc_bar`) и колесом мыши; клик по пункту прокручивает таблицы глифов к его заголовку H2; при выключенном `Unicode Ranges` отображается притушенная неактивная рамка без пунктов.
+- Поиск в Glyphs перенесён в стандартный диалог поиска Lister (Ctrl+F / F7 / F3 / Shift+F3), поле поиска с панели, плашка `GlyphNotCovered` и крестик очистки удалены (`docs/LICENSE-Lucide.txt` сохранён). Поддерживаются `LCS_MATCHCASE` (`Case sensitive`) и `LCS_WHOLEWORDS` (`Whole words only`) — точное совпадение значения поля при `Whole words only` и подстрочное при выключенном флаге (`render::glyph_matches`).
+
+Проверено: 44 теста на Linux (включая `NotoColorEmoji.ttf` в цвете и масштабе, метрики `Rockwell.ttc`, `glyph_search_flags`, синхронизацию `langs/template.lng`); `cargo check --release --locked` x86_64/i686 без предупреждений; `glyph` example на `Rockwell.ttc` (`ascender=1548, descender=-498, cap_height=1507, x_height=1051`).
+Не проверено: визуальная отрисовка в TC на Windows (Color Emoji в ячейках и предпросмотре, перестановка панели инструментов и правой панели, TOC со скроллом, поиск Lister на вкладке Glyphs).

@@ -80,7 +80,7 @@ const JAMO_T: [&str; 28] = [
 ];
 
 /// Private use areas: assigned, without names.
-fn private_use(cp: u32) -> bool {
+pub fn is_private_use(cp: u32) -> bool {
     (0xE000..=0xF8FF).contains(&cp) || (0xF0000..=0xFFFFD).contains(&cp) || (0x100000..=0x10FFFD).contains(&cp)
 }
 
@@ -105,7 +105,7 @@ impl Ucd {
 
     pub fn is_assigned(&self, cp: u32) -> bool {
         self.names.contains_key(&cp)
-            || private_use(cp)
+            || is_private_use(cp)
             || self.hangul.iter().any(|&(a, b)| (a..=b).contains(&cp))
             || self.ranges.iter().any(|(a, b, _)| (*a..=*b).contains(&cp))
     }

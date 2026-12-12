@@ -19,6 +19,7 @@ pub const LCP_DARKMODE: i32 = 128;
 
 pub const LCS_FINDFIRST: i32 = 1;
 pub const LCS_MATCHCASE: i32 = 2;
+pub const LCS_WHOLEWORDS: i32 = 4;
 pub const LCS_BACKWARDS: i32 = 8;
 
 

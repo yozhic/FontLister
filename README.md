@@ -8,7 +8,7 @@ A Total Commander Lister plugin for viewing font files.
 > [!IMPORTANT]
 > **Requirements.** Total Commander 10 or later, Windows 10 or later.
 
-Code written with Claude Opus 5.5 \<noreply@anthropic.com\>.
+Code written with Gemini 4 Neon \<noreply@google.com\>.
 
 ... работаем, только начали...  
 
@@ -21,9 +21,9 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
 ## Вкладки по именам
 
 - [ ] Specimen
-- [ ] Glyphs
 - [ ] Coverage
-- [ ] Info
+- [x] Glyphs
+- [x] Info
 - [ ] Tester
 - [ ] Settings
 - [ ] About

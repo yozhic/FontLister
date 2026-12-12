@@ -14,6 +14,7 @@ pub const CHEVRON_DOWN: Icon = &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]];
 /// chevron-up: `<path d="m18 15-6-6-6 6"/>`
 pub const CHEVRON_UP: Icon = &[&[(18.0, 15.0), (12.0, 9.0), (6.0, 15.0)]];
 /// x: `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`
+#[allow(dead_code)]
 pub const X: Icon = &[&[(18.0, 6.0), (6.0, 18.0)], &[(6.0, 6.0), (18.0, 18.0)]];
 
 fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {

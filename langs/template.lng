@@ -119,8 +119,6 @@ NotCoveredSwitch=Not covered
 CellSize=Cell Size
 ; Show Metrics
 ShowMetrics=Show Metrics
-; Glyph not covered by font
-GlyphNotCovered=Glyph not covered by font
 ; ascender
 MetricAscender=ascender
 ; cap height
