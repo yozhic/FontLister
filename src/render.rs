@@ -49,6 +49,9 @@ pub struct Glyphs {
     pub cmap: Vec<(u32, u32)>,
     /// Glyphs not reached by any code point.
     pub unencoded: Vec<u32>,
+    /// Glyphs that COLR uses as shapes of colour glyphs (sorted); also in
+    /// `unencoded` when they have no code point.
+    pub colr_components: Vec<u32>,
     pub num_glyphs: u32,
     pub metrics: Metrics,
     /// Why there are no images (vector FON).
@@ -84,6 +87,7 @@ impl Glyphs {
         let empty = |why: &str| Glyphs {
             cmap: Vec::new(),
             unencoded: Vec::new(),
+            colr_components: Vec::new(),
             num_glyphs: 0,
             metrics: Metrics::default(),
             no_images: Some(why.to_string()),
@@ -115,6 +119,7 @@ impl Glyphs {
 
     fn from_freetype(data: Rc<Vec<u8>>, index: isize) -> Result<Glyphs, String> {
         let color = crate::color::ColorFont::new(data.clone(), index.max(0) as u32);
+        let colr_components = crate::color::colr_components(&data, index.max(0) as u32);
         let lib = Library::init().map_err(|e| e.to_string())?;
         let face = lib.new_memory_face(data, index).map_err(|e| e.to_string())?;
         let fp = face_ptr(&face);
@@ -177,6 +182,7 @@ impl Glyphs {
         let mut g = Glyphs {
             cmap,
             unencoded,
+            colr_components,
             num_glyphs,
             metrics: Metrics::default(),
             no_images: None,
@@ -247,6 +253,7 @@ impl Glyphs {
             num_glyphs: cmap.len() as u32,
             cmap,
             unencoded: Vec::new(),
+            colr_components: Vec::new(),
             metrics,
             no_images: None,
             source: Source::Nfnt(n),
@@ -346,12 +353,16 @@ impl Glyphs {
             return b.clone();
         }
         let b = match &self.source {
-            Source::Ft { face, .. } if self.color.as_ref().is_some_and(|c| c.handles(gid)) => {
+            Source::Ft { face, scalable, .. } if self.color.as_ref().is_some_and(|c| c.handles(gid)) => {
                 let color = self.color.as_ref().and_then(|c| c.render(gid, key.1, self.fg_color));
-                color.map(|img| {
-                    let alpha = img.bgra.chunks_exact(4).map(|p| p[3]).collect();
-                    Bitmap { w: img.w, h: img.h, left: img.left, top: img.top, advance: ft_advance(face, gid, key.1), alpha, bgra: img.bgra }
-                })
+                match color {
+                    Some(img) => {
+                        let alpha = img.bgra.chunks_exact(4).map(|p| p[3]).collect();
+                        Some(Bitmap { w: img.w, h: img.h, left: img.left, top: img.top, advance: ft_advance(face, gid, key.1), alpha, bgra: img.bgra })
+                    }
+                    // Not drawn in colour: the plain outline, so the cell is not empty.
+                    None => render_ft(face, *scalable, false, gid, key.1),
+                }
             }
             Source::Ft { face, scalable, has_color, .. } => render_ft(face, *scalable, *has_color, gid, key.1),
             Source::Nfnt(n) => n.glyph(gid as u16).map(|(w, h, px, adv)| Bitmap {

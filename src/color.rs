@@ -177,6 +177,42 @@ impl ColorFont {
     }
 }
 
+/// Glyphs that COLR uses as shapes (v0 layers, v1 PaintGlyph), without the
+/// colour glyphs themselves; sorted. Empty without a `COLR` table.
+pub fn colr_components(data: &[u8], index: u32) -> Vec<u32> {
+    let Ok(font) = FontRef::from_index(data, index) else { return Vec::new() };
+    if font.colr().is_err() {
+        return Vec::new();
+    }
+    let n = font.maxp().map(|m| m.num_glyphs() as u32).unwrap_or(0);
+    let Some(model) = ModelFont::new(data.to_vec(), index) else { return Vec::new() };
+    let colors = model.color_glyphs();
+    let mut sink = Shapes(std::collections::BTreeSet::new());
+    let mut colored = std::collections::BTreeSet::new();
+    for g in 0..n {
+        if let Some(cg) = colors.get(GlyphId::new(g)) {
+            colored.insert(g);
+            let _ = cg.paint(&mut sink);
+        }
+    }
+    sink.0.difference(&colored).copied().collect()
+}
+
+/// A paint sink that only records the glyphs used as shapes.
+struct Shapes(std::collections::BTreeSet<u32>);
+
+impl PaintSink for Shapes {
+    fn push_transform(&mut self, _: Matrix<f32>) {}
+    fn pop_transform(&mut self) {}
+    fn push_clip_glyph(&mut self, glyph: GlyphId) {
+        self.0.insert(glyph.to_u32());
+    }
+    fn push_clip_box(&mut self, _: BoundingBox<f32>) {}
+    fn pop_clip(&mut self) {}
+    fn fill(&mut self, _: Brush<'_>) {}
+    fn push_layer(&mut self, _: CompositeMode) {}
+}
+
 fn rgba_of(colorref: u32) -> (u8, u8, u8, u8) {
     ((colorref & 0xFF) as u8, ((colorref >> 8) & 0xFF) as u8, ((colorref >> 16) & 0xFF) as u8, 255)
 }
@@ -794,5 +830,13 @@ mod tests {
         let mid = ((img.h / 2) * img.w + img.w / 2) * 4;
         let p = &img.bgra[mid..mid + 4];
         assert!(p[2] > 150 && p[1] > 100 && p[0] < 120, "{p:?}");
+        // Shapes of the colour glyphs: in this font every glyph after the
+        // last colour glyph (#3447).
+        let comps = colr_components(&std::fs::read(&path).unwrap(), 0);
+        assert_eq!(comps.first(), Some(&3448));
+        assert_eq!(comps.len(), 18679);
+        // The last 27 glyphs are not used by COLR: they stay unencoded.
+        let rest: Vec<u32> = (3448..22154).filter(|g| comps.binary_search(g).is_err()).collect();
+        assert_eq!(rest, (22127..22154).collect::<Vec<u32>>());
     }
 }

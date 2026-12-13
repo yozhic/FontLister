@@ -113,6 +113,8 @@ AllGlyphs=All Glyphs: %1
 OtherCodes=Other code points: %1
 ; Unencoded glyphs: %1
 Unencoded=Unencoded glyphs: %1
+; COLR components: %1
+ColrComponents=COLR components: %1
 ; Unicode Ranges
 UnicodeRanges=Unicode Ranges
 ; Not covered

@@ -59,6 +59,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Glyphs", "AllGlyphs", "All Glyphs: %1"),
     ("Glyphs", "OtherCodes", "Other code points: %1"),
     ("Glyphs", "Unencoded", "Unencoded glyphs: %1"),
+    ("Glyphs", "ColrComponents", "COLR components: %1"),
     ("Glyphs", "UnicodeRanges", "Unicode Ranges"),
     ("Glyphs", "NotCoveredSwitch", "Not covered"),
     ("Glyphs", "CellSize", "Cell Size"),

@@ -144,8 +144,9 @@ pub fn is_character_variant(tag: &str) -> bool {
 }
 
 /// Numbers of stylistic sets or character variants for the Details
-/// section: "1, 3, 5–8" (runs without gaps joined by an en dash); a number
-/// with a name stands alone: "1 Reference Mark, 2 Dotted Cross, 4–6".
+/// section: "1, 2, 5–8" (runs of three and more without gaps joined by an
+/// en dash); a number with a name stands alone, the name after a middle
+/// dot: "1 · Reference Mark, 2 · Dotted Cross, 4–6".
 pub fn number_list(items: &[(u32, Option<String>)]) -> String {
     let mut items: Vec<(u32, Option<String>)> = items.to_vec();
     items.sort_by_key(|i| i.0);
@@ -155,7 +156,7 @@ pub fn number_list(items: &[(u32, Option<String>)]) -> String {
     while i < items.len() {
         let (n, name) = &items[i];
         if let Some(name) = name {
-            out.push(format!("{n} {name}"));
+            out.push(format!("{n} \u{b7} {name}"));
             i += 1;
             continue;
         }
@@ -164,7 +165,12 @@ pub fn number_list(items: &[(u32, Option<String>)]) -> String {
         while j + 1 < items.len() && items[j + 1].1.is_none() && items[j + 1].0 == items[j].0 + 1 {
             j += 1;
         }
-        out.push(if j > i { format!("{n}\u{2013}{}", items[j].0) } else { n.to_string() });
+        match j - i {
+            0 => out.push(n.to_string()),
+            // Two neighbours: a comma, not a range.
+            1 => out.push(format!("{n}, {}", items[j].0)),
+            _ => out.push(format!("{n}\u{2013}{}", items[j].0)),
+        }
         i = j + 1;
     }
     out.join(", ")
@@ -198,9 +204,10 @@ mod tests {
         let n = |v: &[u32]| v.iter().map(|&x| (x, None)).collect::<Vec<_>>();
         assert_eq!(number_list(&n(&[1, 3, 5, 7, 8, 9, 10, 11, 12])), "1, 3, 5, 7\u{2013}12");
         assert_eq!(number_list(&n(&[4, 3, 2, 1])), "1\u{2013}4");
-        assert_eq!(number_list(&n(&[1, 2])), "1\u{2013}2");
+        assert_eq!(number_list(&n(&[1, 2])), "1, 2");
+        assert_eq!(number_list(&n(&[1, 2, 4, 5, 6])), "1, 2, 4\u{2013}6");
         let named = [(1, Some("Reference Mark".to_string())), (2, Some("Dotted Cross".into())), (3, None), (4, None), (6, None)];
-        assert_eq!(number_list(&named), "1 Reference Mark, 2 Dotted Cross, 3\u{2013}4, 6");
+        assert_eq!(number_list(&named), "1 \u{b7} Reference Mark, 2 \u{b7} Dotted Cross, 3, 4, 6");
         assert_eq!(functionality("xyzw"), "");
         assert!(is_stylistic_set("ss20") && !is_stylistic_set("ss00"));
         assert!(is_character_variant("cv99") && !is_character_variant("cvxx"));

@@ -310,9 +310,14 @@ impl GlyphsView {
                 let n = other.len();
                 sections.push(mk(trf("OtherCodes", &[&n.to_string()]), other));
             }
-            if !g.unencoded.is_empty() {
-                let cells = g.unencoded.iter().map(|&gid| Cell { cp: None, gid: Some(gid), covered: true }).collect();
-                sections.push(mk(trf("Unencoded", &[&g.unencoded.len().to_string()]), cells));
+            // Unencoded glyphs; the shapes of COLR colour glyphs apart.
+            let (comps, plain): (Vec<u32>, Vec<u32>) = g.unencoded.iter().partition(|gid| g.colr_components.binary_search(gid).is_ok());
+            let cells = |v: &[u32]| v.iter().map(|&gid| Cell { cp: None, gid: Some(gid), covered: true }).collect::<Vec<_>>();
+            if !plain.is_empty() {
+                sections.push(mk(trf("Unencoded", &[&plain.len().to_string()]), cells(&plain)));
+            }
+            if !comps.is_empty() {
+                sections.push(mk(trf("ColrComponents", &[&comps.len().to_string()]), cells(&comps)));
             }
         }
         // Positions.
@@ -325,17 +330,20 @@ impl GlyphsView {
         let mut y = scale(8, dpi) + scale(hs[0].margin.0, dpi);
         let _ = title;
         y += h_line(0) + scale(hs[0].margin.1, dpi);
+        // Margins collapse: between H1 and the first H2 the larger one wins.
+        let mut after_h1 = true;
         for s in &mut sections {
             if s.title.is_empty() {
                 // Unicode Ranges off: the table right under H1.
                 s.y_title = y;
                 s.y_cells = y;
             } else {
-                y += scale(hs[1].margin.0, dpi);
+                y += if after_h1 { (scale(hs[1].margin.0, dpi) - scale(hs[0].margin.1, dpi)).max(0) } else { scale(hs[1].margin.0, dpi) };
                 s.y_title = y;
                 y += h_line(1) + scale(hs[1].margin.1, dpi);
                 s.y_cells = y;
             }
+            after_h1 = false;
             let rows = (s.cells.len() as i32 + self.cols - 1) / self.cols;
             y += rows * (gh + ph) + scale(8, dpi);
         }
