@@ -128,6 +128,56 @@ pub fn pack_skyline(sizes: &[(i32, i32)], max_w: i32, gap: i32) -> (Vec<Placed>,
     (out, total_h)
 }
 
+/// Fill the free space on the right ("justify"): tiles that start at the
+/// same y form a row; each tile of a row gets the same extra width and moves
+/// right by the extra of the tiles before it; the last one takes what is left
+/// up to the right edge or to the nearest tile beside it. A tile never comes
+/// closer than `gap` to a tile of another row (their left edges only move
+/// right, so the limits taken from the old positions stay safe).
+/// Returns (x, width) for each tile, by tile index.
+pub fn justify(sizes: &[(i32, i32)], placed: &[Placed], max_w: i32, gap: i32) -> Vec<(i32, i32)> {
+    let mut out: Vec<(i32, i32)> = vec![(0, 0); sizes.len()];
+    for p in placed {
+        out[p.index] = (p.x, sizes[p.index].0);
+    }
+    let mut ys: Vec<i32> = placed.iter().map(|p| p.y).collect();
+    ys.sort();
+    ys.dedup();
+    for y in ys {
+        let mut row: Vec<&Placed> = placed.iter().filter(|p| p.y == y).collect();
+        row.sort_by_key(|p| p.x);
+        // Room on the right of each tile of the row: the edge, or a tile of
+        // another row beside it.
+        let slack: Vec<i32> = row
+            .iter()
+            .map(|t| {
+                let (w, h) = sizes[t.index];
+                let right = t.x + w;
+                let mut limit = max_w;
+                for o in placed.iter().filter(|o| o.y != y) {
+                    let (_, oh) = sizes[o.index];
+                    if o.y < t.y + h && t.y < o.y + oh && o.x >= right {
+                        limit = limit.min(o.x - gap);
+                    }
+                }
+                (limit - right).max(0)
+            })
+            .collect();
+        // Tile i moves by i·e and grows by e: (i + 1)·e ≤ slack[i].
+        let e = slack.iter().enumerate().map(|(i, &s)| s / (i as i32 + 1)).min().unwrap_or(0);
+        let n = row.len();
+        for (i, t) in row.iter().enumerate() {
+            let (x, w) = &mut out[t.index];
+            *x += i as i32 * e;
+            *w += e;
+            if i + 1 == n {
+                *w += slack[i] - n as i32 * e;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +227,30 @@ mod tests {
         let (sky, _) = pack_skyline(&sizes, 500, 24);
         assert_no_overlap(&sizes, &sky, 500, 24);
         assert_eq!(sky[2], Placed { index: 2, x: 0, y: 300 });
+    }
+
+    #[test]
+    fn justify_fills_the_right_side() {
+        let sizes = [(180, 180), (280, 130), (460, 430), (280, 180), (170, 100)];
+        for (placed, _) in [pack_skyline(&sizes, 1000, 24), pack_rows(&sizes, 1000, 24)] {
+            let j = justify(&sizes, &placed, 1000, 24);
+            let new_sizes: Vec<(i32, i32)> = j.iter().zip(sizes).map(|(&(_, w), (_, h))| (w, h)).collect();
+            let moved: Vec<Placed> = placed.iter().map(|p| Placed { index: p.index, x: j[p.index].0, y: p.y }).collect();
+            assert_no_overlap(&new_sizes, &moved, 1000, 24);
+            for (i, &(x, w)) in j.iter().enumerate() {
+                assert!(w >= sizes[i].0 && x >= placed.iter().find(|p| p.index == i).unwrap().x);
+            }
+            // The first row reaches the right edge.
+            let right = placed.iter().filter(|p| p.y == 0).map(|p| j[p.index].0 + j[p.index].1).max().unwrap();
+            assert_eq!(right, 1000);
+        }
+        // Skyline: GSUB (idx 2) ends the first row at the edge; post, cmap and
+        // GSUB get the same extra width.
+        let (sky, _) = pack_skyline(&sizes, 1000, 24);
+        let j = justify(&sizes, &sky, 1000, 24);
+        // Under the first row: DSIG (idx 4, x 0) grows up to GPOS (idx 3) minus the gap.
+        assert_eq!(j[4], (0, 204 - 24));
+        assert_eq!(j[0].1 - 180, j[1].1 - 280);
     }
 
     #[test]

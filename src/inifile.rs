@@ -73,6 +73,12 @@ impl IniFile {
 
     /// Value of `key` in `section`; None if missing or empty.
     pub fn get(&self, section: &str, key: &str) -> Option<String> {
+        self.get_raw(section, key).filter(|v| !v.is_empty())
+    }
+
+    /// Value of `key` in `section`: Some("") for a key written without a
+    /// value, None if missing.
+    pub fn get_raw(&self, section: &str, key: &str) -> Option<String> {
         let mut inside = false;
         for line in &self.lines {
             if let Some(name) = section_name(line) {
@@ -82,8 +88,7 @@ impl IniFile {
             if inside {
                 if let Some((k, v)) = key_value(line) {
                     if k.eq_ignore_ascii_case(key) {
-                        let v = unquote(v);
-                        return (!v.is_empty()).then(|| v.to_string());
+                        return Some(unquote(v).to_string());
                     }
                 }
             }

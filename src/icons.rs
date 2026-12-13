@@ -1,4 +1,5 @@
-//! Icons from Lucide (https://lucide.dev). chevron-down and chevron-up come
+//! Icons from Lucide (https://lucide.dev): chevron-down, chevron-up, x,
+//! funnel. chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
 //! Lucide icons are 24×24 strokes, width 2, round caps and joins. The paths
@@ -14,8 +15,31 @@ pub const CHEVRON_DOWN: Icon = &[&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]];
 /// chevron-up: `<path d="m18 15-6-6-6 6"/>`
 pub const CHEVRON_UP: Icon = &[&[(18.0, 15.0), (12.0, 9.0), (6.0, 15.0)]];
 /// x: `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`
-#[allow(dead_code)]
 pub const X: Icon = &[&[(18.0, 6.0), (6.0, 18.0)], &[(6.0, 6.0), (18.0, 18.0)]];
+/// funnel: `<path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0
+/// 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225
+/// 7.989A2 2 0 0 1 10 14z"/>`; the arcs (radius 1 and 2) as short segments.
+pub const FUNNEL: Icon = &[&[
+    (10.0, 14.0),
+    (10.0, 20.0),
+    (10.13, 20.5),
+    (10.553, 20.895),
+    (12.553, 21.895),
+    (13.45, 21.9),
+    (14.0, 21.0),
+    (14.0, 14.0),
+    (14.13, 13.24),
+    (14.517, 12.659),
+    (21.74, 4.67),
+    (21.93, 3.6),
+    (21.0, 3.0),
+    (3.0, 3.0),
+    (2.07, 3.6),
+    (2.258, 4.67),
+    (9.483, 12.659),
+    (9.87, 13.24),
+    (10.0, 14.0),
+]];
 
 fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);

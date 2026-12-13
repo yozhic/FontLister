@@ -224,7 +224,8 @@ impl Store {
     /// Settings from FontLister.ini.
     pub fn load(&self) -> Settings {
         let files: Vec<IniFile> = self.read.iter().filter_map(|f| read_ini(f)).collect();
-        Settings::from_lookup(|s, k| files.iter().find_map(|f| f.get(s, k)))
+        // Raw values: an empty key means "empty" (H3Text=), not "missing".
+        Settings::from_lookup(|s, k| files.iter().find_map(|f| f.get_raw(s, k)))
     }
 
     /// Write one key to the write target.

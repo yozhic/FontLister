@@ -151,6 +151,31 @@ pub fn parse_variant(s: &str) -> Option<Variant> {
 }
 
 /// `#RRGGBB` to 0xRRGGBB.
+/// "0009, 000A, U+000D, 0001-0003" → code points (hex; ranges with "-" or "..").
+pub fn parse_code_points(s: &str) -> Vec<u32> {
+    let hex = |t: &str| {
+        let t = t.trim();
+        let t = t.strip_prefix("U+").or_else(|| t.strip_prefix("u+")).or_else(|| t.strip_prefix("0x")).unwrap_or(t);
+        u32::from_str_radix(t, 16).ok().filter(|&v| v <= 0x10FFFF)
+    };
+    let mut out = Vec::new();
+    for part in s.split([',', ';', ' ']).filter(|p| !p.trim().is_empty()) {
+        match part.split_once("..").or_else(|| part.split_once('-')) {
+            Some((a, b)) => {
+                if let (Some(a), Some(b)) = (hex(a), hex(b)) {
+                    if a <= b && b - a < 0x10000 {
+                        out.extend(a..=b);
+                    }
+                }
+            }
+            None => out.extend(hex(part)),
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -173,8 +198,16 @@ pub struct Settings {
     pub fold_lines: i32,
     /// How narrow Tech Specs tables are laid out.
     pub tables_layout: TablesLayout,
-    /// Glyphs tab headings: [0] H1 font name, [1] H2 table titles.
-    pub glyph_headings: [HeadingStyle; 2],
+    /// Glyphs tab headings: [0] H1 font name, [1] H2 table titles,
+    /// [2] H3 number of glyphs (right of H1, on its baseline; margins unused).
+    pub glyph_headings: [HeadingStyle; 3],
+    /// H3Text: None = the built-in "All Glyphs: %1"; empty = no H3.
+    pub glyph_count_text: Option<String>,
+    /// With Not covered: unassigned code points (empty cells), control
+    /// characters, and the controls shown even without the second key.
+    pub glyph_show_reserved: bool,
+    pub glyph_show_controls: bool,
+    pub glyph_controls_always: Vec<u32>,
     /// Glyphs tab state ([Cache]): tables by Unicode ranges, characters of
     /// a range the font does not cover, cell size, metric lines.
     pub glyph_ranges: bool,
@@ -205,7 +238,12 @@ impl Default for Settings {
             glyph_headings: [
                 HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
                 HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (6, 8), 0x1A1A1A, 0xE6E6E6) },
+                HeadingStyle { weight: 400, ..HeadingStyle::new(11.0, (0, 0), 0x5C5C5C, 0xA6A6A6) },
             ],
+            glyph_count_text: None,
+            glyph_show_reserved: false,
+            glyph_show_controls: false,
+            glyph_controls_always: Vec::new(),
             glyph_ranges: false,
             glyph_not_covered: false,
             glyph_cell: 36,
@@ -216,7 +254,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn from_lookup(get: impl Fn(&str, &str) -> Option<String>) -> Settings {
-        let get = |sec: &str, key: &str| get(sec, key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let raw = |sec: &str, key: &str| get(sec, key).map(|v| v.trim().to_string());
+        let get = |sec: &str, key: &str| raw(sec, key).filter(|v| !v.is_empty());
         let int = |sec: &str, key: &str, min: i32, max: i32| -> Option<i32> {
             get(sec, key).and_then(|v| v.parse::<i32>().ok()).filter(|v| (min..=max).contains(v))
         };
@@ -266,6 +305,13 @@ impl Settings {
         if let Some(v) = int(SEC_CACHE, "GlyphCellSize", GLYPH_CELL_MIN, GLYPH_CELL_MAX) {
             s.glyph_cell = v;
         }
+        // Present but empty: no H3.
+        s.glyph_count_text = raw(SEC_GLYPHS, "H3Text");
+        s.glyph_show_reserved = int(SEC_GLYPHS, "ShowReserved", 0, 1) == Some(1);
+        s.glyph_show_controls = int(SEC_GLYPHS, "ShowControls", 0, 1) == Some(1);
+        if let Some(v) = get(SEC_GLYPHS, "AlwaysShowControls") {
+            s.glyph_controls_always = parse_code_points(&v);
+        }
         if let Some(v) = int(SEC_INFO, "FoldLines", 1, 20) {
             s.fold_lines = v;
         }
@@ -290,7 +336,7 @@ mod tests {
         assert_eq!(s.tab, TAB_INFO);
         assert_eq!(s.headings[0].size, 18.0);
         let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=About\n");
-        let s = Settings::from_lookup(|a, b| ini.get(a, b));
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.language, "rus");
         assert_eq!(s.ui_font_size, 0, "out of range: default");
@@ -300,6 +346,12 @@ mod tests {
         assert_eq!(s.headings[2].dark, 0xFF8800);
         assert_eq!(s.tables_layout, TablesLayout::Dense);
         assert_eq!(s.tab, TAB_ABOUT);
+        assert_eq!(s.glyph_count_text, None);
+        let ini = IniFile::parse("[Glyphs]\nH3Text=\nShowControls=1\nAlwaysShowControls=0009, U+000A, 001C-001E, zz\n");
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!(s.glyph_count_text.as_deref(), Some(""));
+        assert!(s.glyph_show_controls && !s.glyph_show_reserved);
+        assert_eq!(s.glyph_controls_always, [0x09, 0x0A, 0x1C, 0x1D, 0x1E]);
     }
 
     /// The shipped sample has every key the plugin reads, with valid values.
@@ -307,13 +359,15 @@ mod tests {
     fn sample_ini_parses() {
         let text = include_str!("../FontLister.sample.ini");
         let ini = IniFile::parse(text);
-        let s = Settings::from_lookup(|a, b| ini.get(a, b));
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!(s.ui_theme, UiTheme::Tc);
         assert_eq!(s.language, "eng");
         assert_eq!(s.headings, Settings::default().headings, "sample = defaults");
         assert_eq!(s.tables_layout, TablesLayout::Default);
         assert_eq!(s.glyph_headings, Settings::default().glyph_headings, "sample = defaults");
         assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics), (false, false, 36, true));
+        assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
+        assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

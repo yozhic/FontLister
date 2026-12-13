@@ -93,7 +93,7 @@ fn fnt_through_freetype() {
     assert_eq!(doc.title, "TestFnt Bold");
     assert_eq!(field(&doc, "Copyright").as_deref(), Some("(c) Test FNT"));
     assert_eq!(field(&doc, "Format").as_deref(), Some("Windows FNT (raster)"));
-    assert_eq!(field(&doc, "Language Support").as_deref(), Some("Cyrillic"));
+    assert_eq!(field(&doc, "Supported Languages").as_deref(), Some("Cyrillic"));
     assert_eq!(field(&doc, "dfWeight").as_deref(), Some("700 Bold"));
     assert_eq!(field(&doc, "dfPixWidth, dfPixHeight").as_deref(), Some("8, 8"));
 }
@@ -109,7 +109,7 @@ fn truetype_fields() {
     assert_eq!(field(&doc, "Family").as_deref(), Some("DejaVu Sans"));
     assert_eq!(field(&doc, "Glyphs").as_deref(), Some("6253"));
     assert_eq!(field(&doc, "Kerning").as_deref(), Some("Yes"));
-    assert!(field(&doc, "OpenType Features").unwrap().starts_with("RQD aalt case"));
+    assert!(field(&doc, "OpenType Features").unwrap().starts_with("Access All Alternates, Case-sensitive Forms, "));
     assert_eq!(field(&doc, "Format").as_deref(), Some("OpenType (TrueType)"));
     assert_eq!(field(&doc, "Embedding").as_deref(), Some("Installable"));
 }
@@ -183,7 +183,7 @@ fn details_order_and_new_fields() {
             _ => None,
         })
         .collect();
-    assert_eq!(details, ["Format", "Language Support", "OpenType Features", "Kerning", "Hinting", "Units per EM"]);
+    assert_eq!(details, ["Format", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "Units per EM"]);
     assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
     assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
     // Tech Specs: Tables first, then name.
@@ -212,4 +212,70 @@ fn details_order_and_new_fields() {
     let sub = doc.sections[4].subsection_text(3);
     assert!(sub.starts_with("name · Naming table\n#\tName ID"), "{sub}");
     assert!(!sub.contains("head · Font header"));
+}
+
+/// A font with a `meta` table: the DejaVu tables plus meta (dlng, slng).
+fn with_meta(ttf: &[u8], dlng: &str, slng: &str) -> Vec<u8> {
+    let mut meta = Vec::new();
+    let maps = [(b"dlng", dlng), (b"slng", slng)];
+    meta.extend(1u32.to_be_bytes()); // version
+    meta.extend(0u32.to_be_bytes()); // flags
+    meta.extend(0u32.to_be_bytes()); // reserved
+    meta.extend((maps.len() as u32).to_be_bytes());
+    let mut at = 16 + 12 * maps.len();
+    for (tag, text) in maps {
+        meta.extend(tag);
+        meta.extend((at as u32).to_be_bytes());
+        meta.extend((text.len() as u32).to_be_bytes());
+        at += text.len();
+    }
+    for (_, text) in maps {
+        meta.extend(text.as_bytes());
+    }
+    // Rebuild the sfnt with one more table, records sorted by tag.
+    let font = read_fonts::FontRef::new(ttf).unwrap();
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = font
+        .table_directory()
+        .table_records()
+        .iter()
+        .map(|r| (r.tag().to_be_bytes(), font.table_data(r.tag()).unwrap().as_bytes().to_vec()))
+        .collect();
+    tables.push((*b"meta", meta));
+    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = vec![0, 1, 0, 0];
+    out.extend((tables.len() as u16).to_be_bytes());
+    out.extend([0; 6]);
+    let mut off = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((off as u32).to_be_bytes());
+        out.extend((data.len() as u32).to_be_bytes());
+        off += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+#[test]
+fn meta_languages_by_name() {
+    let Ok(ttf) = std::fs::read(DEJAVU) else { return };
+    let data = with_meta(&ttf, "Latn, Cyrl", "en, ru, sr-Cyrl");
+    let f = load_bytes(Path::new("m.ttf"), data, Kind::Sfnt).unwrap();
+    let doc = f.info(0);
+    assert_eq!(field(&doc, "Design Languages").as_deref(), Some("Latin, Cyrillic"));
+    assert_eq!(field(&doc, "Supported Languages").as_deref(), Some("English, Russian, Serbian (Cyrillic)"));
+    let details: Vec<String> = doc.sections[3]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Field(f) => Some(f.label.clone()),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    assert_eq!(details, ["Format", "Design Languages", "Supported Languages"]);
 }

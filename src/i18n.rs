@@ -46,7 +46,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Info fields", "License", "License"),
     ("Info fields", "Embedding", "Embedding"),
     ("Info fields", "Format", "Format"),
-    ("Info fields", "Languages", "Language Support"),
+    ("Info fields", "DesignLanguages", "Design Languages"),
+    ("Info fields", "Languages", "Supported Languages"),
     ("Info fields", "Features", "OpenType Features"),
     ("Info fields", "CharacterVariants", "Character Variants"),
     ("Info fields", "StylisticSets", "Stylistic Sets"),
@@ -62,6 +63,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Glyphs", "NotCoveredSwitch", "Not covered"),
     ("Glyphs", "CellSize", "Cell Size"),
     ("Glyphs", "ShowMetrics", "Show Metrics"),
+    ("Glyphs", "RangesOff", "Unicode Ranges is off"),
+    ("Glyphs", "TocFilter", "Filter"),
     ("Glyphs", "MetricAscender", "ascender"),
     ("Glyphs", "MetricCapHeight", "cap height"),
     ("Glyphs", "MetricXHeight", "x-height"),
@@ -75,7 +78,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Context menu", "OpenLink", "Open Link"),
     ("Messages", "NotReady", "This tab is not ready yet."),
     ("Messages", "ErrLoad", "Unable to read the font: %1"),
-    ("About", "AboutText", "FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType."),
+    ("About", "AboutText", "FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry."),
 ];
 
 /// Parse a .lng file: Key=Text lines.

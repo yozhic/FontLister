@@ -101,7 +101,7 @@ pub fn build(face: &str, ps: &str) -> Vec<u8> {
     d[83..85].copy_from_slice(&700u16.to_le_bytes());
     d[85] = 204;
     d[80] = 1;
-    let mut put = |d: &mut Vec<u8>, at: usize, s: &str| {
+    let put = |d: &mut Vec<u8>, at: usize, s: &str| {
         let off = d.len() as u32;
         d[at..at + 4].copy_from_slice(&off.to_le_bytes());
         d.extend_from_slice(s.as_bytes());

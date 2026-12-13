@@ -2,7 +2,8 @@
 //! block), the preview panel on the right (Show Metrics, big glyph with metric
 //! lines, names and codes, clickable Unicode Ranges TOC with its own scrollbar)
 //! and the tool bar at the bottom (Cell Size on the left, Unicode Ranges and
-//! Not covered under the right panel).
+//! Not covered under the right panel). The TOC has a filter field at the top
+//! (an EDIT control owned by the viewer).
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -13,7 +14,7 @@ use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::info_page::{ascent, caps_runs, text_out, with_font};
 use crate::render::{Glyphs, glyph_matches};
-use crate::unicode::{is_private_use, ucd};
+use crate::unicode::{Special, control_picture, is_private_use, ucd};
 
 /// The selected glyph: a code point, or a glyph without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +58,10 @@ pub enum GHover {
     NotCovered,
     Metrics,
     Slider,
+    /// A row of the TOC: the section index.
     Toc(usize),
+    /// The clear button of the TOC filter.
+    TocClear,
 }
 
 pub struct GFonts {
@@ -65,8 +69,8 @@ pub struct GFonts {
     pub bold: HFONT,
     pub small: HFONT,
     pub small_bold: HFONT,
-    pub h: [HFONT; 2],
-    pub h_small: [HFONT; 2],
+    pub h: [HFONT; 3],
+    pub h_small: [HFONT; 3],
     /// Characters the font lacks, in the cells (Segoe UI).
     pub sys: HFONT,
     /// The same at preview size.
@@ -74,8 +78,9 @@ pub struct GFonts {
 }
 
 impl GFonts {
-    fn all(&self) -> [HFONT; 10] {
-        [self.ui, self.bold, self.small, self.small_bold, self.h[0], self.h[1], self.h_small[0], self.h_small[1], self.sys, self.sys_big]
+    fn all(&self) -> [HFONT; 12] {
+        let (h, s) = (self.h, self.h_small);
+        [self.ui, self.bold, self.small, self.small_bold, h[0], h[1], h[2], s[0], s[1], s[2], self.sys, self.sys_big]
     }
 }
 
@@ -89,6 +94,10 @@ pub struct GlyphsView {
     /// Scroll offset and content height of the Unicode Ranges TOC list.
     pub toc_top: i32,
     pub toc_height: i32,
+    /// TOC filter text and the sections it shows (indices, best match first).
+    pub toc_filter: String,
+    pub toc_items: Vec<usize>,
+    toc_row: i32,
     pub hover: GHover,
     pub slider_drag: bool,
     pub fonts: Option<GFonts>,
@@ -108,8 +117,13 @@ pub struct Geo {
     pub preview: RECT,
     /// Bottom y of the glyph names and codes block (separator above the TOC).
     pub info_bottom: i32,
-    /// Scrollable Table of Contents (Unicode Ranges) box on the right panel.
+    /// Table of Contents (Unicode Ranges) box on the right panel: the filter
+    /// row at its top, the scrolling list below.
     pub toc: RECT,
+    pub toc_filter: RECT,
+    pub toc_list: RECT,
+    /// Width of the scroll bar of the table area (when it is shown).
+    pub sb_w: i32,
     /// Cell Size slider on the left side of the toolbar, aligned with tables.
     pub slider: RECT,
     /// Unicode Ranges and Not covered toggles on the right side (under the panel).
@@ -154,8 +168,10 @@ pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32) -> Geo {
         (panel.right - scale(4, dpi)).max(ranges_switch.right + scale(110, dpi)),
         toolbar.bottom,
     );
-    let _ = sb_w;
-    Geo { area, panel, toolbar, metrics_switch, preview, info_bottom, toc, slider, ranges_switch, covered_switch }
+    let filter_h = scale(30, dpi).min(toc.bottom - toc.top);
+    let toc_filter = rect(toc.left, toc.top, toc.right, toc.top + filter_h);
+    let toc_list = rect(toc.left, toc_filter.bottom - 1, toc.right, toc.bottom.max(toc_filter.bottom - 1));
+    Geo { area, panel, toolbar, metrics_switch, preview, info_bottom, toc, toc_filter, toc_list, sb_w, slider, ranges_switch, covered_switch }
 }
 
 /// Cell size in pixels: (width, glyph area height, plaque height).
@@ -189,6 +205,9 @@ impl GlyphsView {
             cols: 1,
             toc_top: 0,
             toc_height: 0,
+            toc_filter: String::new(),
+            toc_items: Vec::new(),
+            toc_row: 0,
             hover: GHover::None,
             slider_drag: false,
             fonts: None,
@@ -220,8 +239,8 @@ impl GlyphsView {
             bold: make_font(ui_face, ui_h, FW_SEMIBOLD as i32, false),
             small: make_font(ui_face, small_h, FW_NORMAL as i32, false),
             small_bold: make_font(ui_face, small_h, FW_BOLD as i32, false),
-            h: [hd(0, false), hd(1, false)],
-            h_small: [hd(0, true), hd(1, true)],
+            h: [hd(0, false), hd(1, false), hd(2, false)],
+            h_small: [hd(0, true), hd(1, true), hd(2, true)],
             sys: make_font("Segoe UI", -(cell_px * 3 / 4), FW_NORMAL as i32, false),
             sys_big: make_font("Segoe UI", -scale(110, dpi), FW_NORMAL as i32, false),
         });
@@ -240,9 +259,10 @@ impl GlyphsView {
         let mut sections: Vec<Section> = Vec::new();
         let mk = |title: String, cells: Vec<Cell>| Section { title, cells, y_title: 0, y_cells: 0 };
         if !st.glyph_ranges {
+            // One table without a title: the number of glyphs is in H3.
             let mut cells: Vec<Cell> = g.cmap.iter().map(|&(cp, gid)| Cell { cp: Some(cp), gid: Some(gid), covered: true }).collect();
             cells.extend(g.unencoded.iter().map(|&gid| Cell { cp: None, gid: Some(gid), covered: true }));
-            sections.push(mk(trf("AllGlyphs", &[&g.num_glyphs.to_string()]), cells));
+            sections.push(mk(String::new(), cells));
         } else {
             // Group the character map by block.
             let mut i = 0;
@@ -266,10 +286,19 @@ impl GlyphsView {
                     // `have` is sorted by code point: binary search.
                     let found = |c: u32| have.binary_search_by_key(&c, |h| h.0).ok().map(|i| have[i].1);
                     (b.start..=b.end)
-                        .filter_map(|c| match found(c) {
-                            Some(gid) => Some(Cell { cp: Some(c), gid: Some(gid), covered: true }),
-                            None if u.is_assigned(c) => Some(Cell { cp: Some(c), gid: None, covered: false }),
-                            None => None,
+                        .filter_map(|c| {
+                            let missing = Some(Cell { cp: Some(c), gid: None, covered: false });
+                            match (found(c), u.special(c)) {
+                                (Some(gid), _) => Some(Cell { cp: Some(c), gid: Some(gid), covered: true }),
+                                // Controls: by ShowControls, or listed in AlwaysShowControls.
+                                (None, Some(Special::Control)) => {
+                                    if st.glyph_show_controls || st.glyph_controls_always.binary_search(&c).is_ok() { missing } else { None }
+                                }
+                                // Unassigned and noncharacters: empty cells, by ShowReserved.
+                                (None, Some(_)) => if st.glyph_show_reserved { missing } else { None },
+                                (None, None) if u.is_assigned(c) => missing,
+                                (None, None) => None,
+                            }
                         })
                         .collect()
                 } else {
@@ -297,21 +326,54 @@ impl GlyphsView {
         let _ = title;
         y += h_line(0) + scale(hs[0].margin.1, dpi);
         for s in &mut sections {
-            y += scale(hs[1].margin.0, dpi);
-            s.y_title = y;
-            y += h_line(1) + scale(hs[1].margin.1, dpi);
-            s.y_cells = y;
+            if s.title.is_empty() {
+                // Unicode Ranges off: the table right under H1.
+                s.y_title = y;
+                s.y_cells = y;
+            } else {
+                y += scale(hs[1].margin.0, dpi);
+                s.y_title = y;
+                y += h_line(1) + scale(hs[1].margin.1, dpi);
+                s.y_cells = y;
+            }
             let rows = (s.cells.len() as i32 + self.cols - 1) / self.cols;
             y += rows * (gh + ph) + scale(8, dpi);
         }
         self.height = y + scale(8, dpi);
-        let row_h = with_font(dc, fonts.ui, || gdi::line_height(dc)) + scale(6, dpi);
-        self.toc_height = if st.glyph_ranges { sections.len() as i32 * row_h } else { 0 };
+        self.toc_row = with_font(dc, fonts.ui, || gdi::line_height(dc)) + scale(6, dpi);
         self.sections = sections;
+        self.apply_toc_filter(st);
         // Keep the selection; else the first cell.
         if self.sel.is_none() || self.find_cell(self.sel.unwrap()).is_none() {
             self.sel = self.sections.iter().flat_map(|s| s.cells.iter()).find_map(|c| c.sel());
         }
+    }
+
+    /// TOC rows for the filter text (all sections when it is empty).
+    pub fn apply_toc_filter(&mut self, st: &Settings) {
+        self.toc_items = if !st.glyph_ranges {
+            Vec::new()
+        } else if self.toc_filter.trim().is_empty() {
+            (0..self.sections.len()).collect()
+        } else {
+            let names: Vec<&str> = self.sections.iter().map(|s| toc_name(&s.title).0).collect();
+            crate::fuzzy::filter(names.into_iter(), &self.toc_filter)
+        };
+        self.toc_height = self.toc_items.len() as i32 * self.toc_row;
+        self.toc_top = 0;
+    }
+
+    /// Full text of TOC row `si` when it does not fit its row (for a tooltip).
+    pub fn toc_truncated(&self, dc: HDC, dpi: i32, geo: &Geo, toc_sb_w: i32, si: usize) -> Option<String> {
+        let fonts = self.fonts.as_ref()?;
+        let title = &self.sections.get(si)?.title;
+        let (name, count) = toc_name(title);
+        let inner_w = geo.toc_list.right - 1 - toc_sb_w - (geo.toc_list.left + 1);
+        let pad_x = scale(8, dpi);
+        let count_w = count.map(|c| with_font(dc, fonts.small, || text_width(dc, c)) + pad_x).unwrap_or(0);
+        let avail = inner_w - 2 * pad_x - count_w;
+        let w = with_font(dc, fonts.bold, || text_width(dc, name));
+        (w > avail).then(|| title.clone())
     }
 
     pub fn find_cell(&self, sel: Sel) -> Option<(usize, usize)> {
@@ -334,6 +396,20 @@ impl GlyphsView {
         let x = pad + c * cw;
         let y = s.y_cells + r * (gh + ph);
         rect(x, y, x + cw, y + gh + ph)
+    }
+
+    /// H3 text: "All Glyphs: 6253"; None when H3Text is empty or there are no glyphs.
+    pub fn count_text(&self, st: &Settings) -> Option<String> {
+        let g = self.glyphs.as_ref()?;
+        if g.num_glyphs == 0 {
+            return None;
+        }
+        let n = g.num_glyphs.to_string();
+        match &st.glyph_count_text {
+            None => Some(trf("AllGlyphs", &[&n])),
+            Some(t) if t.is_empty() => None,
+            Some(t) => Some(t.replace("%N", &n)),
+        }
     }
 
     pub fn plaque_h(&self, dc: HDC, dpi: i32) -> i32 {
@@ -435,7 +511,7 @@ impl GlyphsView {
     pub fn paint(&mut self, dc: HDC, canvas: Canvas, st: &Settings, pal: &Palette, dark: bool, dpi: i32, geo: &Geo, title: &str, toc_sb_w: i32) {
         let Some(fonts) = &self.fonts else { return };
         unsafe { SetBkMode(dc, TRANSPARENT as _) };
-        let colors: [u32; 2] = [0, 1].map(|i| gdi::rgb(if dark { st.glyph_headings[i].dark } else { st.glyph_headings[i].light }));
+        let colors: [u32; 3] = [0, 1, 2].map(|i| gdi::rgb(if dark { st.glyph_headings[i].dark } else { st.glyph_headings[i].light }));
         let area = geo.area;
         let dy = area.top - self.top;
         let pad = scale(20, dpi);
@@ -445,11 +521,29 @@ impl GlyphsView {
 
         let save = unsafe { SaveDC(dc) };
         unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
-        // H1
+        // H1, and H3 (number of glyphs) on its baseline at the right edge,
+        // 22 px left of the scroll bar.
         let y1 = scale(8, dpi) + scale(hs[0].margin.0, dpi) + dy;
-        unsafe { SetTextColor(dc, colors[0]) };
         let base1 = y1 + with_font(dc, fonts.h[0], || ascent(dc));
+        let mut h1_right = area.right;
+        if let Some(text) = self.count_text(st) {
+            let sb = if self.height > area.bottom - area.top { geo.sb_w } else { 0 };
+            let right = area.right - sb - scale(22, dpi);
+            let w: i32 = caps_runs(&text, hs[2].variant)
+                .iter()
+                .map(|(t, sm)| with_font(dc, if *sm { fonts.h_small[2] } else { fonts.h[2] }, || text_width(dc, t)))
+                .sum();
+            unsafe { SetTextColor(dc, colors[2]) };
+            heading_text(dc, fonts.h[2], fonts.h_small[2], hs[2].variant, (right - w).max(pad), base1, &text);
+            h1_right = (right - w - scale(16, dpi)).max(pad);
+        }
+        unsafe {
+            SaveDC(dc);
+            IntersectClipRect(dc, area.left, area.top, h1_right, area.bottom);
+            SetTextColor(dc, colors[0]);
+        }
         heading_text(dc, fonts.h[0], fonts.h_small[0], hs[0].variant, pad, base1, title);
+        unsafe { RestoreDC(dc, -1) };
 
         if let Some(msg) = self.glyphs.as_ref().and_then(|g| g.no_images.clone()) {
             with_font(dc, fonts.ui, || {
@@ -468,9 +562,11 @@ impl GlyphsView {
             if s.y_cells + rows * (gh + ph) + dy < area.top {
                 continue;
             }
-            unsafe { SetTextColor(dc, colors[1]) };
-            let base = ty + with_font(dc, fonts.h[1], || ascent(dc));
-            heading_text(dc, fonts.h[1], fonts.h_small[1], hs[1].variant, pad, base, &s.title);
+            if !s.title.is_empty() {
+                unsafe { SetTextColor(dc, colors[1]) };
+                let base = ty + with_font(dc, fonts.h[1], || ascent(dc));
+                heading_text(dc, fonts.h[1], fonts.h_small[1], hs[1].variant, pad, base, &s.title);
+            }
             for (ci, c) in s.cells.iter().enumerate() {
                 let r = self.cell_rect(st, dpi, plaque, si, ci);
                 let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
@@ -487,6 +583,8 @@ impl GlyphsView {
                 fill(dc, &pr, if dark { pal.boxed } else { pal.head });
                 let code = match (c.cp, c.gid) {
                     (Some(cp), _) => hex(cp),
+                    // Glyph 0 is .notdef by definition.
+                    (None, Some(0)) => ".notdef".to_string(),
                     (None, Some(g)) => format!("#{g}"),
                     _ => String::new(),
                 };
@@ -504,10 +602,12 @@ impl GlyphsView {
                     fill(dc, &rect(r.left, r.top, r.right, r.top + 1), pal.line);
                 }
                 if !c.covered {
-                    if let Some(cp) = c.cp.and_then(char::from_u32) {
+                    // The system font, dim. Reserved: empty. A control: its
+                    // Control Pictures symbol (C0 and DEL), else empty.
+                    if let Some(ch) = c.cp.and_then(stand_in) {
                         with_font(dc, fonts.sys, || {
                             unsafe { SetTextColor(dc, pal.dim) };
-                            draw_text(dc, &cp.to_string(), &rect(r.left, r.top, r.right, r.bottom - ph), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                            draw_text(dc, &ch.to_string(), &rect(r.left, r.top, r.right, r.bottom - ph), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                         });
                     }
                 } else {
@@ -600,14 +700,18 @@ impl GlyphsView {
             draw_text(dc, &st.glyph_cell.to_string(), &rect(s.left, s.top, s.right, mid), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         });
         let ty = mid + (s.bottom - mid) / 2;
-        let knob = slider_x(&s, st.glyph_cell);
+        // The rail is shorter than the labels by the knob radius at each end:
+        // the knob stays inside the label width (no cut-off halves).
+        let (l, r) = rail(&s, dpi);
+        let knob = slider_x(&s, dpi, st.glyph_cell);
         unsafe { GdiFlush() };
-        canvas.round_rect(s.left as f32, ty as f32 - 1.5, s.right as f32, ty as f32 + 1.5, 1.5, pal.line, &s);
-        canvas.round_rect(s.left as f32, ty as f32 - 1.5, knob as f32, ty as f32 + 1.5, 1.5, pal.accent, &s);
-        let kr = scale(7, dpi) as f32;
+        let clip = tb;
+        canvas.round_rect(l as f32, ty as f32 - 1.5, r as f32, ty as f32 + 1.5, 1.5, pal.line, &clip);
+        canvas.round_rect(l as f32, ty as f32 - 1.5, knob as f32, ty as f32 + 1.5, 1.5, pal.accent, &clip);
+        let kr = knob_r(dpi) as f32;
         let c = if self.hover == GHover::Slider || self.slider_drag { pal.accent } else { pal.dim };
-        canvas.circle(knob as f32, ty as f32, kr, c, &s);
-        canvas.circle(knob as f32, ty as f32, kr - 1.5, pal.back, &s);
+        canvas.circle(knob as f32, ty as f32, kr, c, &clip);
+        canvas.circle(knob as f32, ty as f32, kr - 1.5, pal.back, &clip);
         // Unicode Ranges and Not covered on the right, under the preview panel.
         self.switch(dc, canvas, pal, dpi, &geo.ranges_switch, st.glyph_ranges, true, &tr("UnicodeRanges"), self.hover == GHover::Ranges);
         self.switch(dc, canvas, pal, dpi, &geo.covered_switch, st.glyph_not_covered, st.glyph_ranges, &tr("NotCoveredSwitch"), self.hover == GHover::NotCovered);
@@ -666,8 +770,8 @@ impl GlyphsView {
                         self.metric_lines(dc, canvas, pal, dpi, &pv, base, &m, &k, pad);
                     }
                 }
-            } else if let Some(c) = cp.and_then(char::from_u32) {
-                // Not in the font: the system font, dim.
+            } else if let Some(c) = cp.and_then(stand_in) {
+                // Not in the font: the system font, dim (reserved: nothing).
                 if let Some(f) = &self.fonts {
                     with_font(dc, f.sys_big, || {
                         unsafe { SetTextColor(dc, pal.dim) };
@@ -680,7 +784,15 @@ impl GlyphsView {
                 let save = unsafe { SaveDC(dc) };
                 unsafe { IntersectClipRect(dc, p.left + 1, pv.bottom, p.right, geo.info_bottom - 1) };
                 let mut y = pv.bottom + scale(20, dpi);
-                let name = cp.and_then(|c| u.title_name(c)).unwrap_or_default();
+                // "<control> Null", "<reserved>", "<noncharacter>".
+                let special = cp.and_then(|c| u.special(c));
+                let empty_codes = matches!(special, Some(Special::Reserved | Special::Noncharacter)) && gid.is_none();
+                let uname = cp.and_then(|c| u.title_name(c)).unwrap_or_default();
+                let name = match special {
+                    Some(Special::Control) if !uname.is_empty() => format!("{} {uname}", Special::Control.label()),
+                    Some(sp) => sp.label().to_string(),
+                    None => uname,
+                };
                 if !name.is_empty() {
                     with_font(dc, fonts.bold, || {
                         unsafe { SetTextColor(dc, pal.text) };
@@ -690,11 +802,13 @@ impl GlyphsView {
                     });
                 }
                 let gname = gid.and_then(|g| self.glyphs.as_ref().and_then(|gl| gl.glyph_name(g))).unwrap_or_default();
+                // Reserved: the labels without codes.
+                let cp_codes = cp.filter(|_| !empty_codes);
                 let rows: Vec<(&str, String)> = vec![
-                    ("UTF-8:", cp.map(|c| format!("U+{c:04X}")).unwrap_or_default()),
-                    ("HTML:", cp.map(|c| u.html(c)).unwrap_or_default()),
+                    ("UTF-8:", cp_codes.map(|c| format!("U+{c:04X}")).unwrap_or_default()),
+                    ("HTML:", cp_codes.map(|c| u.html(c)).unwrap_or_default()),
                     ("NAME:", gname),
-                    ("DEC:", cp.map(|c| c.to_string()).unwrap_or_default()),
+                    ("DEC:", cp_codes.map(|c| c.to_string()).unwrap_or_default()),
                 ];
                 let lw = with_font(dc, fonts.small_bold, || rows.iter().map(|(l, _)| text_width(dc, l)).max().unwrap_or(0)) + scale(10, dpi);
                 let (lh, ui_asc) = with_font(dc, fonts.ui, || (gdi::line_height(dc), ascent(dc)));
@@ -716,36 +830,70 @@ impl GlyphsView {
         }
 
         // Table of Contents (Unicode Ranges list).
-        self.paint_toc(dc, st, pal, dpi, geo, toc_sb_w);
+        self.paint_toc(dc, canvas, st, pal, dpi, geo, toc_sb_w);
     }
 
-    fn paint_toc(&self, dc: HDC, st: &Settings, pal: &Palette, dpi: i32, geo: &Geo, toc_sb_w: i32) {
+    fn paint_toc(&self, dc: HDC, canvas: Canvas, st: &Settings, pal: &Palette, dpi: i32, geo: &Geo, toc_sb_w: i32) {
         let Some(fonts) = &self.fonts else { return };
         let toc = geo.toc;
         if toc.bottom - toc.top < scale(16, dpi) || toc.right - toc.left < scale(24, dpi) {
             return;
         }
         if !st.glyph_ranges {
-            // Dimmed, inactive frame with no items when Unicode Ranges is off.
+            // Dimmed, inactive frame with a pale hint in the middle.
             let dim_back = icons::mix(pal.bar, pal.back, 60);
             fill(dc, &toc, dim_back);
             frame(dc, &toc, pal.line);
+            with_font(dc, fonts.ui, || {
+                unsafe { SetTextColor(dc, icons::mix(dim_back, pal.dim, 170)) };
+                let r = rect(toc.left + 4, toc.top, toc.right - 4, toc.bottom);
+                draw_text(dc, &tr("RangesOff"), &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            });
             return;
         }
         fill(dc, &toc, pal.back);
         frame(dc, &toc, pal.line);
 
-        let inner_r = toc.right - 1 - toc_sb_w;
-        let inner = rect(toc.left + 1, toc.top + 1, inner_r.max(toc.left + 1), toc.bottom - 1);
+        // Filter row: funnel on the left, the EDIT control (a child window)
+        // in the middle, the clear cross on the right when there is text.
+        let f = geo.toc_filter;
+        fill(dc, &rect(f.left + 1, f.bottom - 1, f.right - 1, f.bottom), pal.line);
+        let icon = toc_icon_size(dpi);
+        let iy = (f.top + f.bottom - icon) / 2;
+        unsafe { GdiFlush() };
+        for (x, y, a) in icons::raster(icons::FUNNEL, f.left + scale(8, dpi), iy, icon) {
+            canvas.blend(x, y, pal.dim, a as u32, &f);
+        }
+        if !self.toc_filter.is_empty() {
+            let c = toc_clear_rect(geo, dpi);
+            let hot = self.hover == GHover::TocClear;
+            if hot {
+                canvas.round_rect(c.left as f32, c.top as f32, c.right as f32, c.bottom as f32, 3.0, pal.hover, &f);
+            }
+            let off = (c.right - c.left - icon) / 2;
+            for (x, y, a) in icons::raster(icons::X, c.left + off, c.top + off, icon) {
+                canvas.blend(x, y, if hot { pal.text } else { pal.dim }, a as u32, &f);
+            }
+        }
+
+        let list = geo.toc_list;
+        let inner_r = list.right - 1 - toc_sb_w;
+        let inner = rect(list.left + 1, list.top + 1, inner_r.max(list.left + 1), list.bottom - 1);
         let save = unsafe { SaveDC(dc) };
         unsafe { IntersectClipRect(dc, inner.left, inner.top, inner.right, inner.bottom) };
 
         let row_h = self.toc_row_h(dc, dpi);
         let pad_x = scale(8, dpi);
         let active_sec = self.sel.and_then(|s| self.find_cell(s)).map(|(si, _)| si);
-
-        for (si, s) in self.sections.iter().enumerate() {
-            let ry = inner.top + si as i32 * row_h - self.toc_top;
+        if self.toc_items.is_empty() && !self.toc_filter.is_empty() {
+            with_font(dc, fonts.ui, || {
+                unsafe { SetTextColor(dc, pal.dim) };
+                draw_text(dc, "\u{2014}", &rect(inner.left, inner.top, inner.right, inner.top + row_h), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            });
+        }
+        for (vi, &si) in self.toc_items.iter().enumerate() {
+            let Some(s) = self.sections.get(si) else { continue };
+            let ry = inner.top + vi as i32 * row_h - self.toc_top;
             if ry + row_h < inner.top {
                 continue;
             }
@@ -761,12 +909,9 @@ impl GlyphsView {
             if active {
                 fill(dc, &rect(row.left, row.top + scale(2, dpi), row.left + scale(2, dpi).max(2), row.bottom - scale(2, dpi)), pal.accent);
             }
-            let (name, count) = match s.title.rsplit_once(": ") {
-                Some((n, c)) => (n, Some(c)),
-                None => (s.title.as_str(), None),
-            };
+            let (name, count) = toc_name(&s.title);
             let count_w = match count {
-                Some(c) => with_font(dc, fonts.small, || text_width(dc, c)) + scale(8, dpi),
+                Some(c) => with_font(dc, fonts.small, || text_width(dc, c)) + pad_x,
                 None => 0,
             };
             let name_r = rect(row.left + pad_x, row.top, (row.right - pad_x - count_w).max(row.left + pad_x), row.bottom);
@@ -810,32 +955,61 @@ impl GlyphsView {
                 }
             }
         }
-        // Labels above the line; below when the line above is too close;
-        // on the line (with a panel-coloured background) when there is no room either way.
-        let mut prev_bottom = pv.top;
-        for (i, &(name, value, y)) in lines.iter().enumerate() {
-            let next = lines.get(i + 1).map(|l| l.2).unwrap_or(pv.bottom);
-            let (top, on_line) = if y - lh - 1 >= prev_bottom {
-                (y - lh - 1, false)
-            } else if y + 2 + lh <= next {
-                (y + 2, false)
-            } else {
-                (y - lh / 2, true)
-            };
-            let r = rect(pv.left + pad / 2, top, pv.right - pad / 2, top + lh);
-            with_font(dc, fonts.small, || {
-                let lw = text_width(dc, &tr_metric(name));
-                let vw = text_width(dc, &value.to_string());
-                if on_line {
-                    fill(dc, &rect(r.left - 1, r.top, r.left + lw + 2, r.bottom), pal.bar);
-                    fill(dc, &rect(r.right - vw - 2, r.top, r.right + 1, r.bottom), pal.bar);
-                }
-                unsafe { SetTextColor(dc, pal.dim) };
-                draw_text(dc, &tr_metric(name), &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
-                draw_text(dc, &value.to_string(), &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
-            });
-            prev_bottom = top + lh;
+        // Labels: above their line; stacked so that no two labels overlap
+        // (lines close together push the next label down, then everything
+        // is pulled up again above the bottom of the box). A label that
+        // crosses a dashed line gets a panel-coloured plate under its text;
+        // plates are drawn before all texts, so a plate never hides a label.
+        let gap = scale(1, dpi);
+        let n = lines.len();
+        let mut tops: Vec<i32> = lines.iter().map(|l| l.2 - lh - 1).collect();
+        for i in 0..n {
+            let min_top = if i == 0 { pv.top + 1 } else { tops[i - 1] + lh + gap };
+            tops[i] = tops[i].max(min_top);
         }
+        for i in (0..n).rev() {
+            let max_top = if i + 1 == n { pv.bottom - 2 - lh } else { tops[i + 1] - lh - gap };
+            tops[i] = tops[i].min(max_top);
+        }
+        let x0 = pv.left + pad / 2;
+        let x1 = pv.right - pad / 2;
+        let texts: Vec<(String, String)> = lines.iter().map(|&(name, value, _)| (tr_metric(name), value.to_string())).collect();
+        with_font(dc, fonts.small, || {
+            for (i, (label, value)) in texts.iter().enumerate() {
+                let (top, bottom) = (tops[i], tops[i] + lh);
+                if lines.iter().any(|l| l.2 >= top && l.2 < bottom) {
+                    let lw = text_width(dc, label);
+                    let vw = text_width(dc, value);
+                    fill(dc, &rect(x0 - 1, top, x0 + lw + 2, bottom), pal.bar);
+                    fill(dc, &rect(x1 - vw - 2, top, x1 + 1, bottom), pal.bar);
+                }
+            }
+            unsafe { SetTextColor(dc, pal.dim) };
+            for (i, (label, value)) in texts.iter().enumerate() {
+                let r = rect(x0, tops[i], x1, tops[i] + lh);
+                draw_text(dc, label, &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+                draw_text(dc, value, &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+            }
+        });
+    }
+}
+
+/// What to draw for a character the font lacks: the character itself (in
+/// the system font); a control: its Control Pictures symbol; reserved and
+/// noncharacters: nothing.
+fn stand_in(cp: u32) -> Option<char> {
+    match ucd().special(cp) {
+        Some(Special::Control) => control_picture(cp),
+        Some(_) => None,
+        None => char::from_u32(cp),
+    }
+}
+
+/// TOC row text: the range name and the "have/total" count.
+fn toc_name(title: &str) -> (&str, Option<&str>) {
+    match title.rsplit_once(": ") {
+        Some((n, c)) => (n, Some(c)),
+        None => (title, None),
     }
 }
 
@@ -850,13 +1024,47 @@ fn tr_metric(name: &str) -> String {
     tr(key)
 }
 
-pub fn slider_x(s: &RECT, v: i32) -> i32 {
-    let t = (v - GLYPH_CELL_MIN) as f32 / (GLYPH_CELL_MAX - GLYPH_CELL_MIN) as f32;
-    s.left + (t * (s.right - s.left) as f32) as i32
+fn knob_r(dpi: i32) -> i32 {
+    scale(7, dpi)
 }
 
-pub fn slider_value(s: &RECT, x: i32) -> i32 {
-    let t = (x - s.left) as f32 / (s.right - s.left).max(1) as f32;
+/// Rail ends of the Cell Size slider inside its rectangle `s`.
+fn rail(s: &RECT, dpi: i32) -> (i32, i32) {
+    let k = knob_r(dpi) + 1;
+    (s.left + k, (s.right - k).max(s.left + k + 1))
+}
+
+fn toc_icon_size(dpi: i32) -> i32 {
+    scale(14, dpi)
+}
+
+/// The clear button at the right end of the TOC filter row.
+pub fn toc_clear_rect(geo: &Geo, dpi: i32) -> RECT {
+    let f = geo.toc_filter;
+    let b = scale(22, dpi).min(f.bottom - f.top - 4).max(8);
+    let top = (f.top + f.bottom - b) / 2;
+    rect(f.right - scale(4, dpi) - b, top, f.right - scale(4, dpi), top + b)
+}
+
+/// Where the viewer puts the EDIT control of the TOC filter.
+pub fn toc_edit_rect(geo: &Geo, dpi: i32, font_h: i32) -> RECT {
+    let f = geo.toc_filter;
+    let left = f.left + scale(8, dpi) + toc_icon_size(dpi) + scale(6, dpi);
+    let right = toc_clear_rect(geo, dpi).left - scale(4, dpi);
+    let h = (font_h + scale(4, dpi)).min(f.bottom - f.top - 2);
+    let top = (f.top + f.bottom - h) / 2;
+    rect(left, top, right.max(left + 1), top + h)
+}
+
+pub fn slider_x(s: &RECT, dpi: i32, v: i32) -> i32 {
+    let (l, r) = rail(s, dpi);
+    let t = (v - GLYPH_CELL_MIN) as f32 / (GLYPH_CELL_MAX - GLYPH_CELL_MIN) as f32;
+    l + (t * (r - l) as f32).round() as i32
+}
+
+pub fn slider_value(s: &RECT, dpi: i32, x: i32) -> i32 {
+    let (l, r) = rail(s, dpi);
+    let t = (x - l) as f32 / (r - l).max(1) as f32;
     (GLYPH_CELL_MIN as f32 + t.clamp(0.0, 1.0) * (GLYPH_CELL_MAX - GLYPH_CELL_MIN) as f32).round() as i32
 }
 
@@ -875,11 +1083,15 @@ pub fn hover_at(v: &GlyphsView, st: &Settings, dpi: i32, plaque: i32, toc_row_h:
         return GHover::Metrics;
     }
     if st.glyph_ranges {
-        let toc_inner = rect(geo.toc.left + 1, geo.toc.top + 1, geo.toc.right - 1 - toc_sb_w, geo.toc.bottom - 1);
+        if !v.toc_filter.is_empty() && in_rect(&toc_clear_rect(geo, dpi), x, y) {
+            return GHover::TocClear;
+        }
+        let l = geo.toc_list;
+        let toc_inner = rect(l.left + 1, l.top + 1, l.right - 1 - toc_sb_w, l.bottom - 1);
         if in_rect(&toc_inner, x, y) && toc_row_h > 0 {
             let idx = ((y - toc_inner.top + v.toc_top) / toc_row_h) as usize;
-            if idx < v.sections.len() {
-                return GHover::Toc(idx);
+            if let Some(&si) = v.toc_items.get(idx) {
+                return GHover::Toc(si);
             }
         }
     }

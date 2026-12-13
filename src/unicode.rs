@@ -84,7 +84,66 @@ pub fn is_private_use(cp: u32) -> bool {
     (0xE000..=0xF8FF).contains(&cp) || (0xF0000..=0xFFFFD).contains(&cp) || (0x100000..=0x10FFFD).contains(&cp)
 }
 
+/// Control characters (General Category Cc: U+0000–001F, U+007F–009F).
+/// The set is fixed by the Unicode stability policy.
+pub fn is_control(cp: u32) -> bool {
+    cp < 0x20 || (0x7F..=0x9F).contains(&cp)
+}
+
+/// Noncharacters: U+FDD0–FDEF and the last two code points of each plane.
+pub fn is_noncharacter(cp: u32) -> bool {
+    (0xFDD0..=0xFDEF).contains(&cp) || (cp & 0xFFFE == 0xFFFE && cp <= 0x10FFFF)
+}
+
+pub fn is_surrogate(cp: u32) -> bool {
+    (0xD800..=0xDFFF).contains(&cp)
+}
+
+/// A code point that is not an ordinary character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    Control,
+    /// Not assigned yet.
+    Reserved,
+    Noncharacter,
+}
+
+impl Special {
+    /// The label of the Unicode charts: "<control>", "<reserved>", "<noncharacter>".
+    pub fn label(self) -> &'static str {
+        match self {
+            Special::Control => "<control>",
+            Special::Reserved => "<reserved>",
+            Special::Noncharacter => "<noncharacter>",
+        }
+    }
+}
+
+/// Control Pictures symbol for a C0 control or DEL (U+2400–2421), to show a
+/// control the font lacks.
+pub fn control_picture(cp: u32) -> Option<char> {
+    match cp {
+        0..=0x1F => char::from_u32(0x2400 + cp),
+        0x7F => Some('\u{2421}'),
+        _ => None,
+    }
+}
+
 impl Ucd {
+    /// Control, unassigned (reserved) or noncharacter; None for characters,
+    /// private use and surrogates.
+    pub fn special(&self, cp: u32) -> Option<Special> {
+        if is_control(cp) {
+            Some(Special::Control)
+        } else if is_noncharacter(cp) {
+            Some(Special::Noncharacter)
+        } else if !is_surrogate(cp) && cp <= 0x10FFFF && !self.is_assigned(cp) {
+            Some(Special::Reserved)
+        } else {
+            None
+        }
+    }
+
     /// The Unicode name in capitals ("LATIN CAPITAL LETTER A").
     pub fn name(&self, cp: u32) -> Option<String> {
         if let Some(n) = self.names.get(&cp) {
@@ -194,5 +253,24 @@ mod tests {
         assert_eq!(u.block_of(0x3A9).map(|i| u.blocks[i].name.as_str()), Some("Greek and Coptic"));
         assert!(u.is_assigned(0x41) && !u.is_assigned(0x378) && u.is_assigned(0xE000));
         assert_eq!(title_case("CJK UNIFIED IDEOGRAPH-4E00"), "CJK Unified Ideograph-4E00");
+    }
+
+    #[test]
+    fn special_code_points() {
+        let u = ucd();
+        assert_eq!(u.special(0x00), Some(Special::Control));
+        assert_eq!(u.special(0x7F), Some(Special::Control));
+        assert_eq!(u.special(0x9F), Some(Special::Control));
+        assert_eq!(u.special(0x20), None);
+        // Greek and Coptic: 0378, 0379, 0380–0383, 038B, 038D, 03A2 are reserved.
+        let reserved: Vec<u32> = (0x370..=0x3FF).filter(|&c| u.special(c) == Some(Special::Reserved)).collect();
+        assert_eq!(reserved, [0x378, 0x379, 0x380, 0x381, 0x382, 0x383, 0x38B, 0x38D, 0x3A2]);
+        assert_eq!(u.special(0xFDD0), Some(Special::Noncharacter));
+        assert_eq!(u.special(0x1FFFE), Some(Special::Noncharacter));
+        assert_eq!(u.special(0xD800), None);
+        assert_eq!(u.special(0xE000), None);
+        assert_eq!(control_picture(0x0A), Some('\u{240A}'));
+        assert_eq!(control_picture(0x7F), Some('\u{2421}'));
+        assert_eq!(control_picture(0x85), None);
     }
 }

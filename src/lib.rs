@@ -4,9 +4,11 @@
 
 pub mod config;
 pub mod font;
+pub mod fuzzy;
 pub mod i18n;
 pub mod icons;
 pub mod inifile;
+pub mod langs;
 pub mod pack;
 pub mod paths;
 pub mod render;

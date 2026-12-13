@@ -90,9 +90,10 @@ impl Glyphs {
             fg_color: 0,
         };
         let (data, ft_index): (Rc<Vec<u8>>, isize) = match &file.faces {
-            Faces::Sfnt { data, .. } => (Rc::new(data.clone()), index as isize),
-            Faces::Many { fonts, .. } => match fonts.get(index) {
-                Some(f) => (Rc::new(f.clone()), 0),
+            // sfnt: shared with the Info data, or one face read from a collection file.
+            Faces::Sfnt { .. } | Faces::Collection { .. } | Faces::Many { .. } => match file.face_data(index) {
+                Some(Ok(d)) => d,
+                Some(Err(e)) => return empty(&e),
                 None => return empty("no face"),
             },
             Faces::Legacy { faces, .. } => {
@@ -536,6 +537,8 @@ fn scale_bgra(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8>
     dst
 }
 
+const FT_LOAD_NO_SVG: i32 = 1 << 24;
+
 fn render_ft(face: &Face, scalable: bool, has_color: bool, gid: u32, px: u32) -> Option<Bitmap> {
     use freetype::bitmap::PixelMode;
     use freetype::face::LoadFlag;
@@ -547,7 +550,10 @@ fn render_ft(face: &Face, scalable: bool, has_color: bool, gid: u32, px: u32) ->
     }
     let mut flags = LoadFlag::RENDER | LoadFlag::TARGET_NORMAL;
     if has_color {
-        flags |= LoadFlag::COLOR;
+        // FT_LOAD_NO_SVG (FreeType 2.13.1+, not in freetype-rs): without SVG
+        // renderer hooks an OpenType-SVG glyph fails to render; take the
+        // glyf / CFF outline instead.
+        flags |= LoadFlag::COLOR | LoadFlag::from_bits_retain(FT_LOAD_NO_SVG);
     }
     face.load_glyph(gid, flags).ok()?;
     let slot = face.glyph();

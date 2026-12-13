@@ -8,7 +8,7 @@ A Total Commander Lister plugin for viewing font files.
 > [!IMPORTANT]
 > **Requirements.** Total Commander 10 or later, Windows 10 or later.
 
-Code written with Gemini 4 Neon \<noreply@google.com\>.
+Code written with Claude Opus 5.5 \<noreply@anthropic.com\>.
 
 ... работаем, только начали...  
 

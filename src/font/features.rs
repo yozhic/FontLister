@@ -143,6 +143,33 @@ pub fn is_character_variant(tag: &str) -> bool {
     numbered(tag, "cv", 99).is_some()
 }
 
+/// Numbers of stylistic sets or character variants for the Details
+/// section: "1, 3, 5–8" (runs without gaps joined by an en dash); a number
+/// with a name stands alone: "1 Reference Mark, 2 Dotted Cross, 4–6".
+pub fn number_list(items: &[(u32, Option<String>)]) -> String {
+    let mut items: Vec<(u32, Option<String>)> = items.to_vec();
+    items.sort_by_key(|i| i.0);
+    items.dedup_by_key(|i| i.0);
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let (n, name) = &items[i];
+        if let Some(name) = name {
+            out.push(format!("{n} {name}"));
+            i += 1;
+            continue;
+        }
+        // A run of unnamed consecutive numbers.
+        let mut j = i;
+        while j + 1 < items.len() && items[j + 1].1.is_none() && items[j + 1].0 == items[j].0 + 1 {
+            j += 1;
+        }
+        out.push(if j > i { format!("{n}\u{2013}{}", items[j].0) } else { n.to_string() });
+        i = j + 1;
+    }
+    out.join(", ")
+}
+
 /// "Stylistic set 3", "Character variant 12", "Kerning"; empty if unknown.
 pub fn functionality(tag: &str) -> String {
     let tag = tag.trim();
@@ -168,6 +195,12 @@ mod tests {
         assert_eq!(functionality("ss03"), "Stylistic set 3");
         assert_eq!(functionality("cv12"), "Character variant 12");
         assert_eq!(functionality("ss21"), "");
+        let n = |v: &[u32]| v.iter().map(|&x| (x, None)).collect::<Vec<_>>();
+        assert_eq!(number_list(&n(&[1, 3, 5, 7, 8, 9, 10, 11, 12])), "1, 3, 5, 7\u{2013}12");
+        assert_eq!(number_list(&n(&[4, 3, 2, 1])), "1\u{2013}4");
+        assert_eq!(number_list(&n(&[1, 2])), "1\u{2013}2");
+        let named = [(1, Some("Reference Mark".to_string())), (2, Some("Dotted Cross".into())), (3, None), (4, None), (6, None)];
+        assert_eq!(number_list(&named), "1 Reference Mark, 2 Dotted Cross, 3\u{2013}4, 6");
         assert_eq!(functionality("xyzw"), "");
         assert!(is_stylistic_set("ss20") && !is_stylistic_set("ss00"));
         assert!(is_character_variant("cv99") && !is_character_variant("cvxx"));

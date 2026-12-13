@@ -198,9 +198,15 @@ fn kerning(font: &FontRef) -> bool {
 
 /// Languages claimed by the font: the `meta` table (dlng) if present, else
 /// the Windows code pages of OS/2.
+/// Design Languages: the `meta` dlng list as names; empty without it.
+fn design_languages(font: &FontRef) -> String {
+    meta_entries(font).into_iter().find(|(t, _)| t == "dlng").map(|(_, v)| crate::langs::list_names(&v)).unwrap_or_default()
+}
+
+/// Supported Languages: the `meta` slng list as names, else the OS/2 code pages.
 fn languages(font: &FontRef) -> String {
-    if let Some(dlng) = meta_entries(font).into_iter().find(|(t, _)| t == "dlng").map(|(_, v)| v) {
-        return dlng;
+    if let Some(slng) = meta_entries(font).into_iter().find(|(t, _)| t == "slng").map(|(_, v)| v) {
+        return crate::langs::list_names(&slng);
     }
     match table(font, b"OS/2") {
         Some(os2) if os2.u16(0).unwrap_or(0) >= 1 => {
@@ -231,16 +237,34 @@ fn meta_entries(font: &FontRef) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The Info document for one face.
-pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> InfoDoc {
+/// Family and style. An empty name 1 happens (Bahnschrift): the typographic
+/// family is used, then the full name.
+fn family_style(names: &[NameEntry]) -> (String, String) {
+    let n = |id| best_name(names, id).unwrap_or_default();
+    let family = [1, 16, 4].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
+    let style = [2, 17].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
+    (family, style)
+}
+
+fn join_title(family: &str, style: &str) -> String {
+    [family, style].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// "Family Style" of a face: needs only the `name` table.
+pub fn title(font: &FontRef) -> String {
+    let (family, style) = family_style(&names(font).0);
+    join_title(&family, &style)
+}
+
+/// The Info document for one face. `file_offsets`: offsets of the tables in
+/// the file when `font` is a copy of one face of a collection.
+pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
     let (names, lang_tags) = names(font);
     let n = |id| best_name(&names, id).unwrap_or_default();
     let os2 = table(font, b"OS/2");
 
-    // An empty name 1 happens (Bahnschrift): use the typographic family, then the full name.
-    let family = [1, 16, 4].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
-    let style = [2, 17].into_iter().map(n).find(|v| !v.is_empty()).unwrap_or_default();
-    let title = [family.as_str(), style.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let (family, style) = family_style(&names);
+    let title = join_title(&family, &style);
 
     let mut general = Section::new(tr("SecGeneral"));
     general.field(tr("Family"), family.clone());
@@ -271,37 +295,54 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize) -> Inf
 
     let mut details = Section::new(tr("SecDetails"));
     let tags = feature_tags(font);
-    let pick = |f: fn(&str) -> bool| tags.iter().filter(|t| f(t)).cloned().collect::<Vec<_>>().join(" ");
+    // Other features: their names, by name.
+    let mut feats: Vec<String> = tags
+        .iter()
+        .filter(|t| !features::is_stylistic_set(t) && !features::is_character_variant(t))
+        .map(|t| Some(features::functionality(t)).filter(|f| !f.is_empty()).unwrap_or_else(|| t.clone()))
+        .collect();
+    feats.sort_by_key(|f| f.to_lowercase());
+    feats.dedup();
+    let ui = feature_ui_names(font, &names);
+    let numbered = |prefix: &str, max: u32, with_names: bool| {
+        let items: Vec<(u32, Option<String>)> = tags
+            .iter()
+            .filter_map(|t| features::numbered(t, prefix, max).map(|n| (n, if with_names { ui.get(t).cloned() } else { None })))
+            .collect();
+        features::number_list(&items)
+    };
     details.field(tr("Format"), format_text(font, wrapper, is_otc));
+    details.field(tr("DesignLanguages"), design_languages(font));
     details.field(tr("Languages"), languages(font));
-    details.field(tr("Features"), pick(|t| !features::is_stylistic_set(t) && !features::is_character_variant(t)));
-    details.field(tr("CharacterVariants"), pick(features::is_character_variant));
-    details.field(tr("StylisticSets"), pick(features::is_stylistic_set));
+    details.field(tr("Features"), feats.join(", "));
+    details.field(tr("CharacterVariants"), numbered("cv", 99, false));
+    details.field(tr("StylisticSets"), numbered("ss", 20, true));
     details.field(tr("Kerning"), tr(if kerning(font) { "Yes" } else { "No" }));
     details.field(tr("Hinting"), tr(if hinted(font) { "Yes" } else { "No" }));
     details.field(tr("UnitsPerEm"), table(font, b"head").and_then(|h| h.u16(18)).map(|v| v.to_string()).unwrap_or_default());
 
     let mut tech = Section::new(tr("SecTechSpecs"));
-    tech_specs(&mut tech, font, &names, &lang_tags);
+    tech_specs(&mut tech, font, &names, &lang_tags, file_offsets);
     tech.fields_to_grids();
 
     InfoDoc { title, sections: vec![general, creator, legal, details, tech] }
 }
 
-fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &[String]) {
+fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &[String], file_offsets: Option<&[u32]>) {
     // Table directory first, then the names.
     s.heading("Tables");
     let rows = font
         .table_directory()
         .table_records()
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(i, r)| {
             let tag = r.tag().to_string();
             vec![
                 tag.clone(),
                 labels::table_name(&tag).to_string(),
                 format!("{:#010X}", r.checksum()),
-                r.offset().to_string(),
+                file_offsets.and_then(|o| o.get(i)).copied().unwrap_or(r.offset()).to_string(),
                 r.length().to_string(),
             ]
         })
@@ -607,9 +648,9 @@ fn fvar(s: &mut Section, t: Be, names: &[NameEntry]) {
     s.grid(&["Instance", "Coordinates", "PostScript name"], rows);
 }
 
-/// FeatureParams name of a stylistic set (UINameID) or a character
-/// variant (FeatUILabelNameID): the second u16 of the parameters.
-fn feature_ui_name(t: Be, feature_tag: &str, feature_offset: usize, names: &[NameEntry]) -> Option<String> {
+/// Name ID of a stylistic set (UINameID) or a character variant
+/// (FeatUILabelNameID) in its FeatureParams: the second u16.
+fn feature_ui_id(t: Be, feature_tag: &str, feature_offset: usize) -> Option<u16> {
     if !features::is_stylistic_set(feature_tag) && !features::is_character_variant(feature_tag) {
         return None;
     }
@@ -617,11 +658,38 @@ fn feature_ui_name(t: Be, feature_tag: &str, feature_offset: usize, names: &[Nam
     if params == 0 {
         return None;
     }
-    let id = t.u16(feature_offset + params + 2)?;
-    if id < 256 {
-        return None;
+    t.u16(feature_offset + params + 2).filter(|&id| id >= 256)
+}
+
+/// The name of a stylistic set or character variant in every language.
+fn feature_ui_name(t: Be, feature_tag: &str, feature_offset: usize, names: &[NameEntry]) -> Option<String> {
+    all_languages(names, feature_ui_id(t, feature_tag, feature_offset)?)
+}
+
+/// Stylistic set and character variant names (one language: the best one),
+/// by feature tag, from GSUB.
+fn feature_ui_names(font: &FontRef, names: &[NameEntry]) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Some(t) = table(font, b"GSUB") else { return out };
+    let fl_off = t.u16(6).unwrap_or(0) as usize;
+    if fl_off == 0 {
+        return out;
     }
-    all_languages(names, id)
+    let fl = t.from(fl_off).unwrap_or(Be(&[]));
+    for i in 0..fl.u16(0).unwrap_or(0) as usize {
+        let (Some(tag), Some(f_off)) = (fl.tag(2 + i * 6), fl.u16(2 + i * 6 + 4)) else { continue };
+        let tag = tag.trim().to_string();
+        if out.contains_key(&tag) {
+            continue;
+        }
+        if let Some(name) = feature_ui_id(fl, &tag, f_off as usize).and_then(|id| best_name(names, id)) {
+            let name = name.trim().to_string();
+            if !name.is_empty() {
+                out.insert(tag, name);
+            }
+        }
+    }
+    out
 }
 
 /// A name in every language it has: "en-US: …\nru-RU: …" (one language:

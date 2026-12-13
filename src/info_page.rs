@@ -545,9 +545,13 @@ fn place_narrow_group(
     } else {
         pack::pack_rows(&sizes, inner, tile_gap)
     };
+    // compact, dense, height: the tables of a row widen (last column) until
+    // the free space on the right is filled.
+    let justified = (ctx.tables_layout != TablesLayout::Default).then(|| pack::justify(&sizes, &placed, inner, tile_gap));
     for p in placed {
         let (start, end, tile_w, _) = measured[p.index];
-        layout_unit(dc, ctx, m, items, si, start, end, m.pad + p.x, y0 + p.y, tile_w, true, line_h, fold_h, blocks);
+        let (x, w) = justified.as_ref().map(|j| j[p.index]).unwrap_or((p.x, tile_w));
+        layout_unit(dc, ctx, m, items, si, start, end, m.pad + x, y0 + p.y, w, true, line_h, fold_h, blocks);
     }
     y0 + total_h
 }
@@ -794,6 +798,17 @@ fn split_grid(dc: HDC, ctx: &Ctx, g: &Grid, si: usize, ii: usize, inner: i32, y0
     let per = g.rows.len().div_ceil(parts).max(1);
     let head_h = with_font(dc, fonts.bold, || gdi::line_height(dc)) + m.cell / 2 + m.cell;
     let mut max_y = y0 + head_h;
+    // compact, dense, height: the parts share the free space on the right
+    // (their last column widens).
+    let extra = if ctx.tables_layout != TablesLayout::Default {
+        (inner - parts as i32 * part_w - (parts as i32 - 1) * gap).max(0) / parts as i32
+    } else {
+        0
+    };
+    let part_w = part_w + extra;
+    if let Some(last) = natural.last_mut() {
+        *last += extra;
+    }
     for p in 0..parts {
         let left = m.pad + p as i32 * (part_w + gap);
         let mut x = left;

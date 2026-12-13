@@ -5,9 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme};
+use windows_sys::Win32::UI::Controls::{
+    EM_SETCUEBANNER, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, SetScrollInfo, SetWindowTheme, TOOLTIPS_CLASSW, TTF_ABSOLUTE, TTF_TRACK,
+    TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_GLYPHS, TAB_INFO, TABS, UiTheme};
@@ -33,6 +36,11 @@ const CMD_COPY_ALL: usize = 4;
 const CMD_OPEN_LINK: usize = 5;
 const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
+/// The EDIT control of the TOC filter (Glyphs tab).
+const ID_TOC_FILTER: usize = 100;
+/// Enter in the TOC filter: go to the first range found.
+const WM_TOC_ENTER: u32 = WM_APP + 2;
+const MK_CONTROL_FLAG: usize = 0x0008;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hover {
@@ -49,6 +57,13 @@ struct Viewer {
     hwnd: HWND,
     vbar: HWND,
     toc_bar: HWND,
+    /// TOC filter field and the tooltip for long TOC rows.
+    toc_edit: HWND,
+    tip: HWND,
+    /// The section whose name the tooltip shows.
+    tip_for: Option<usize>,
+    edit_brush: HBRUSH,
+    edit_brush_color: u32,
     store: Store,
     settings: Settings,
     dark: bool,
@@ -230,6 +245,52 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
             std::ptr::null(),
         )
     };
+    let edit_class = wide("EDIT");
+    let toc_edit = unsafe {
+        CreateWindowExW(
+            0,
+            edit_class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            ID_TOC_FILTER as _,
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+    if !toc_edit.is_null() {
+        unsafe { SetWindowSubclass(toc_edit, Some(toc_edit_proc), 1, 0) };
+    }
+    let tip = unsafe {
+        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
+        InitCommonControlsEx(&icc);
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            std::ptr::null(),
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            hwnd,
+            std::ptr::null_mut(),
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+    if !tip.is_null() {
+        let mut empty = [0u16; 1];
+        let ti = tool_info(hwnd, empty.as_mut_ptr());
+        unsafe {
+            SendMessageW(tip, TTM_ADDTOOLW, 0, &ti as *const TTTOOLINFOW as LPARAM);
+            SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, scale(600, gdi::screen_dpi()) as LPARAM);
+        }
+    }
     let dark = resolve_dark(&settings, show_flags);
     let tab = settings.tab;
     let doc = file.info(0);
@@ -237,6 +298,11 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         hwnd,
         vbar,
         toc_bar,
+        toc_edit,
+        tip,
+        tip_for: None,
+        edit_brush: std::ptr::null_mut(),
+        edit_brush_color: 0,
         store,
         dark,
         pal: if dark { DARK } else { LIGHT },
@@ -286,6 +352,12 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
 
 pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
     let Some(v) = viewer_of(hwnd) else { return false };
+    // Free the previous font (and its glyph images) first: two large fonts at
+    // once may not fit a 32-bit Total Commander. If the new file fails, Lister
+    // closes this window anyway.
+    v.gv.glyphs = None;
+    v.gv.sections.clear();
+    v.file = FontFile::empty(path);
     let file = match font::load(path) {
         Ok(f) => f,
         Err(e) => {
@@ -467,6 +539,13 @@ impl Viewer {
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
+        if !self.toc_edit.is_null() {
+            let cue = wide(&tr("TocFilter"));
+            unsafe {
+                SendMessageW(self.toc_edit, WM_SETFONT, self.fonts.ui as WPARAM, 1);
+                SendMessageW(self.toc_edit, EM_SETCUEBANNER, 0, cue.as_ptr() as LPARAM);
+            }
+        }
     }
 
     fn delete_fonts(&mut self) {
@@ -612,16 +691,17 @@ impl Viewer {
             return 0;
         }
         let g = self.geo();
-        let view_h = (g.toc.bottom - g.toc.top - 2).max(0);
+        let view_h = (g.toc_list.bottom - g.toc_list.top - 2).max(0);
         if self.gv.toc_height > view_h && view_h > 0 { self.sb_width() } else { 0 }
     }
 
     fn update_toc_scrollbar(&mut self) {
+        self.place_toc_edit();
         if self.tab != TAB_GLYPHS || !self.settings.glyph_ranges {
             unsafe { ShowWindow(self.toc_bar, SW_HIDE) };
             return;
         }
-        let toc = self.geo().toc;
+        let toc = self.geo().toc_list;
         let view_h = (toc.bottom - toc.top - 2).max(0);
         let content = self.gv.toc_height;
         self.gv.toc_top = self.gv.toc_top.clamp(0, (content - view_h).max(0));
@@ -645,8 +725,107 @@ impl Viewer {
         }
     }
 
+    /// The TOC filter field: shown on the Glyphs tab with Unicode Ranges on.
+    fn place_toc_edit(&mut self) {
+        if self.toc_edit.is_null() {
+            return;
+        }
+        let g = self.geo();
+        let show = self.tab == TAB_GLYPHS && self.settings.glyph_ranges && g.toc_filter.bottom - g.toc_filter.top >= scale(20, self.dpi);
+        unsafe {
+            if show {
+                let r = glyphs_page::toc_edit_rect(&g, self.dpi, self.ui_h.abs());
+                MoveWindow(self.toc_edit, r.left, r.top, r.right - r.left, r.bottom - r.top, 1);
+                ShowWindow(self.toc_edit, SW_SHOWNA);
+            } else {
+                if GetFocus() == self.toc_edit {
+                    SetFocus(self.hwnd);
+                }
+                ShowWindow(self.toc_edit, SW_HIDE);
+            }
+        }
+    }
+
+    /// The text of the TOC filter changed.
+    fn on_toc_filter(&mut self) {
+        let len = unsafe { GetWindowTextLengthW(self.toc_edit) }.max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let n = unsafe { GetWindowTextW(self.toc_edit, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        let text = String::from_utf16_lossy(&buf[..n.min(len)]);
+        if text != self.gv.toc_filter {
+            self.gv.toc_filter = text;
+            self.gv.apply_toc_filter(&self.settings);
+            self.hide_tip();
+            self.update_toc_scrollbar();
+            self.invalidate();
+        }
+    }
+
+    /// Show the tooltip with the full name of TOC row `si`, or hide it.
+    fn update_tip(&mut self, si: Option<usize>) {
+        if self.tip.is_null() || si == self.tip_for {
+            return;
+        }
+        let text = si.and_then(|si| {
+            let dc = unsafe { GetDC(self.hwnd) };
+            let t = self.gv.toc_truncated(dc, self.dpi, &self.geo(), self.toc_sb_width(), si);
+            unsafe { ReleaseDC(self.hwnd, dc) };
+            t
+        });
+        let Some(text) = text else {
+            self.hide_tip();
+            return;
+        };
+        self.tip_for = si;
+        let mut w = wide(&text);
+        let ti = tool_info(self.hwnd, w.as_mut_ptr());
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            let lp = ((pt.x + scale(12, self.dpi)) as u16 as u32 | (((pt.y + scale(20, self.dpi)) as u16 as u32) << 16)) as LPARAM;
+            SendMessageW(self.tip, TTM_UPDATETIPTEXTW, 0, &ti as *const TTTOOLINFOW as LPARAM);
+            SendMessageW(self.tip, TTM_TRACKPOSITION, 0, lp);
+            SendMessageW(self.tip, TTM_TRACKACTIVATE, 1, &ti as *const TTTOOLINFOW as LPARAM);
+        }
+    }
+
+    fn hide_tip(&mut self) {
+        if self.tip_for.take().is_some() && !self.tip.is_null() {
+            let mut empty = [0u16; 1];
+            let ti = tool_info(self.hwnd, empty.as_mut_ptr());
+            unsafe { SendMessageW(self.tip, TTM_TRACKACTIVATE, 0, &ti as *const TTTOOLINFOW as LPARAM) };
+        }
+    }
+
+    /// Enter in the filter: go to the first range found.
+    fn toc_enter(&mut self) {
+        if let Some(&si) = self.gv.toc_items.first() {
+            self.go_to_section(si);
+        }
+    }
+
+    fn go_to_section(&mut self, si: usize) {
+        if let Some(sec) = self.gv.sections.get(si) {
+            let target = (sec.y_title - scale(6, self.dpi)).max(0);
+            self.scroll_to(target);
+        }
+    }
+
+    /// Brush for the background of the TOC filter field.
+    fn edit_brush(&mut self) -> HBRUSH {
+        let c = self.pal.back;
+        if self.edit_brush.is_null() || self.edit_brush_color != c {
+            if !self.edit_brush.is_null() {
+                unsafe { DeleteObject(self.edit_brush) };
+            }
+            self.edit_brush = unsafe { CreateSolidBrush(c) };
+            self.edit_brush_color = c;
+        }
+        self.edit_brush
+    }
+
     fn scroll_toc_to(&mut self, top: i32) {
-        let toc = self.geo().toc;
+        let toc = self.geo().toc_list;
         let view_h = (toc.bottom - toc.top - 2).max(0);
         let top = top.clamp(0, (self.gv.toc_height - view_h).max(0));
         if top != self.gv.toc_top {
@@ -779,6 +958,7 @@ impl Viewer {
             if tab == TAB_GLYPHS {
                 self.ensure_glyphs();
             }
+            self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
         }
@@ -812,6 +992,12 @@ impl Viewer {
             for sb in [self.vbar, self.toc_bar] {
                 SetWindowTheme(sb, theme.as_ptr(), std::ptr::null());
                 InvalidateRect(sb, std::ptr::null(), 1);
+            }
+            if !self.tip.is_null() {
+                SetWindowTheme(self.tip, theme.as_ptr(), std::ptr::null());
+            }
+            if !self.toc_edit.is_null() {
+                InvalidateRect(self.toc_edit, std::ptr::null(), 1);
             }
         }
     }
@@ -1060,7 +1246,7 @@ impl Viewer {
         }
         if self.tab == TAB_GLYPHS {
             if self.gv.slider_drag {
-                let v = glyphs_page::slider_value(&self.geo().slider, x);
+                let v = glyphs_page::slider_value(&self.geo().slider, self.dpi, x);
                 if v != self.settings.glyph_cell {
                     self.glyph_setting(|s| s.glyph_cell = v);
                 }
@@ -1071,6 +1257,10 @@ impl Viewer {
                 self.gv.hover = gh;
                 self.invalidate();
             }
+            self.update_tip(match gh {
+                GHover::Toc(si) => Some(si),
+                _ => None,
+            });
         }
     }
 
@@ -1098,6 +1288,7 @@ impl Viewer {
             }
             GHover::Ranges => {
                 self.gv.toc_top = 0;
+                self.hide_tip();
                 self.glyph_setting(|s| s.glyph_ranges = !s.glyph_ranges);
             }
             GHover::NotCovered => self.glyph_setting(|s| s.glyph_not_covered = !s.glyph_not_covered),
@@ -1108,15 +1299,17 @@ impl Viewer {
             GHover::Slider => {
                 self.gv.slider_drag = true;
                 unsafe { SetCapture(self.hwnd) };
-                let v = glyphs_page::slider_value(&self.geo().slider, x);
+                let v = glyphs_page::slider_value(&self.geo().slider, self.dpi, x);
                 if v != self.settings.glyph_cell {
                     self.glyph_setting(|s| s.glyph_cell = v);
                 }
             }
-            GHover::Toc(si) => {
-                if let Some(sec) = self.gv.sections.get(si) {
-                    let target = (sec.y_title - scale(6, self.dpi)).max(0);
-                    self.scroll_to(target);
+            GHover::Toc(si) => self.go_to_section(si),
+            GHover::TocClear => {
+                let empty = [0u16; 1];
+                unsafe {
+                    SetWindowTextW(self.toc_edit, empty.as_ptr());
+                    SetFocus(self.toc_edit);
                 }
             }
             GHover::None => {}
@@ -1293,7 +1486,7 @@ impl Viewer {
     }
 
     fn on_toc_scroll(&mut self, code: i32) {
-        let toc = self.geo().toc;
+        let toc = self.geo().toc_list;
         let page_h = (toc.bottom - toc.top - 2).max(1);
         let step = self.line_step();
         let cur = self.gv.toc_top;
@@ -1322,20 +1515,36 @@ impl Viewer {
         self.scroll_toc_to(top);
     }
 
-    fn on_wheel(&mut self, delta: i32) {
+    /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
+    /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
+    fn on_wheel(&mut self, delta: i32, ctrl: bool) {
         if self.tab != TAB_INFO && self.tab != TAB_GLYPHS {
+            return;
+        }
+        if ctrl && self.tab != TAB_GLYPHS {
             return;
         }
         self.wheel_rest += delta;
         let notches = self.wheel_rest / 120;
         self.wheel_rest %= 120;
         if notches != 0 {
-            if self.tab == TAB_GLYPHS && self.settings.glyph_ranges {
-                let mut pt = POINT { x: 0, y: 0 };
-                unsafe {
-                    GetCursorPos(&mut pt);
-                    ScreenToClient(self.hwnd, &mut pt);
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut pt);
+                ScreenToClient(self.hwnd, &mut pt);
+            }
+            if self.tab == TAB_GLYPHS {
+                let over_slider = in_rect(&self.geo().slider, pt.x, pt.y);
+                if ctrl || over_slider {
+                    let step = if ctrl { 4 } else { 1 };
+                    let v = (self.settings.glyph_cell + notches * step).clamp(crate::config::GLYPH_CELL_MIN, crate::config::GLYPH_CELL_MAX);
+                    if v != self.settings.glyph_cell {
+                        self.glyph_setting(|s| s.glyph_cell = v);
+                    }
+                    return;
                 }
+            }
+            if self.tab == TAB_GLYPHS && self.settings.glyph_ranges {
                 if in_rect(&self.geo().toc, pt.x, pt.y) {
                     self.scroll_toc_to(self.gv.toc_top - notches * self.line_step() * 2);
                     return;
@@ -1351,6 +1560,49 @@ impl Drop for Viewer {
     fn drop(&mut self) {
         self.delete_fonts();
         self.gv.delete_fonts();
+        if !self.edit_brush.is_null() {
+            unsafe { DeleteObject(self.edit_brush) };
+        }
+        if !self.tip.is_null() {
+            unsafe { DestroyWindow(self.tip) };
+        }
+    }
+}
+
+/// The one tool of the tooltip: tracked, placed by the viewer.
+fn tool_info(hwnd: HWND, text: *mut u16) -> TTTOOLINFOW {
+    let mut ti: TTTOOLINFOW = unsafe { std::mem::zeroed() };
+    ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+    ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    ti.hwnd = hwnd;
+    ti.uId = 1;
+    ti.lpszText = text;
+    ti
+}
+
+/// The TOC filter field: all keys are its own (Lister keys do not fire while
+/// typing); Esc clears it (empty: back to the window), Enter goes to the
+/// first range found.
+unsafe extern "system" fn toc_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match msg {
+        WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL) as LRESULT,
+        WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
+            let parent = unsafe { GetParent(hwnd) };
+            if unsafe { GetWindowTextLengthW(hwnd) } > 0 {
+                let empty = [0u16; 1];
+                unsafe { SetWindowTextW(hwnd, empty.as_ptr()) };
+            } else {
+                unsafe { SetFocus(parent) };
+            }
+            0
+        }
+        WM_KEYDOWN if wparam as u16 == VK_RETURN => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_TOC_ENTER, 0, 0) };
+            0
+        }
+        // No beep for Enter and Esc.
+        WM_CHAR if wparam == 0x0D || wparam == 0x1B => 0,
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
     }
 }
 
@@ -1412,7 +1664,31 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            viewer_of(hwnd)?.on_wheel(delta);
+            viewer_of(hwnd)?.on_wheel(delta, wparam & MK_CONTROL_FLAG != 0);
+            Some(0)
+        }
+        WM_COMMAND => {
+            let v = viewer_of(hwnd)?;
+            if (wparam & 0xFFFF) == ID_TOC_FILTER && ((wparam >> 16) & 0xFFFF) as u32 == EN_CHANGE {
+                v.on_toc_filter();
+                return Some(0);
+            }
+            None
+        }
+        WM_CTLCOLOREDIT => {
+            let v = viewer_of(hwnd)?;
+            if lparam as HWND != v.toc_edit {
+                return None;
+            }
+            let dc = wparam as HDC;
+            unsafe {
+                SetTextColor(dc, v.pal.text);
+                SetBkColor(dc, v.pal.back);
+            }
+            Some(v.edit_brush() as LRESULT)
+        }
+        WM_TOC_ENTER => {
+            viewer_of(hwnd)?.toc_enter();
             Some(0)
         }
         WM_KEYDOWN => {
@@ -1442,6 +1718,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 v.gv.hover = GHover::None;
                 dirty = true;
             }
+            v.hide_tip();
             if dirty {
                 v.invalidate();
             }
@@ -1460,7 +1737,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let h = v.hover_at(pt.x, pt.y);
             let hand = v.is_link(h)
                 || (v.tab == TAB_GLYPHS
-                    && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
+                    && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
             unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), cursor)) };
             Some(1)
