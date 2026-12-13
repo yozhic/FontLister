@@ -279,3 +279,30 @@ fn meta_languages_by_name() {
         .collect();
     assert_eq!(details, ["Format", "Design Languages", "Supported Languages"]);
 }
+
+#[test]
+fn eot_plain_and_xor() {
+    let Ok(ttf) = std::fs::read(DEJAVU) else { return };
+    for xor in [false, true] {
+        let data = eot::build(&ttf, xor);
+        assert_eq!(det(&data, "eot"), Some(Kind::Eot));
+        let f = load_bytes(Path::new("t.eot"), data, Kind::Eot).expect("EOT unpacks");
+        let doc = f.info(0);
+        assert_eq!(doc.title, "DejaVu Sans Book");
+        assert_eq!(field(&doc, "Format").as_deref(), Some("OpenType (TrueType), in EOT (Embedded OpenType)"));
+        assert_eq!(field(&doc, "FamilyName").as_deref(), Some("Test Family"));
+        let flags = field(&doc, "Flags").unwrap();
+        assert_eq!(flags.contains("XOR"), xor, "{flags}");
+        // Glyph images come from the unpacked TrueType.
+        let mut g = crate::render::Glyphs::of(&f, 0);
+        assert_eq!(g.num_glyphs, 6253);
+        let a = g.gid('A' as u32).unwrap();
+        assert!(g.render(a, 32).is_some_and(|b| b.w > 10));
+    }
+    // Damaged: font data beyond the end is an error, not a panic.
+    let mut bad = eot::build(&ttf, false);
+    bad.truncate(bad.len() / 2);
+    let n = bad.len() as u32;
+    bad[..4].copy_from_slice(&n.to_le_bytes());
+    assert!(load_bytes(Path::new("t.eot"), bad, Kind::Eot).is_err());
+}

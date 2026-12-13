@@ -79,6 +79,8 @@ pub enum Wrapper {
     /// Classic Mac suitcase: a resource fork in a file without extension.
     Suitcase,
     MacBinary,
+    /// Embedded OpenType; `true`: MicroType Express compressed.
+    Eot(bool),
 }
 
 /// "in Mac DFONT" and so on; empty for a plain file.
@@ -90,6 +92,8 @@ pub fn wrapper_text(w: Wrapper) -> &'static str {
         Wrapper::Dfont => "in Mac DFONT",
         Wrapper::Suitcase => "in Mac font suitcase (resource fork)",
         Wrapper::MacBinary => "in MacBinary",
+        Wrapper::Eot(false) => "in EOT (Embedded OpenType)",
+        Wrapper::Eot(true) => "in EOT (Embedded OpenType), MicroType Express",
     }
 }
 

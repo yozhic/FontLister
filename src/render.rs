@@ -54,6 +54,8 @@ pub struct Glyphs {
     /// Why there are no images (vector FON).
     pub no_images: Option<String>,
     source: Source,
+    /// OpenType-SVG and COLR v1 glyphs (resvg); None for other fonts.
+    color: Option<crate::color::ColorFont>,
     cache: HashMap<(u32, u32), Option<Rc<Bitmap>>>,
     fg_color: u32,
 }
@@ -86,6 +88,7 @@ impl Glyphs {
             metrics: Metrics::default(),
             no_images: Some(why.to_string()),
             source: Source::None,
+            color: None,
             cache: HashMap::new(),
             fg_color: 0,
         };
@@ -111,6 +114,7 @@ impl Glyphs {
     }
 
     fn from_freetype(data: Rc<Vec<u8>>, index: isize) -> Result<Glyphs, String> {
+        let color = crate::color::ColorFont::new(data.clone(), index.max(0) as u32);
         let lib = Library::init().map_err(|e| e.to_string())?;
         let face = lib.new_memory_face(data, index).map_err(|e| e.to_string())?;
         let fp = face_ptr(&face);
@@ -177,6 +181,7 @@ impl Glyphs {
             metrics: Metrics::default(),
             no_images: None,
             source: Source::Ft { face, _lib: lib, scalable, has_color },
+            color,
             cache: HashMap::new(),
             fg_color: 0,
         };
@@ -245,6 +250,7 @@ impl Glyphs {
             metrics,
             no_images: None,
             source: Source::Nfnt(n),
+            color: None,
             cache: HashMap::new(),
             fg_color: 0,
         }
@@ -281,6 +287,11 @@ impl Glyphs {
             return;
         }
         self.fg_color = colorref;
+        if let Some(c) = &self.color {
+            // currentColor and palette index 0xFFFF in SVG / COLR v1 glyphs.
+            c.clear();
+            self.cache.clear();
+        }
         if let Source::Ft { face, has_color: true, .. } = &self.source {
             let c = FtColor {
                 red: (colorref & 0xFF) as u8,
@@ -335,6 +346,13 @@ impl Glyphs {
             return b.clone();
         }
         let b = match &self.source {
+            Source::Ft { face, .. } if self.color.as_ref().is_some_and(|c| c.handles(gid)) => {
+                let color = self.color.as_ref().and_then(|c| c.render(gid, key.1, self.fg_color));
+                color.map(|img| {
+                    let alpha = img.bgra.chunks_exact(4).map(|p| p[3]).collect();
+                    Bitmap { w: img.w, h: img.h, left: img.left, top: img.top, advance: ft_advance(face, gid, key.1), alpha, bgra: img.bgra }
+                })
+            }
             Source::Ft { face, scalable, has_color, .. } => render_ft(face, *scalable, *has_color, gid, key.1),
             Source::Nfnt(n) => n.glyph(gid as u16).map(|(w, h, px, adv)| Bitmap {
                 w,
@@ -538,6 +556,18 @@ fn scale_bgra(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8>
 }
 
 const FT_LOAD_NO_SVG: i32 = 1 << 24;
+
+/// Advance in pixels at `px` pixels per em (no image).
+fn ft_advance(face: &Face, gid: u32, px: u32) -> i32 {
+    use freetype::face::LoadFlag;
+    if face.set_pixel_sizes(0, px.max(1)).is_err() {
+        return 0;
+    }
+    if face.load_glyph(gid, LoadFlag::NO_BITMAP | LoadFlag::NO_HINTING | LoadFlag::from_bits_retain(FT_LOAD_NO_SVG)).is_err() {
+        return 0;
+    }
+    (face.glyph().advance().x >> 6) as i32
+}
 
 fn render_ft(face: &Face, scalable: bool, has_color: bool, gid: u32, px: u32) -> Option<Bitmap> {
     use freetype::bitmap::PixelMode;

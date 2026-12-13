@@ -1,0 +1,24 @@
+FontLister is built with these libraries (Rust crates from crates.io; the
+full list with versions is in Cargo.lock):
+
+- read-fonts (Google Fontations): font tables, COLR v1 paint graphs.
+  MIT OR Apache-2.0. https://github.com/googlefonts/fontations
+- FreeType 2.13 (via freetype-sys, freetype-rs): Type 1, FON, outlines,
+  COLR v0, CBDT, sbix. FreeType License (FTL); freetype-rs, freetype-sys: MIT.
+  https://freetype.org  https://github.com/PistonDevelopers/freetype-rs
+- wuff: WOFF and WOFF2. MIT. https://github.com/nicoburns/wuff
+- resvg, usvg, svgtypes, kurbo, simplecss, roxmltree: OpenType-SVG and
+  COLR v1 glyphs. Apache-2.0 OR MIT. https://github.com/linebender/resvg
+  src/color.rs translates COLR v1 into SVG after usvg 0.51 src/text/colr.rs
+  (Copyright 2024 the Resvg Authors, Apache-2.0 OR MIT).
+- tiny-skia: drawing of SVG glyphs. BSD-3-Clause.
+  https://github.com/linebender/tiny-skia
+- eot-parse: EOT (Embedded OpenType), MicroType Express. Mozilla Public
+  License 2.0. Its source code is available, unchanged, at
+  https://github.com/kiedtl/eot-rs and https://crates.io/crates/eot-parse
+- miniz_oxide: zlib data. MIT OR Zlib OR Apache-2.0.
+  https://github.com/Frommi/miniz_oxide
+- windows-sys: Windows API bindings. MIT OR Apache-2.0.
+  https://github.com/microsoft/windows-rs
+
+Data: see NOTICE-data.txt. Icons: see LICENSE-Lucide.txt.

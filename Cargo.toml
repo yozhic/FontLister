@@ -21,6 +21,12 @@ wuff = "0.2"
 freetype-rs = { version = "0.38", features = ["bundled"] }
 # Unicode data (data/unicode.z) is zlib-compressed.
 miniz_oxide = "0.9"
+# Colour glyphs FreeType does not draw: OpenType-SVG documents and COLR v1
+# paint graphs (read-fonts model API, turned into SVG), rendered by resvg.
+# No text, no raster images.
+resvg = { version = "0.51", default-features = false }
+# EOT (Embedded OpenType) to TrueType, with MicroType Express decompression.
+eot-parse = "1.0"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

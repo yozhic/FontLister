@@ -78,7 +78,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Context menu", "OpenLink", "Open Link"),
     ("Messages", "NotReady", "This tab is not ready yet."),
     ("Messages", "ErrLoad", "Unable to read the font: %1"),
-    ("About", "AboutText", "FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry."),
+    ("About", "AboutText", "FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry."),
 ];
 
 /// Parse a .lng file: Key=Text lines.

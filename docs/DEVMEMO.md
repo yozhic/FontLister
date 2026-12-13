@@ -303,3 +303,22 @@ Glyphs:
 
 Проверено: 51 тест на Linux (`font::ttc` на NotoSansCJK-Regular.ttc — каждое начертание совпадает с коллекцией; `meta` dlng/slng; `features::number_list`; `pack::justify`; `fuzzy`; `unicode::special`; `config` новые ключи и sample.ini); `cargo check --release --locked` x86_64/i686 без предупреждений; пик памяти при рисовании глифа из NotoSerifCJK-Regular.ttc (26 МБ) — 30 МБ.
 Не проверено: всё рисование в TC на Windows (H3, бегунок, подписи метрик, фильтр оглавления, подсказка, ячейки control/reserved, Ctrl+колесо); ввод букв в поле фильтра внутри Lister; поведение на том самом TTC 450 МБ.
+
+**13.12 — OpenType-SVG, COLR v1, EOT (версия пока 0.2.4: номер — по слову владельца).**
+
+Цветные глифы (`src/color.rs`, resvg 0.51 без текста и растровых картинок):
+- COLR v1: граф заливок читает сам read-fonts 0.47 (модуль `model`, отдельный skrifa не нужен) и переводит в SVG по образцу usvg (`src/text/colr.rs`, Apache-2.0 OR MIT): контуры, клипы, линейные и радиальные градиенты, режимы смешивания. Sweep-градиенты, которых нет в usvg, рисуются 180 клиньями по 2°, обрезанными контуром. Документ — в пространстве OpenType-SVG (единицы шрифта, y вниз, начало на базовой линии).
+- OpenType-SVG: документ глифа из таблицы `SVG `; gzip распаковывается (miniz_oxide); область документа — em-квадрат (корню `<svg>` ставятся width/height = unitsPerEm: `viewBox="0 54.4 64 64"` в EmojiOne иначе давал крошечные глифы); общий документ на несколько глифов — рисуется только `id="glyphN"`; `var(--colorN, …)` и `currentColor` заменяются цветами CPAL и темы до разбора (usvg не читает `var()`); разобранные документы кэшируются и сбрасываются при смене темы.
+- Защита: без внешних файлов и картинок (свои пустые resolvers), глубина вложенности 64, документ до 8 МБ, картинка глифа до 2048 px.
+- В `render.rs` такие глифы идут в `color.rs`, остальное — FreeType, как раньше (COLR v0, CBDT, sbix, контуры). Ширина (advance) — от FreeType.
+- Проверено картинками (`examples/sheet.rs`: строка символов в PNG): `Noto-COLRv1-noflags.ttf` (COLR v1) и EmojiOne Color (открытый шрифт Adobe, OpenType-SVG; в проект не входит) — цвета, градиенты, положение на базовой линии.
+
+EOT (`src/font/eot.rs`, eot-parse 1.0.4, MPL-2.0):
+- Распознаётся по заголовку (MagicNumber 0x504C на смещении 34, версия 0x00010000 / 0x00020001 / 0x00020002, EOTSize не больше файла) при любом расширении; в DETECT_STRING добавлены `EOT`, `FNTDATA` (шрифты из PowerPoint) и правило `[34]="L" & [35]="P" & [11]=0`.
+- Распаковка: снятие XOR 0x50 и MicroType Express — eot-parse; паники декодера ловятся, выход данных за файл проверяется до вызова — повреждённый файл даёт ошибку, а не падение.
+- Info: Format «…, in EOT (Embedded OpenType)» (с MTX — «, MicroType Express»), в Tech Specs таблица `EOT · Embedded OpenType header` (Version, Flags, Charset, Italic, Weight, fsType, имена, размеры).
+- Проверено: тест на DejaVu Sans в EOT без сжатия и с XOR; настоящий EOT Lato от Google Fonts (версия 0x00020002) — Info и глифы. Не проверено: EOT со сжатием MicroType Express (нет образца файла).
+
+Лицензии библиотек — `docs/NOTICE-libraries.txt` (входит в пакет; для MPL-2.0 указано, где взять исходники eot-parse).
+Проверено: 58 тестов на Linux (без проверки на реальном COLR v1 — только с переменной `FONTLISTER_COLRV1`); `cargo check --release --locked` x86_64/i686 без предупреждений.
+Не проверено: рисование в TC на Windows; прирост размера .wlx (на Linux не измерить: нужна сборка MSVC в Actions).

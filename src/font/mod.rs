@@ -4,6 +4,7 @@
 pub mod be;
 pub mod cff;
 pub mod dfont;
+pub mod eot;
 pub mod features;
 pub mod labels;
 pub mod legacy;
@@ -42,6 +43,8 @@ pub enum Kind {
     Pfm,
     /// Windows FON (several FNT in an executable) or one FNT.
     WinFont,
+    /// Embedded OpenType (.eot, .fntdata in PowerPoint files).
+    Eot,
 }
 
 /// Format by the first bytes. `data` may be only the start of the file
@@ -54,6 +57,10 @@ pub fn detect(data: &[u8], file_len: usize, ext: &str) -> Option<Kind> {
         b"wOFF" => return Some(Kind::Woff),
         b"wOF2" => return Some(Kind::Woff2),
         _ => {}
+    }
+    // EOT first: its first bytes are a size and may look like anything.
+    if eot::looks_like(data, file_len) {
+        return Some(Kind::Eot);
     }
     if data[0] == 0x80 && data[1] == 0x01 || data.starts_with(b"%!PS-AdobeFont") || data.starts_with(b"%!FontType1") {
         return Some(Kind::Type1);
@@ -99,6 +106,8 @@ pub struct FontFile {
     pub path: PathBuf,
     pub kind: Kind,
     pub faces: Faces,
+    /// The EOT header, for an EOT file.
+    pub eot: Option<eot::EotHeader>,
 }
 
 impl FontFile {
@@ -108,6 +117,7 @@ impl FontFile {
             path: path.to_path_buf(),
             kind: Kind::Sfnt,
             faces: Faces::Legacy { faces: Vec::new(), container: String::new(), pfm: None },
+            eot: None,
         }
     }
 
@@ -122,6 +132,15 @@ impl FontFile {
 
     /// Info document for face `index` (0-based).
     pub fn info(&self, index: usize) -> InfoDoc {
+        let mut doc = self.face_info(index);
+        if let (Some(h), Some(tech)) = (&self.eot, doc.sections.get_mut(4)) {
+            tech.table_heading("EOT", "Embedded OpenType header");
+            tech.grid(&["Property", "Value"], h.rows());
+        }
+        doc
+    }
+
+    fn face_info(&self, index: usize) -> InfoDoc {
         let count = self.face_count();
         let index = index.min(count.saturating_sub(1));
         match &self.faces {
@@ -248,7 +267,7 @@ pub fn load(path: &Path) -> Result<FontFile, String> {
         f.seek(std::io::SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let faces = ttc::directories(&mut f, file_len as u64)?;
         let otc = faces.iter().any(|d| d.has(b"CFF ") || d.has(b"CFF2"));
-        return Ok(FontFile { path: path.to_path_buf(), kind, faces: Faces::Collection { path: path.to_path_buf(), faces, otc } });
+        return Ok(FontFile { path: path.to_path_buf(), kind, faces: Faces::Collection { path: path.to_path_buf(), faces, otc }, eot: None });
     }
     let data = read_all(&mut f, file_len)?;
     load_bytes(path, data, kind)
@@ -317,7 +336,15 @@ fn sfnt_faces(data: Vec<u8>, wrapper: Wrapper) -> Result<Faces, String> {
 }
 
 pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, String> {
+    let mut eot_header = None;
     let faces = match kind {
+        Kind::Eot => {
+            let (h, ttf) = eot::unpack(&data)?;
+            drop(data);
+            let wrapper = Wrapper::Eot(h.compressed());
+            eot_header = Some(h);
+            sfnt_faces(ttf, wrapper)?
+        }
         Kind::Sfnt | Kind::Collection => sfnt_faces(data, Wrapper::None)?,
         Kind::Woff => sfnt_faces(wuff::decompress_woff1(&data).map_err(|e| format!("WOFF: {e:?}"))?, Wrapper::Woff)?,
         Kind::Woff2 => sfnt_faces(wuff::decompress_woff2(&data).map_err(|e| format!("WOFF2: {e:?}"))?, Wrapper::Woff2)?,
@@ -376,7 +403,7 @@ pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, St
             Faces::Legacy { faces, container: String::new(), pfm: None }
         }
     };
-    Ok(FontFile { path: path.to_path_buf(), kind, faces })
+    Ok(FontFile { path: path.to_path_buf(), kind, faces, eot: eot_header })
 }
 
 #[cfg(test)]
