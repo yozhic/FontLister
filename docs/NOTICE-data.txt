@@ -20,3 +20,12 @@ FontLister also embeds data/langs.z, built by tools/gen_langs.py from:
    https://www.iana.org/help/licensing-terms
    Change: only the first Description of each language, script and region
    subtag is kept.
+
+FontLister also embeds data/coverage.z, built by tools/gen_coverage.py from:
+
+4. The Hyperglot database 0.8.2, https://github.com/rosettatype/hyperglot
+   Copyright Rosetta Type / Research and contributors. Apache License 2.0:
+   see LICENSE-Hyperglot.txt.
+   Changes: converted to a compact text by the Hyperglot library itself
+   (inheritance resolved, characters and marks parsed); sources, contributors
+   and conjunct frequencies are left out.

@@ -53,6 +53,8 @@ pub struct Glyphs {
     /// `unencoded` when they have no code point.
     pub colr_components: Vec<u32>,
     pub num_glyphs: u32,
+    /// `cmap` holds Unicode code points (false: the font's own codes).
+    pub unicode: bool,
     pub metrics: Metrics,
     /// Why there are no images (vector FON).
     pub no_images: Option<String>,
@@ -89,6 +91,7 @@ impl Glyphs {
             unencoded: Vec::new(),
             colr_components: Vec::new(),
             num_glyphs: 0,
+            unicode: false,
             metrics: Metrics::default(),
             no_images: Some(why.to_string()),
             source: Source::None,
@@ -124,9 +127,11 @@ impl Glyphs {
         let face = lib.new_memory_face(data, index).map_err(|e| e.to_string())?;
         let fp = face_ptr(&face);
         let num_glyphs = face.num_glyphs().max(0) as u32;
+        let unicode;
         // Unicode map if there is one; else the first map as it is (symbol fonts).
         unsafe {
-            if ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_UNICODE) != 0 && (*fp).num_charmaps > 0 {
+            unicode = ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_UNICODE) == 0;
+            if !unicode && (*fp).num_charmaps > 0 {
                 ffi::FT_Set_Charmap(fp, *(*fp).charmaps);
             }
         }
@@ -184,6 +189,7 @@ impl Glyphs {
             unencoded,
             colr_components,
             num_glyphs,
+            unicode,
             metrics: Metrics::default(),
             no_images: None,
             source: Source::Ft { face, _lib: lib, scalable, has_color },
@@ -251,6 +257,7 @@ impl Glyphs {
         };
         Glyphs {
             num_glyphs: cmap.len() as u32,
+            unicode: true,
             cmap,
             unencoded: Vec::new(),
             colr_components: Vec::new(),

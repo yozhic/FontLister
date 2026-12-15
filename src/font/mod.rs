@@ -10,6 +10,7 @@ pub mod labels;
 pub mod legacy;
 pub mod model;
 pub mod nfnt;
+pub mod panose;
 pub mod pfm;
 pub mod sfnt;
 pub mod typ1;

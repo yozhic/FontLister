@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::config::{TablesLayout, Variant};
-use crate::font::model::{FieldKind, Grid, InfoDoc, Item, field_text, heading_text};
+use crate::font::model::{FieldKind, Grid, InfoDoc, Item, WARN, field_text, heading_text};
 use crate::gdi::{self, Palette, draw_text, fill, frame, rect, scale, text_height, text_width};
 use crate::icons;
 use crate::pack;
@@ -62,6 +62,9 @@ pub enum Kind {
     Section,
     /// `value_x`: left edge of the value column; `boxed`: framed block.
     Field { value_x: i32, boxed: bool, url: bool, fold: Option<Fold> },
+    /// Field::Tiles: `per` lines in a block; the blocks' left edges; the
+    /// columns inside a block (right edge of the value, left edge of the text).
+    Tiles { value_x: i32, per: usize, blocks: Rc<Vec<i32>>, cols: (i32, i32) },
     Heading,
     GridHead { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32> },
     /// `button`: this row shows the fold button (`fold` or `group`).
@@ -120,12 +123,7 @@ fn metrics(dpi: i32) -> Metrics {
     }
 }
 
-pub fn with_font<T>(dc: HDC, f: HFONT, op: impl FnOnce() -> T) -> T {
-    let old = unsafe { SelectObject(dc, f) };
-    let r = op();
-    unsafe { SelectObject(dc, old) };
-    r
-}
+pub use crate::gdi::with_font;
 
 pub fn ascent(dc: HDC) -> i32 {
     let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
@@ -576,6 +574,37 @@ fn layout_other(
     let mg2 = (scale(ctx.margins[2].0, ctx.dpi), scale(ctx.margins[2].1, ctx.dpi));
     let mut y = y0;
     match &items[ii] {
+        Item::Field(f) if f.kind == FieldKind::Tiles => {
+            let value_x = m.pad + lw + m.label_gap;
+            let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
+            let (rows, warns) = tile_lines(&f.value);
+            let (kind, h) = with_font(dc, fonts.ui, || {
+                let gap = scale(8, ctx.dpi);
+                let wide = |i: usize| rows.iter().filter_map(|r| r.get(i)).map(|s| text_width(dc, s)).max().unwrap_or(0);
+                let cols = (wide(0) + gap + wide(1), wide(0) + wide(1) + 2 * gap);
+                let text = |r: &Vec<&str>| r.get(2).map_or(0, |s| text_width(dc, s));
+                // As many blocks as fit, at least three lines in each.
+                let mut per = rows.len().max(1);
+                let mut blocks = vec![value_x];
+                for n in (2..=rows.len().div_ceil(3)).rev() {
+                    let p = rows.len().div_ceil(n).max(3);
+                    let (mut x, mut left) = (value_x, Vec::new());
+                    for part in rows.chunks(p) {
+                        left.push(x);
+                        x += cols.1 + part.iter().map(text).max().unwrap_or(0) + tile_gap(ctx.dpi);
+                    }
+                    if x - tile_gap(ctx.dpi) <= value_x + vw {
+                        (per, blocks) = (p, left);
+                        break;
+                    }
+                }
+                let warn_h: i32 = warns.iter().map(|w| text_height(dc, w, vw)).sum();
+                let h = per.min(rows.len()) as i32 * line_h + warn_h;
+                (Kind::Tiles { value_x, per, blocks: Rc::new(blocks), cols }, h)
+            });
+            blocks.push(blk(y, h, si, ii, 0, kind));
+            y += h + m.row_gap;
+        }
         Item::Field(f) => {
             let value_x = m.pad + lw + m.label_gap;
             let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
@@ -623,6 +652,16 @@ fn layout_other(
         }
     }
     y
+}
+
+fn tile_gap(dpi: i32) -> i32 {
+    scale(24, dpi)
+}
+
+/// Lines of a Tiles field: cells of the rows, and the warnings.
+fn tile_lines(value: &str) -> (Vec<Vec<&str>>, Vec<&str>) {
+    let (warns, rows): (Vec<&str>, Vec<&str>) = value.lines().partition(|l| l.starts_with(WARN));
+    (rows.into_iter().map(|l| l.split('\t').collect()).collect(), warns)
 }
 
 pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
@@ -1076,6 +1115,33 @@ pub fn paint(
                     });
                 }
             }
+            Kind::Tiles { value_x, per, blocks, cols } => {
+                let Item::Field(f) = &doc.sections[b.sec].items[b.item] else { continue };
+                let (rows, warns) = tile_lines(&f.value);
+                let right = width - m.pad_r;
+                with_font(dc, fonts.ui, || {
+                    unsafe { SetTextColor(dc, pal.dim) };
+                    draw_text(dc, &f.label, &rect(m.pad, y, value_x - m.label_gap, y + b.h), gdi::WRAP);
+                    for (i, r) in rows.iter().enumerate() {
+                        let x = blocks.get(i / per).copied().unwrap_or(*value_x);
+                        let ry = y + (i % per) as i32 * line_h;
+                        let at = |l: i32, r: i32| rect(l, ry, r, ry + line_h);
+                        unsafe { SetTextColor(dc, pal.dim) };
+                        draw_text(dc, r.first().unwrap_or(&""), &at(x, x + cols.0), gdi::LINE);
+                        unsafe { SetTextColor(dc, pal.text) };
+                        let digits = DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER;
+                        draw_text(dc, r.get(1).unwrap_or(&""), &at(x, x + cols.0), digits);
+                        draw_text(dc, r.get(2).unwrap_or(&""), &at(x + cols.1, right), gdi::LINE);
+                    }
+                    unsafe { SetTextColor(dc, pal.warn) };
+                    let mut wy = y + (*per).min(rows.len()) as i32 * line_h;
+                    for w in warns {
+                        let h = text_height(dc, w, right - value_x);
+                        draw_text(dc, w, &rect(*value_x, wy, right, wy + h), gdi::WRAP);
+                        wy += h;
+                    }
+                });
+            }
             Kind::Heading => {
                 let Item::Heading { tag, text } = &doc.sections[b.sec].items[b.item] else { continue };
                 let left = if b.x1 < i32::MAX { b.x0 } else { m.pad };
@@ -1247,6 +1313,12 @@ pub fn copies(lay: &Layout, doc: &InfoDoc, bi: usize, x: i32) -> Copies {
                 }
             }
         }
+        Kind::Tiles { .. } => {
+            if let Item::Field(f) = &s.items[b.item] {
+                c.value = Some(f.value.clone());
+                c.row = Some(field_text(f).trim_end().to_string());
+            }
+        }
         Kind::GridRow { cols, .. } => {
             if let Item::Grid(g) = &s.items[b.item] {
                 let r = &g.rows[b.row];
@@ -1282,7 +1354,7 @@ pub fn block_text(doc: &InfoDoc, b: &Block) -> String {
     match &b.kind {
         Kind::Title => doc.title.clone(),
         Kind::Section => s.title.clone(),
-        Kind::Field { .. } => match &s.items[b.item] {
+        Kind::Field { .. } | Kind::Tiles { .. } => match &s.items[b.item] {
             Item::Field(f) => format!("{} {}", f.label, f.value),
             _ => String::new(),
         },

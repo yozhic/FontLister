@@ -25,11 +25,15 @@ use read_fonts::types::{BoundingBox, GlyphId, Matrix, Point};
 use read_fonts::{FontRef, TableProvider};
 use resvg::{tiny_skia, usvg};
 
-/// The largest glyph image side in pixels (a broken document must not ask
-/// for gigabytes).
-const MAX_SIDE: u32 = 2048;
-/// SVG documents larger than this (after gzip) are not parsed.
-const MAX_DOC: usize = 8 << 20;
+/// Only this part of a glyph is drawn, in ems: to the left of the origin and
+/// to the right of the advance width, above and below the baseline. Cells and
+/// the preview cut off the rest anyway; a glyph of any size stays visible.
+const SEEN: (f32, f32, f32) = (1.5, 2.0, 1.5);
+/// The largest image side in pixels, in case the size in pixels is absurd.
+const MAX_SIDE: f32 = 8192.0;
+/// A gzip document may grow to 64 MB or 100 times its size (whichever is
+/// larger): enough for one document with all glyphs, not for a zip bomb.
+const MAX_UNZIP: usize = 64 << 20;
 
 /// A drawn colour glyph: premultiplied BGRA, `left` / `top` from the pen
 /// position on the baseline (top is up), like FreeType bitmaps.
@@ -106,21 +110,31 @@ impl ColorFont {
     /// (0x00BBGGRR) for currentColor and palette index 0xFFFF.
     pub fn render(&self, gid: u32, px: u32, fg: u32) -> Option<ColorImage> {
         let scale = px as f32 / self.upem;
+        let adv = self.advance(gid);
+        let (side, up, down) = (SEEN.0 * self.upem, SEEN.1 * self.upem, SEEN.2 * self.upem);
+        let seen = tiny_skia::Rect::from_ltrb(-side, -up, adv + side, down)?;
+        let draw = |tree: &usvg::Tree, node: Option<&usvg::Node>| draw(tree, node, scale, Some(seen));
         if let Some((range, single)) = self.svg_doc_range(gid) {
             let tree = self.svg_tree(range, fg)?;
             return if single {
-                draw(&tree, None, scale)
+                draw(&tree, None)
             } else {
                 let node = tree.node_by_id(&format!("glyph{gid}"))?;
-                draw(&tree, Some(node), scale)
+                draw(&tree, Some(node))
             };
         }
         if self.colr_v1_glyph(gid) {
             let doc = self.colr_svg(gid, fg)?;
             let tree = parse(doc.as_bytes(), self.upem)?;
-            return draw(&tree, None, scale);
+            return draw(&tree, None);
         }
         None
+    }
+
+    /// Advance width in font units.
+    fn advance(&self, gid: u32) -> f32 {
+        let hmtx = self.font().and_then(|f| f.hmtx().ok());
+        hmtx.and_then(|h| h.advance(GlyphId::new(gid))).map_or(self.upem, |a| a as f32)
     }
 
     /// Forget parsed documents: currentColor was put into them as text.
@@ -220,7 +234,7 @@ fn rgba_of(colorref: u32) -> (u8, u8, u8, u8) {
 /// gzip-compressed documents (first bytes 1F 8B) are inflated.
 fn gunzip(raw: &[u8]) -> Option<Vec<u8>> {
     if !raw.starts_with(&[0x1F, 0x8B]) {
-        return (raw.len() <= MAX_DOC).then(|| raw.to_vec());
+        return Some(raw.to_vec());
     }
     // RFC 1952 header: 10 bytes, then optional extra, name, comment, CRC.
     let flags = *raw.get(3)?;
@@ -237,7 +251,7 @@ fn gunzip(raw: &[u8]) -> Option<Vec<u8>> {
     if flags & 2 != 0 {
         at += 2;
     }
-    miniz_oxide::inflate::decompress_to_vec_with_limit(raw.get(at..)?, MAX_DOC).ok()
+    miniz_oxide::inflate::decompress_to_vec_with_limit(raw.get(at..)?, MAX_UNZIP.max(raw.len().saturating_mul(100))).ok()
 }
 
 /// CSS variables of the palette (`var(--color3, #000)`) and currentColor
@@ -375,27 +389,32 @@ fn parse(doc: &[u8], upem: f32) -> Option<usvg::Tree> {
 }
 
 /// Draw the tree (or one node of it) at `scale` pixels per font unit.
-fn draw(tree: &usvg::Tree, node: Option<&usvg::Node>, scale: f32) -> Option<ColorImage> {
-    let bbox = match node {
+fn draw(tree: &usvg::Tree, node: Option<&usvg::Node>, scale: f32, seen: Option<tiny_skia::Rect>) -> Option<ColorImage> {
+    let full = match node {
         Some(n) => n.abs_layer_bounding_box()?,
         None => tree.root().abs_layer_bounding_box()?,
     };
+    // The part to draw: the glyph inside `seen`.
+    let (mut l, mut t, mut r, mut b) = (full.left(), full.top(), full.right(), full.bottom());
+    if let Some(s) = seen {
+        (l, t, r, b) = (l.max(s.left()), t.max(s.top()), r.min(s.right()), b.min(s.bottom()));
+        if r <= l || b <= t {
+            return Some(ColorImage::default());
+        }
+    }
     let pad = 1.0;
-    let w = ((bbox.width() * scale).ceil() + 2.0 * pad) as u32;
-    let h = ((bbox.height() * scale).ceil() + 2.0 * pad) as u32;
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+    let w = ((r - l) * scale).ceil() + 2.0 * pad;
+    let h = ((b - t) * scale).ceil() + 2.0 * pad;
+    if !(1.0..=MAX_SIDE).contains(&w) || !(1.0..=MAX_SIDE).contains(&h) {
         return None;
     }
-    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
-    // Pixel = (point − bbox origin) · scale + pad.
+    let mut pixmap = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    // Pixel = (point − (l, t)) · scale + pad. render_node itself moves the
+    // node to the corner of its full bounding box.
+    let at = |x: f32, y: f32| tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, pad + x * scale, pad + y * scale);
     match node {
-        Some(n) => {
-            resvg::render_node(n, tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, pad, pad), &mut pixmap.as_mut())?;
-        }
-        None => {
-            let t = tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, pad - bbox.x() * scale, pad - bbox.y() * scale);
-            resvg::render(tree, t, &mut pixmap.as_mut());
-        }
+        Some(n) => resvg::render_node(n, at(full.left() - l, full.top() - t), &mut pixmap.as_mut())?,
+        None => resvg::render(tree, at(-l, -t), &mut pixmap.as_mut()),
     }
     // tiny-skia: premultiplied RGBA → premultiplied BGRA.
     let mut bgra = pixmap.take();
@@ -405,8 +424,8 @@ fn draw(tree: &usvg::Tree, node: Option<&usvg::Node>, scale: f32) -> Option<Colo
     Some(ColorImage {
         w: w as usize,
         h: h as usize,
-        left: (bbox.x() * scale - pad).round() as i32,
-        top: (-bbox.y() * scale + pad).round() as i32,
+        left: (l * scale - pad).round() as i32,
+        top: (-t * scale + pad).round() as i32,
         bgra,
     })
 }
@@ -772,7 +791,7 @@ mod tests {
         assert_eq!(t, r#"<?xml version="1.0"?><svg id="glyph2" viewBox="0 54.4 64 64" width="1000" height="1000"><g/></svg>"#);
         // A 64-unit circle in a 64-unit viewBox fills the em.
         let doc = em_viewport(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 54.4 64 64"><circle cx="32" cy="32" r="30" fill="red"/></svg>"#, 1000.0);
-        let img = draw(&parse(doc.as_bytes(), 1000.0).unwrap(), None, 0.064).unwrap();
+        let img = draw(&parse(doc.as_bytes(), 1000.0).unwrap(), None, 0.064, None).unwrap();
         assert!((60..=64).contains(&img.w), "{}", img.w);
         // The circle spans y 2..62 of the viewBox: 52.4..-7.6 units above the baseline (×1000/64).
         assert!((52..=54).contains(&img.top), "{}", img.top);
@@ -784,7 +803,7 @@ mod tests {
         let doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph4"><rect x="0" y="-900" width="50" height="50"/></g><g id="glyph5"><rect x="300" y="-400" width="200" height="200" fill="blue"/></g></svg>"#;
         let tree = parse(doc, 1000.0).unwrap();
         let node = tree.node_by_id("glyph5").unwrap();
-        let img = draw(&tree, Some(node), 0.1).unwrap();
+        let img = draw(&tree, Some(node), 0.1, None).unwrap();
         assert_eq!((img.w, img.h, img.left, img.top), (22, 22, 29, 41));
         let mid = (11 * img.w + 11) * 4;
         assert_eq!(&img.bgra[mid..mid + 4], &[255, 0, 0, 255]);
@@ -805,7 +824,7 @@ mod tests {
         // A 500×500 square from the baseline up, 1000 units per em, at 100 px.
         let doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="100" y="-500" width="500" height="500" fill="red"/></svg>"#;
         let tree = parse(doc, 1000.0).unwrap();
-        let img = draw(&tree, None, 0.1).unwrap();
+        let img = draw(&tree, None, 0.1, None).unwrap();
         assert_eq!((img.w, img.h), (52, 52));
         assert_eq!((img.left, img.top), (9, 51));
         // Opaque red in BGRA.
@@ -838,5 +857,36 @@ mod tests {
         // The last 27 glyphs are not used by COLR: they stay unencoded.
         let rest: Vec<u32> = (3448..22154).filter(|g| comps.binary_search(g).is_err()).collect();
         assert_eq!(rest, (22127..22154).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn huge_glyph_is_cut_not_lost() {
+        // A square of 2 000 000 units around the origin, em 1000 at 100 px.
+        let doc = br#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph1"><rect x="-1000000" y="-1000000" width="2000000" height="2000000" fill="red"/></g></svg>"#;
+        let tree = parse(doc, 1000.0).unwrap();
+        let seen = tiny_skia::Rect::from_ltrb(-1500.0, -2000.0, 2500.0, 1500.0);
+        for node in [None, tree.node_by_id("glyph1")] {
+            let img = draw(&tree, node, 0.1, seen).unwrap();
+            assert_eq!((img.w, img.h, img.left, img.top), (402, 352, -151, 201));
+            let mid = (img.h / 2 * img.w + img.w / 2) * 4;
+            assert_eq!(&img.bgra[mid..mid + 4], &[0, 0, 255, 255]);
+        }
+        // Nothing of it in sight: an empty image, not a failure.
+        let far = parse(br#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="90000" y="0" width="5" height="5"/></svg>"#, 1000.0).unwrap();
+        assert_eq!(draw(&far, None, 0.1, seen).unwrap().w, 0);
+    }
+
+    #[test]
+    fn large_documents() {
+        // Plain: any size; gzip: up to 64 MB.
+        let big = vec![b' '; 20 << 20];
+        assert_eq!(gunzip(&big).unwrap().len(), big.len());
+        let gz = |n: usize| {
+            let mut v = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
+            v.extend(miniz_oxide::deflate::compress_to_vec(&vec![b' '; n], 1));
+            v
+        };
+        assert_eq!(gunzip(&gz(20 << 20)).unwrap().len(), 20 << 20);
+        assert!(gunzip(&gz(80 << 20)).is_none());
     }
 }

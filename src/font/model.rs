@@ -10,7 +10,13 @@ pub enum FieldKind {
     Multi,
     /// A web address: shown as a link.
     Url,
+    /// Lines "index<Tab>value<Tab>text" shown as blocks side by side (PANOSE);
+    /// a line that starts with WARN is a warning below them.
+    Tiles,
 }
+
+/// Start of a warning line.
+pub const WARN: char = '\u{26A0}';
 
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -72,6 +78,12 @@ impl Section {
             FieldKind::Text
         };
         self.items.push(Item::Field(Field { label: label.into(), value, kind }));
+    }
+
+    pub fn tiles(&mut self, label: impl Into<String>, lines: &[String]) {
+        if !lines.is_empty() {
+            self.items.push(Item::Field(Field { label: label.into(), value: lines.join("\n"), kind: FieldKind::Tiles }));
+        }
     }
 
     /// Subsection without a table tag ("Tables").
@@ -194,7 +206,7 @@ pub fn item_text(item: &Item) -> String {
 }
 
 pub fn field_text(f: &Field) -> String {
-    if f.kind == FieldKind::Multi {
+    if matches!(f.kind, FieldKind::Multi | FieldKind::Tiles) {
         format!("{}:\n{}\n", f.label, f.value)
     } else {
         format!("{}: {}\n", f.label, f.value)

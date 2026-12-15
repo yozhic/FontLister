@@ -83,6 +83,40 @@ pub fn make_font(face: &str, height: i32, weight: i32, underline: bool) -> HFONT
     unsafe { CreateFontIndirectW(&lf) }
 }
 
+pub fn delete_font(f: HFONT) {
+    if !f.is_null() {
+        unsafe { DeleteObject(f) };
+    }
+}
+
+pub fn with_font<T>(dc: HDC, f: HFONT, op: impl FnOnce() -> T) -> T {
+    let old = unsafe { SelectObject(dc, f) };
+    let r = op();
+    unsafe { SelectObject(dc, old) };
+    r
+}
+
+pub fn text_color(dc: HDC, color: u32) {
+    unsafe { SetTextColor(dc, color) };
+}
+
+/// Finish GDI drawing before pixels are written through `Canvas`.
+pub fn flush() {
+    unsafe { GdiFlush() };
+}
+
+/// Clip drawing to `r` until `unclip`.
+pub fn clip(dc: HDC, r: &RECT) {
+    unsafe {
+        SaveDC(dc);
+        IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+    }
+}
+
+pub fn unclip(dc: HDC) {
+    unsafe { RestoreDC(dc, -1) };
+}
+
 pub fn text_width(dc: HDC, s: &str) -> i32 {
     if s.is_empty() {
         return 0;
@@ -166,6 +200,7 @@ pub struct Palette {
     pub head: u32,
     pub hover: u32,
     pub found: u32,
+    pub warn: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -180,6 +215,7 @@ pub const LIGHT: Palette = Palette {
     head: rgb(0xF0F0F0),
     hover: rgb(0xE6E6E6),
     found: rgb(0xFFE58A),
+    warn: rgb(0x9A5B00),
 };
 
 pub const DARK: Palette = Palette {
@@ -194,6 +230,7 @@ pub const DARK: Palette = Palette {
     head: rgb(0x2D2D2D),
     hover: rgb(0x3A3A3A),
     found: rgb(0x6B5A1E),
+    warn: rgb(0xFFC46B),
 };
 
 /// Pixels of a 32-bit top-down DIB section (the back buffer): for drawing

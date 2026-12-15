@@ -665,33 +665,7 @@ impl GlyphsView {
 
     fn switch(&self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, r: &RECT, on: bool, enabled: bool, label: &str, hover: bool) {
         let Some(fonts) = &self.fonts else { return };
-        let (w, h) = (scale(28, dpi) as f32, scale(14, dpi) as f32);
-        let l = r.left as f32;
-        let t = (r.top + r.bottom) as f32 / 2.0 - h / 2.0;
-        unsafe { GdiFlush() };
-        let clip = *r;
-        let track = if !enabled {
-            pal.line
-        } else if on {
-            pal.accent
-        } else if hover {
-            pal.text
-        } else {
-            pal.dim
-        };
-        if on {
-            canvas.round_rect(l, t, l + w, t + h, h / 2.0, track, &clip);
-            canvas.circle(l + w - h / 2.0, t + h / 2.0, h / 2.0 - scale(3, dpi) as f32, pal.back, &clip);
-        } else {
-            canvas.round_rect(l, t, l + w, t + h, h / 2.0, track, &clip);
-            canvas.round_rect(l + 1.0, t + 1.0, l + w - 1.0, t + h - 1.0, h / 2.0 - 1.0, pal.bar, &clip);
-            canvas.circle(l + h / 2.0, t + h / 2.0, h / 2.0 - scale(3, dpi) as f32, track, &clip);
-        }
-        with_font(dc, fonts.ui, || {
-            unsafe { SetTextColor(dc, if enabled { pal.text } else { pal.dim }) };
-            let tr_ = rect(r.left + w as i32 + scale(8, dpi), r.top, r.right, r.bottom);
-            draw_text(dc, label, &tr_, gdi::LINE);
-        });
+        crate::widgets::switch(dc, canvas, fonts.ui, pal, dpi, r, on, enabled, label, hover);
     }
 
     fn paint_toolbar(&self, dc: HDC, canvas: Canvas, st: &Settings, pal: &Palette, dpi: i32, geo: &Geo) {

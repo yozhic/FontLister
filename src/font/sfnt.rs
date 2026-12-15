@@ -260,6 +260,15 @@ pub fn title(font: &FontRef) -> String {
     join_title(&family, &style)
 }
 
+/// PANOSE in words: "#2\t6\tWeight: Medium", then warnings.
+fn panose_lines(font: &FontRef) -> Vec<String> {
+    let Some(p) = table(font, b"OS/2").and_then(|t| <[u8; 10]>::try_from(t.bytes(32, 10)?).ok()) else { return Vec::new() };
+    let fixed = table(font, b"post").and_then(|t| t.u32(12)).map(|v| v != 0);
+    let d = super::panose::decode(&p, fixed);
+    let rows = d.rows.iter().map(|(i, v, t)| format!("#{i}\t{v}\t{t}"));
+    rows.chain(d.warnings.iter().map(|w| format!("{} {w}", super::model::WARN))).collect()
+}
+
 /// The Info document for one face. `file_offsets`: offsets of the tables in
 /// the file when `font` is a copy of one face of a collection.
 pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
@@ -323,6 +332,7 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize, file_o
     details.field(tr("StylisticSets"), numbered("ss", 20, true));
     details.field(tr("Kerning"), tr(if kerning(font) { "Yes" } else { "No" }));
     details.field(tr("Hinting"), tr(if hinted(font) { "Yes" } else { "No" }));
+    details.tiles(tr("Panose"), &panose_lines(font));
     details.field(tr("UnitsPerEm"), table(font, b"head").and_then(|h| h.u16(18)).map(|v| v.to_string()).unwrap_or_default());
 
     let mut tech = Section::new(tr("SecTechSpecs"));

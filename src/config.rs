@@ -4,6 +4,7 @@ pub const SEC_PREFS: &str = "Preferences";
 pub const SEC_CACHE: &str = "Cache";
 pub const SEC_INFO: &str = "Info";
 pub const SEC_GLYPHS: &str = "Glyphs";
+pub const SEC_COVERAGE: &str = "Coverage";
 pub const KEY_TAB: &str = "Tab";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +37,13 @@ pub const TABS: &[(&str, &str)] = &[
     ("about", "TabAbout"),
 ];
 
+pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
 pub const TAB_ABOUT: usize = 6;
+
+/// [Cache] keys of the Coverage switches, in the order of the tool bar.
+pub const COVERAGE_KEYS: [&str; 5] = ["CoverageHistorical", "CoverageConstructed", "CoverageSecondary", "CoverageUncovered", "CoverageLettersOnly"];
 
 pub fn tab_index(name: &str) -> Option<usize> {
     let n = name.trim().to_ascii_lowercase();
@@ -214,6 +219,8 @@ pub struct Settings {
     pub glyph_not_covered: bool,
     pub glyph_cell: i32,
     pub glyph_metrics: bool,
+    /// Coverage tab: switches and sorting ([Cache]), language data ([Coverage]).
+    pub coverage: crate::coverage::State,
 }
 
 pub const GLYPH_CELL_MIN: i32 = 16;
@@ -248,6 +255,7 @@ impl Default for Settings {
             glyph_not_covered: false,
             glyph_cell: 36,
             glyph_metrics: true,
+            coverage: crate::coverage::State::default(),
         }
     }
 }
@@ -305,6 +313,21 @@ impl Settings {
         if let Some(v) = int(SEC_CACHE, "GlyphCellSize", GLYPH_CELL_MIN, GLYPH_CELL_MAX) {
             s.glyph_cell = v;
         }
+        for (i, key) in COVERAGE_KEYS.iter().enumerate() {
+            if flag(key).is_some_and(|v| v != s.coverage.switch(i)) {
+                s.coverage.flip(i);
+            }
+        }
+        if let Some(v) = get(SEC_CACHE, "CoverageScriptSort").and_then(|v| crate::coverage::Sort::parse(&v)) {
+            s.coverage.scripts = v;
+        }
+        if let Some(v) = get(SEC_CACHE, "CoverageLangSort").and_then(|v| crate::coverage::Sort::parse(&v)) {
+            s.coverage.langs = v;
+        }
+        let data = |k: &str| int(SEC_COVERAGE, k, 0, 1) != Some(0);
+        s.coverage.options.draft = data("ShowDraft");
+        s.coverage.options.preliminary = data("ShowPreliminary");
+        s.coverage.options.verified = data("ShowVerified");
         // Present but empty: no H3.
         s.glyph_count_text = raw(SEC_GLYPHS, "H3Text");
         s.glyph_show_reserved = int(SEC_GLYPHS, "ShowReserved", 0, 1) == Some(1);
@@ -352,6 +375,12 @@ mod tests {
         assert_eq!(s.glyph_count_text.as_deref(), Some(""));
         assert!(s.glyph_show_controls && !s.glyph_show_reserved);
         assert_eq!(s.glyph_controls_always, [0x09, 0x0A, 0x1C, 0x1D, 0x1E]);
+        assert_eq!(s.coverage, crate::coverage::State::default());
+        let ini = IniFile::parse("[Cache]\nCoverageHistorical=1\nCoverageLettersOnly=0\nCoverageScriptSort=name-up\n[Coverage]\nShowDraft=0\n");
+        let c = Settings::from_lookup(|a, b| ini.get_raw(a, b)).coverage;
+        assert!(c.options.historical && !c.options.letters_only && !c.options.secondary && c.uncovered);
+        assert!(!c.options.draft && c.options.preliminary && c.options.verified);
+        assert_eq!((c.scripts.to_text().as_str(), c.langs.to_text().as_str()), ("name-up", "coverage-down,name-down"));
     }
 
     /// The shipped sample has every key the plugin reads, with valid values.
@@ -368,6 +397,7 @@ mod tests {
         assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics), (false, false, 36, true));
         assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
+        assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

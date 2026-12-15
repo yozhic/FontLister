@@ -183,7 +183,7 @@ fn details_order_and_new_fields() {
             _ => None,
         })
         .collect();
-    assert_eq!(details, ["Format", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "Units per EM"]);
+    assert_eq!(details, ["Format", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per EM"]);
     assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
     assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
     // Tech Specs: Tables first, then name.

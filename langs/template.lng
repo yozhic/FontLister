@@ -99,6 +99,8 @@ StylisticSets=Stylistic Sets
 Kerning=Kerning
 ; Hinting
 Hinting=Hinting
+; PANOSE
+Panose=PANOSE
 ; Units per EM
 UnitsPerEm=Units per EM
 ; Yes
@@ -138,6 +140,86 @@ MetricBaseline=baseline
 ; descender
 MetricDescender=descender
 
+; --- Coverage ---
+; %1 of %2
+NofM=%1 of %2
+; Languages
+StatLanguages=Languages
+; Speakers
+StatSpeakers=Speakers
+; Scripts
+StatScripts=Scripts
+; Characters only, shaping is not checked
+StatMethod=Characters only, shaping is not checked
+; Script
+ColScript=Script
+; Coverage
+ColCoverage=Coverage
+; Langs
+ColLangs=Langs
+; Language
+ColLanguage=Language
+; Speakers
+ColSpeakers=Speakers
+; Historical languages
+HistoricalLangs=Historical languages
+; Constructed languages
+ConstructedLangs=Constructed languages
+; Secondary orthographies
+SecondaryOrths=Secondary orthographies
+; Uncovered languages
+UncoveredLangs=Uncovered languages
+; Letters only
+LettersOnly=Letters only
+; Filter by script, language or ISO code
+CoverageFilter=Filter by script, language or ISO code
+; Nothing found.
+NothingFound=Nothing found.
+; This font has no Unicode character map: its language coverage is unknown.
+NoUnicodeMap=This font has no Unicode character map: its language coverage is unknown.
+; Back
+Back=Back
+; %1 of %2 characters
+NofMChars=%1 of %2 characters
+; %1 speakers
+NSpeakers=%1 speakers
+; %1 orthography
+OrthStatus=%1 orthography
+; historical language
+StatusHistorical=historical language
+; constructed language
+StatusConstructed=constructed language
+; draft language data
+ValidityDraft=draft language data
+; preliminary language data
+ValidityPreliminary=preliminary language data
+; verified language data
+ValidityVerified=verified language data
+; This language needs all its scripts together: %1. The characters below are of all of them.
+GroupNote=This language needs all its scripts together: %1. The characters below are of all of them.
+; Missing characters
+MissingChars=Missing characters
+; The font has every required character.
+NothingMissing=The font has every required character.
+; Base characters
+SetBase=Base characters
+; Marks
+SetMarks=Marks
+; Auxiliary
+SetAuxiliary=Auxiliary
+; Punctuation
+SetPunctuation=Punctuation
+; Numerals
+SetNumerals=Numerals
+; Currency
+SetCurrency=Currency
+; not counted (Letters only)
+NotCounted=not counted (Letters only)
+; Design requirements
+Requirements=Design requirements
+; Note
+Note=Note
+
 ; --- Context menu ---
 ; Copy Value
 CopyValue=Copy Value
@@ -159,5 +241,5 @@ NotReady=This tab is not ready yet.
 ErrLoad=Unable to read the font: %1
 
 ; --- About ---
-; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry.
-AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry.
+; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type).
+AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type).

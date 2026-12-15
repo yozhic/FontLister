@@ -21,7 +21,7 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
 ## Вкладки по именам
 
 - [ ] Specimen
-- [ ] Coverage
+- [x] Coverage
 - [x] Glyphs
 - [x] Info
 - [ ] Tester

@@ -13,7 +13,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_GLYPHS, TAB_INFO, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TABS, UiTheme};
+use crate::coverage_page::{self, Action, CoverageView, PageFonts};
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
 use crate::i18n::{tr, trf};
@@ -38,6 +39,8 @@ const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
 /// The EDIT control of the TOC filter (Glyphs tab).
 const ID_TOC_FILTER: usize = 100;
+/// The EDIT control of the filter on the Coverage tab.
+const ID_COV_FILTER: usize = 101;
 /// Enter in the TOC filter: go to the first range found.
 const WM_TOC_ENTER: u32 = WM_APP + 2;
 const MK_CONTROL_FLAG: usize = 0x0008;
@@ -59,8 +62,9 @@ struct Viewer {
     toc_bar: HWND,
     /// TOC filter field and the tooltip for long TOC rows.
     toc_edit: HWND,
+    cov_edit: HWND,
     tip: HWND,
-    /// The section whose name the tooltip shows.
+    /// What the tooltip shows: a TOC section, a place of the Coverage tab.
     tip_for: Option<usize>,
     edit_brush: HBRUSH,
     edit_brush_color: u32,
@@ -92,6 +96,8 @@ struct Viewer {
     wheel_rest: i32,
     /// Glyphs tab state.
     gv: GlyphsView,
+    /// Coverage tab state.
+    cv: CoverageView,
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
@@ -246,7 +252,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         )
     };
     let edit_class = wide("EDIT");
-    let toc_edit = unsafe {
+    let make_edit = |id: usize| unsafe {
         CreateWindowExW(
             0,
             edit_class.as_ptr(),
@@ -257,13 +263,16 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
             0,
             0,
             hwnd,
-            ID_TOC_FILTER as _,
+            id as _,
             ini::module_handle(),
             std::ptr::null(),
         )
     };
-    if !toc_edit.is_null() {
-        unsafe { SetWindowSubclass(toc_edit, Some(toc_edit_proc), 1, 0) };
+    let (toc_edit, cov_edit) = (make_edit(ID_TOC_FILTER), make_edit(ID_COV_FILTER));
+    for e in [toc_edit, cov_edit] {
+        if !e.is_null() {
+            unsafe { SetWindowSubclass(e, Some(toc_edit_proc), 1, 0) };
+        }
     }
     let tip = unsafe {
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
@@ -299,6 +308,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         vbar,
         toc_bar,
         toc_edit,
+        cov_edit,
         tip,
         tip_for: None,
         edit_brush: std::ptr::null_mut(),
@@ -334,6 +344,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         flash: None,
         wheel_rest: 0,
         gv: GlyphsView::new(0),
+        cv: CoverageView::default(),
         ui_face: String::new(),
         ui_h: 0,
     });
@@ -346,6 +357,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     v.relayout();
     if v.tab == TAB_GLYPHS {
         v.ensure_glyphs();
+    }
+    if v.tab == TAB_COVERAGE {
+        v.ensure_coverage();
     }
     Some(hwnd)
 }
@@ -392,11 +406,17 @@ pub fn close(hwnd: HWND) {
 
 /// Keyboard hook: plugin shortcuts that Lister / TC would take first.
 pub fn hook_key(vk: u16) -> bool {
-    let Some(v) = viewer_of(unsafe { GetFocus() }) else { return false };
+    // The focus is in our window or in a filter field inside it.
+    let focus = unsafe { GetFocus() };
+    let Some(v) = viewer_of(focus).or_else(|| viewer_of(unsafe { GetParent(focus) })) else { return false };
     let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     dlog!("key vk={vk:#04x} ctrl={ctrl} alt={alt} shift={shift}");
+    // Lister closes on Esc: first the filter field and the language panel take it.
+    if vk == VK_ESCAPE && !ctrl && !alt && !shift {
+        return v.on_escape(focus);
+    }
     if !ctrl || alt {
         return false;
     }
@@ -491,7 +511,8 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
     let Some(v) = viewer_of(hwnd) else { return false };
     match cmd {
         LC_COPY => {
-            gdi::set_clipboard(v.hwnd, &v.doc.to_text());
+            let text = if v.tab == TAB_COVERAGE { v.cv.to_text(&v.doc.title) } else { v.doc.to_text() };
+            gdi::set_clipboard(v.hwnd, &text);
             true
         }
         LC_NEWPARAMS => {
@@ -539,11 +560,14 @@ impl Viewer {
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
-        if !self.toc_edit.is_null() {
-            let cue = wide(&tr("TocFilter"));
-            unsafe {
-                SendMessageW(self.toc_edit, WM_SETFONT, self.fonts.ui as WPARAM, 1);
-                SendMessageW(self.toc_edit, EM_SETCUEBANNER, 0, cue.as_ptr() as LPARAM);
+        self.cv.make_fonts(h, self.dpi);
+        for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
+            if !edit.is_null() {
+                let cue = wide(&tr(key));
+                unsafe {
+                    SendMessageW(edit, WM_SETFONT, self.fonts.ui as WPARAM, 1);
+                    SendMessageW(edit, EM_SETCUEBANNER, 0, cue.as_ptr() as LPARAM);
+                }
             }
         }
     }
@@ -590,6 +614,7 @@ impl Viewer {
         match self.tab {
             TAB_INFO => Some((rect(0, self.bar_h, c.right, c.bottom), self.layout.height, self.top)),
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
+            TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             _ => None,
         }
     }
@@ -606,7 +631,7 @@ impl Viewer {
     fn page(&self) -> RECT {
         let c = self.client();
         // Glyphs: the scroll bar belongs to the table area, not the page.
-        let right = if self.needs_bar() && self.tab != TAB_GLYPHS { c.right - self.sb_width() } else { c.right };
+        let right = if self.needs_bar() && self.tab == TAB_INFO { c.right - self.sb_width() } else { c.right };
         rect(0, self.bar_h, right.max(0), c.bottom.max(self.bar_h))
     }
 
@@ -663,6 +688,9 @@ impl Viewer {
         if self.tab == TAB_GLYPHS {
             self.layout_glyphs();
         }
+        if self.tab == TAB_COVERAGE {
+            self.layout_coverage();
+        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -682,6 +710,7 @@ impl Viewer {
     fn set_top(&mut self, top: i32) {
         match self.tab {
             TAB_GLYPHS => self.gv.top = top,
+            TAB_COVERAGE => self.cv.set_top(top),
             _ => self.top = top,
         }
     }
@@ -725,6 +754,29 @@ impl Viewer {
         }
     }
 
+    /// The filter field of the Coverage tab.
+    fn place_cov_edit(&mut self) {
+        if self.cov_edit.is_null() {
+            return;
+        }
+        let place = self.cv.filter_rect().filter(|_| self.tab == TAB_COVERAGE);
+        unsafe {
+            match place {
+                Some(f) => {
+                    let r = crate::widgets::filter_edit_rect(&f, self.dpi, self.ui_h.abs());
+                    MoveWindow(self.cov_edit, r.left, r.top, r.right - r.left, r.bottom - r.top, 1);
+                    ShowWindow(self.cov_edit, SW_SHOWNA);
+                }
+                None => {
+                    if GetFocus() == self.cov_edit {
+                        SetFocus(self.hwnd);
+                    }
+                    ShowWindow(self.cov_edit, SW_HIDE);
+                }
+            }
+        }
+    }
+
     /// The TOC filter field: shown on the Glyphs tab with Unicode Ranges on.
     fn place_toc_edit(&mut self) {
         if self.toc_edit.is_null() {
@@ -746,12 +798,16 @@ impl Viewer {
         }
     }
 
+    /// The text of the Coverage filter changed.
+    fn on_cov_filter(&mut self) {
+        self.cv.set_filter(window_text(self.cov_edit), &self.settings.coverage);
+        self.hide_tip();
+        self.layout_coverage();
+    }
+
     /// The text of the TOC filter changed.
     fn on_toc_filter(&mut self) {
-        let len = unsafe { GetWindowTextLengthW(self.toc_edit) }.max(0) as usize;
-        let mut buf = vec![0u16; len + 1];
-        let n = unsafe { GetWindowTextW(self.toc_edit, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
-        let text = String::from_utf16_lossy(&buf[..n.min(len)]);
+        let text = window_text(self.toc_edit);
         if text != self.gv.toc_filter {
             self.gv.toc_filter = text;
             self.gv.apply_toc_filter(&self.settings);
@@ -772,11 +828,19 @@ impl Viewer {
             unsafe { ReleaseDC(self.hwnd, dc) };
             t
         });
-        let Some(text) = text else {
+        self.show_tip(si.zip(text));
+    }
+
+    /// Show a tooltip at the mouse (a number to tell tooltips apart, text), or hide it.
+    fn show_tip(&mut self, tip: Option<(usize, String)>) {
+        let Some((id, text)) = tip.filter(|_| !self.tip.is_null()) else {
             self.hide_tip();
             return;
         };
-        self.tip_for = si;
+        if self.tip_for == Some(id) {
+            return;
+        }
+        self.tip_for = Some(id);
         let mut w = wide(&text);
         let ti = tool_info(self.hwnd, w.as_mut_ptr());
         let mut pt = POINT { x: 0, y: 0 };
@@ -799,6 +863,13 @@ impl Viewer {
 
     /// Enter in the filter: go to the first range found.
     fn toc_enter(&mut self) {
+        if self.tab == TAB_COVERAGE {
+            if self.cv.open_single() {
+                unsafe { SetFocus(self.hwnd) };
+                self.layout_coverage();
+            }
+            return;
+        }
         if let Some(&si) = self.gv.toc_items.first() {
             self.go_to_section(si);
         }
@@ -837,6 +908,7 @@ impl Viewer {
 
     fn update_scrollbar(&mut self) {
         self.update_toc_scrollbar();
+        self.place_cov_edit();
         let Some((r, content, top)) = self.scroll_view() else {
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
@@ -888,14 +960,133 @@ impl Viewer {
         self.gv.top = 0;
         self.gv.toc_top = 0;
         self.gv.toc_height = 0;
+        self.cv.reset();
         if self.tab == TAB_GLYPHS {
             self.ensure_glyphs();
+        }
+        if self.tab == TAB_COVERAGE {
+            self.ensure_coverage();
+        }
+    }
+
+    /// Esc: empties a filter field, leaves it, closes the language panel.
+    /// false: nothing to do here, Lister closes as usual.
+    fn on_escape(&mut self, focus: HWND) -> bool {
+        if focus == self.toc_edit || focus == self.cov_edit {
+            if unsafe { GetWindowTextLengthW(focus) } > 0 {
+                clear_text(focus);
+            } else {
+                unsafe { SetFocus(self.hwnd) };
+            }
+            return true;
+        }
+        if self.tab == TAB_COVERAGE && self.cv.close_panel() {
+            self.hide_tip();
+            self.layout_coverage();
+            return true;
+        }
+        false
+    }
+
+    // -- Coverage tab --
+
+    /// Count the languages of the current face (first use of the tab).
+    fn ensure_coverage(&mut self) {
+        self.load_glyphs();
+        if !self.cv.loaded() {
+            if let Some(g) = &self.gv.glyphs {
+                self.cv.set_font(g, &self.settings.coverage);
+            }
+        }
+        self.layout_coverage();
+    }
+
+    fn page_fonts(&self) -> PageFonts {
+        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, h: [self.fonts.h[0], self.fonts.h[1]] }
+    }
+
+    fn layout_coverage(&mut self) {
+        let (c, f, sb) = (self.client(), self.page_fonts(), self.sb_width());
+        let dc = unsafe { GetDC(self.hwnd) };
+        self.cv.layout(dc, &f, &c, self.bar_h, self.dpi, sb);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    fn coverage_click(&mut self, x: i32, y: i32, double: bool) {
+        let action = self.cv.click(&mut self.settings.coverage, self.dpi, x, y, double);
+        self.coverage_action(action);
+    }
+
+    fn coverage_action(&mut self, a: Action) {
+        match a {
+            Action::None => self.invalidate(),
+            Action::Relayout => {
+                self.hide_tip();
+                self.layout_coverage();
+            }
+            Action::ClearFilter => {
+                clear_text(self.cov_edit);
+                unsafe { SetFocus(self.cov_edit) };
+            }
+        }
+    }
+
+    /// Keys of the Coverage tab; the panel scrolls, the list moves the selection.
+    fn coverage_key(&mut self, vk: u16) {
+        let page = (self.view_h() - self.line_step()).max(1);
+        if self.cv.panel_open() {
+            let (cur, step) = (self.cv.top(), self.line_step());
+            match vk {
+                VK_UP => self.scroll_to(cur - step),
+                VK_DOWN => self.scroll_to(cur + step),
+                VK_PRIOR => self.scroll_to(cur - page),
+                VK_NEXT => self.scroll_to(cur + page),
+                VK_HOME => self.scroll_to(0),
+                VK_END => self.scroll_to(i32::MAX / 2),
+                VK_LEFT => {
+                    let a = self.cv.side_key(false);
+                    self.coverage_action(a);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let rows = (page / self.line_step()).max(1);
+        let by = match vk {
+            VK_UP => -1,
+            VK_DOWN => 1,
+            VK_PRIOR => -rows,
+            VK_NEXT => rows,
+            VK_HOME => i32::MIN / 2,
+            VK_END => i32::MAX / 2,
+            VK_LEFT | VK_RIGHT => {
+                let a = self.cv.side_key(vk == VK_RIGHT);
+                self.coverage_action(a);
+                return;
+            }
+            _ => return,
+        };
+        if let Some((t, b)) = self.cv.step(by) {
+            let (top, h) = (self.cv.top(), self.view_h());
+            if t < top {
+                self.scroll_to(t);
+            } else if b > top + h {
+                self.scroll_to(b - h);
+            }
+            self.invalidate();
         }
     }
 
     /// Load the glyphs of the current face (first use of the tab) and lay
     /// out the tables.
     fn ensure_glyphs(&mut self) {
+        self.load_glyphs();
+        self.layout_glyphs();
+    }
+
+    fn load_glyphs(&mut self) {
         if self.gv.glyphs.is_none() || self.gv.face != self.face {
             self.gv.glyphs = Some(crate::render::Glyphs::of(&self.file, self.face));
             self.gv.face = self.face;
@@ -903,7 +1094,6 @@ impl Viewer {
             self.gv.top = 0;
             self.gv.toc_top = 0;
         }
-        self.layout_glyphs();
     }
 
     fn layout_glyphs(&mut self) {
@@ -958,6 +1148,9 @@ impl Viewer {
             if tab == TAB_GLYPHS {
                 self.ensure_glyphs();
             }
+            if tab == TAB_COVERAGE {
+                self.ensure_coverage();
+            }
             self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
@@ -996,8 +1189,10 @@ impl Viewer {
             if !self.tip.is_null() {
                 SetWindowTheme(self.tip, theme.as_ptr(), std::ptr::null());
             }
-            if !self.toc_edit.is_null() {
-                InvalidateRect(self.toc_edit, std::ptr::null(), 1);
+            for e in [self.toc_edit, self.cov_edit] {
+                if !e.is_null() {
+                    InvalidateRect(e, std::ptr::null(), 1);
+                }
             }
         }
     }
@@ -1019,6 +1214,17 @@ impl Viewer {
         for (k, changed, v) in changes {
             if changed {
                 self.store.set(SEC_CACHE, k, &v);
+            }
+        }
+        let (c, o) = (&self.settings.coverage, &old.coverage);
+        for (i, k) in COVERAGE_KEYS.iter().enumerate() {
+            if c.switch(i) != o.switch(i) {
+                self.store.set(SEC_CACHE, k, b(c.switch(i)));
+            }
+        }
+        for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs)] {
+            if new != was {
+                self.store.set(SEC_CACHE, k, &new.to_text());
             }
         }
     }
@@ -1069,6 +1275,11 @@ impl Viewer {
                     let title = self.doc.title.clone();
                     let toc_sb = self.toc_sb_width();
                     self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title, toc_sb);
+                }
+                TAB_COVERAGE => {
+                    let f = self.page_fonts();
+                    let st = self.settings.coverage;
+                    self.cv.paint(mem, canvas, &f, &self.pal, self.dpi, &st, &self.doc.title, self.gv.glyphs.as_mut());
                 }
                 TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
@@ -1244,6 +1455,14 @@ impl Viewer {
             self.hover = h;
             self.invalidate();
         }
+        if self.tab == TAB_COVERAGE {
+            let h = self.cv.hover_at(self.dpi, x, y);
+            if h != self.cv.hover {
+                self.cv.hover = h;
+                self.invalidate();
+            }
+            self.show_tip(self.cv.tip());
+        }
         if self.tab == TAB_GLYPHS {
             if self.gv.slider_drag {
                 let v = glyphs_page::slider_value(&self.geo().slider, self.dpi, x);
@@ -1306,17 +1525,18 @@ impl Viewer {
             }
             GHover::Toc(si) => self.go_to_section(si),
             GHover::TocClear => {
-                let empty = [0u16; 1];
-                unsafe {
-                    SetWindowTextW(self.toc_edit, empty.as_ptr());
-                    SetFocus(self.toc_edit);
-                }
+                clear_text(self.toc_edit);
+                unsafe { SetFocus(self.toc_edit) };
             }
             GHover::None => {}
         }
     }
 
-    fn on_click(&mut self, x: i32, y: i32) {
+    fn on_click(&mut self, x: i32, y: i32, double: bool) {
+        if self.tab == TAB_COVERAGE && y >= self.bar_h {
+            self.coverage_click(x, y, double);
+            return;
+        }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
             self.glyph_click(x, y);
             return;
@@ -1421,6 +1641,10 @@ impl Viewer {
     }
 
     fn on_key(&mut self, vk: u16) {
+        if self.tab == TAB_COVERAGE {
+            self.coverage_key(vk);
+            return;
+        }
         if self.tab == TAB_GLYPHS {
             let cols = self.gv.cols;
             let rows_page = (self.view_h() / scale(self.settings.glyph_cell * 3 / 2, self.dpi).max(1)).max(1);
@@ -1518,7 +1742,7 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if self.tab != TAB_INFO && self.tab != TAB_GLYPHS {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE) {
             return;
         }
         if ctrl && self.tab != TAB_GLYPHS {
@@ -1560,6 +1784,7 @@ impl Drop for Viewer {
     fn drop(&mut self) {
         self.delete_fonts();
         self.gv.delete_fonts();
+        self.cv.delete_fonts();
         if !self.edit_brush.is_null() {
             unsafe { DeleteObject(self.edit_brush) };
         }
@@ -1567,6 +1792,19 @@ impl Drop for Viewer {
             unsafe { DestroyWindow(self.tip) };
         }
     }
+}
+
+fn window_text(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n.min(len)])
+}
+
+/// Empty an EDIT control (it reports EN_CHANGE).
+fn clear_text(hwnd: HWND) {
+    let empty = [0u16; 1];
+    unsafe { SetWindowTextW(hwnd, empty.as_ptr()) };
 }
 
 /// The one tool of the tooltip: tracked, placed by the viewer.
@@ -1589,8 +1827,7 @@ unsafe extern "system" fn toc_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
             let parent = unsafe { GetParent(hwnd) };
             if unsafe { GetWindowTextLengthW(hwnd) } > 0 {
-                let empty = [0u16; 1];
-                unsafe { SetWindowTextW(hwnd, empty.as_ptr()) };
+                clear_text(hwnd);
             } else {
                 unsafe { SetFocus(parent) };
             }
@@ -1669,15 +1906,19 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_COMMAND => {
             let v = viewer_of(hwnd)?;
-            if (wparam & 0xFFFF) == ID_TOC_FILTER && ((wparam >> 16) & 0xFFFF) as u32 == EN_CHANGE {
-                v.on_toc_filter();
-                return Some(0);
+            if ((wparam >> 16) & 0xFFFF) as u32 != EN_CHANGE {
+                return None;
             }
-            None
+            match wparam & 0xFFFF {
+                ID_TOC_FILTER => v.on_toc_filter(),
+                ID_COV_FILTER => v.on_cov_filter(),
+                _ => return None,
+            }
+            Some(0)
         }
         WM_CTLCOLOREDIT => {
             let v = viewer_of(hwnd)?;
-            if lparam as HWND != v.toc_edit {
+            if lparam as HWND != v.toc_edit && lparam as HWND != v.cov_edit {
                 return None;
             }
             let dc = wparam as HDC;
@@ -1695,10 +1936,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             viewer_of(hwnd)?.on_key(wparam as u16);
             Some(0)
         }
-        WM_LBUTTONDOWN => {
+        // The second press of a double click: a click like any other, except
+        // on a language of the Coverage tab.
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             unsafe { SetFocus(hwnd) };
             let (x, y) = lparam_xy(lparam);
-            viewer_of(hwnd)?.on_click(x, y);
+            viewer_of(hwnd)?.on_click(x, y, msg == WM_LBUTTONDBLCLK);
             Some(0)
         }
         WM_MOUSEMOVE => {
@@ -1716,6 +1959,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             if v.gv.hover != GHover::None {
                 v.gv.hover = GHover::None;
+                dirty = true;
+            }
+            if v.cv.hover != coverage_page::Hover::None {
+                v.cv.hover = coverage_page::Hover::None;
                 dirty = true;
             }
             v.hide_tip();
@@ -1736,6 +1983,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             let h = v.hover_at(pt.x, pt.y);
             let hand = v.is_link(h)
+                || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };

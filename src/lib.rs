@@ -4,6 +4,7 @@
 
 pub mod color;
 pub mod config;
+pub mod coverage;
 pub mod font;
 pub mod fuzzy;
 pub mod i18n;
@@ -18,6 +19,8 @@ pub mod unicode;
 #[cfg(windows)]
 #[macro_use]
 mod log;
+#[cfg(windows)]
+mod coverage_page;
 #[cfg(windows)]
 mod gdi;
 #[cfg(windows)]
@@ -34,3 +37,5 @@ mod plugin;
 mod viewer;
 #[cfg(windows)]
 mod wide;
+#[cfg(windows)]
+mod widgets;
