@@ -141,16 +141,34 @@ MetricBaseline=baseline
 MetricDescender=descender
 
 ; --- Coverage ---
-; %1 of %2
-NofM=%1 of %2
-; Languages
-StatLanguages=Languages
-; Speakers
-StatSpeakers=Speakers
-; Scripts
-StatScripts=Scripts
-; Characters only, shaping is not checked
-StatMethod=Characters only, shaping is not checked
+; Hyperglot
+SourceHyperglot=Hyperglot
+; Unicode
+SourceUnicode=Unicode
+; Coverage by the scripts of the Unicode Standard comes in a later version: for every script, how many of the characters Unicode assigns to it the font has.\nHyperglot (the button on the left) counts the languages the font can write.
+UnicodeSoon=Coverage by the scripts of the Unicode Standard comes in a later version: for every script, how many of the characters Unicode assigns to it the font has.\nHyperglot (the button on the left) counts the languages the font can write.
+; Language Data:
+SumLanguageData=Language Data:
+; Covered by font:
+SumCovered=Covered by font:
+; Database:
+SumDatabase=Database:
+; languages
+SumLanguages=languages
+; Include:
+Include=Include:
+; Historical languages
+IncHistorical=Historical languages
+; Constructed languages
+IncConstructed=Constructed languages
+; Secondary orthographies
+IncSecondary=Secondary orthographies
+; Verified data
+IncVerified=Verified data
+; Preliminary data
+IncPreliminary=Preliminary data
+; Draft data
+IncDraft=Draft data
 ; Script
 ColScript=Script
 ; Coverage
@@ -161,48 +179,102 @@ ColLangs=Langs
 ColLanguage=Language
 ; Speakers
 ColSpeakers=Speakers
-; Historical languages
-HistoricalLangs=Historical languages
-; Constructed languages
-ConstructedLangs=Constructed languages
-; Secondary orthographies
-SecondaryOrths=Secondary orthographies
-; Uncovered languages
-UncoveredLangs=Uncovered languages
-; Letters only
-LettersOnly=Letters only
+; Unsupported scripts
+UnsupportedScripts=Unsupported scripts
+; Unsupported languages
+UnsupportedLangs=Unsupported languages
+; Character sets:
+CharacterSets=Character sets:
+; Base
+SetsBase=Base
+; All
+SetsAll=All
 ; Filter by script, language or ISO code
 CoverageFilter=Filter by script, language or ISO code
 ; Nothing found.
 NothingFound=Nothing found.
 ; This font has no Unicode character map: its language coverage is unknown.
 NoUnicodeMap=This font has no Unicode character map: its language coverage is unknown.
-; Back
-Back=Back
+; %1 of %2 characters: %3 of the script itself, %4 shared with other scripts (punctuation, digits, combining marks)
+BarTip=%1 of %2 characters: %3 of the script itself, %4 shared with other scripts (punctuation, digits, combining marks)
+; The average of its %1 languages: %2% characters of the script itself, %3% shared with other scripts
+ScriptBarTip=The average of its %1 languages: %2% characters of the script itself, %3% shared with other scripts
+; Script:
+PanelScript=Script:
+; Autonym:
+PanelAutonym=Autonym:
+; Speakers:
+PanelSpeakers=Speakers:
+; ISO 639-3:
+PanelIso=ISO 639-3:
+; Orthography:
+PanelOrthography=Orthography:
+; Data validity:
+PanelValidity=Data validity:
+; Status:
+PanelStatus=Status:
+; Contributors:
+PanelContributors=Contributors:
+; Coverage:
+PanelCoverage=Coverage:
+; In Sets:
+PanelInSets=In Sets:
+; Shaping:
+PanelShaping=Shaping:
 ; %1 of %2 characters
 NofMChars=%1 of %2 characters
-; %1 speakers
-NSpeakers=%1 speakers
-; %1 orthography
-OrthStatus=%1 orthography
-; historical language
-StatusHistorical=historical language
-; constructed language
-StatusConstructed=constructed language
-; draft language data
-ValidityDraft=draft language data
-; preliminary language data
-ValidityPreliminary=preliminary language data
-; verified language data
-ValidityVerified=verified language data
-; This language needs all its scripts together: %1. The characters below are of all of them.
-GroupNote=This language needs all its scripts together: %1. The characters below are of all of them.
-; Missing characters
-MissingChars=Missing characters
-; The font has every required character.
-NothingMissing=The font has every required character.
-; Base characters
-SetBase=Base characters
+; Close (Esc)
+CloseTip=Close (Esc)
+; Open the language
+OpenTip=Open the language
+; Primary
+OrthPrimary=Primary
+; Local
+OrthLocal=Local
+; Secondary
+OrthSecondary=Secondary
+; Historical
+OrthHistorical=Historical
+; Transliteration
+OrthTransliteration=Transliteration
+; Historical language
+StatusHistorical=Historical language
+; Constructed language
+StatusConstructed=Constructed language
+; Draft
+ValidityDraft=Draft
+; Preliminary
+ValidityPreliminary=Preliminary
+; Verified
+ValidityVerified=Verified
+; Data validity: %1
+ValidityTip=Data validity: %1
+; Passed
+ShapingPassed=Passed
+; Failed
+ShapingFailed=Failed
+; Not checked: characters are missing
+ShapingUnchecked=Not checked: characters are missing
+; Not checked: the font is not OpenType
+ShapingNoFont=Not checked: the font is not OpenType
+; Shaping: %1
+ShapingTip=Shaping: %1
+; joining forms
+ShapingJoining=joining forms
+; mark attachment
+ShapingMarks=mark attachment
+; conjuncts
+ShapingConjuncts=conjuncts
+; half forms
+ShapingHalfForms=half forms
+; no checks for this language
+ShapingNone=no checks for this language
+; This language needs all its scripts together: %1.
+GroupNote=This language needs all its scripts together: %1.
+; Base set
+SetBase=Base set
+; Base
+InSetBase=Base
 ; Marks
 SetMarks=Marks
 ; Auxiliary
@@ -213,12 +285,84 @@ SetPunctuation=Punctuation
 SetNumerals=Numerals
 ; Currency
 SetCurrency=Currency
-; not counted (Letters only)
-NotCounted=not counted (Letters only)
+; not counted (Character sets: Base)
+NotCounted=not counted (Character sets: Base)
 ; Design requirements
 Requirements=Design requirements
+; Sources
+Sources=Sources
 ; Note
 Note=Note
+
+; --- Info sections ---
+; Checks
+SecChecks=Checks
+
+; --- Checks ---
+; Checks
+InfoChecksSwitch=Checks
+; Tech Spec
+InfoTechSwitch=Tech Spec
+; No problems found: all %1 checks passed.
+ChecksPassed=No problems found: all %1 checks passed.
+; The other %1 checks passed.
+ChecksOthers=The other %1 checks passed.
+; .notdef glyph
+CheckNotdef=.notdef glyph
+; Clipping
+CheckClipping=Clipping
+; Line spacing
+CheckLineSpacing=Line spacing
+; Monospace
+CheckMonospace=Monospace
+; PANOSE
+CheckPanose=PANOSE
+; x-height, cap height
+CheckHeights=x-height, cap height
+; Spaces
+CheckSpaces=Spaces
+; Units per em
+CheckUpm=Units per em
+; Average width
+CheckAvgWidth=Average width
+; Widest glyph
+CheckMaxWidth=Widest glyph
+; Glyph 0 (.notdef) is blank: a character the font lacks shows as empty space instead of a box.
+NotdefBlank=Glyph 0 (.notdef) is blank: a character the font lacks shows as empty space instead of a box.
+; The .notdef glyph is glyph %1, not glyph 0: apps show glyph 0 for missing characters.
+NotdefNotFirst=The .notdef glyph is glyph %1, not glyph 0: apps show glyph 0 for missing characters.
+; Glyph 0 (.notdef) has a code point, %1: it should have none.
+NotdefCodePoint=Glyph 0 (.notdef) has a code point, %1: it should have none.
+; OS/2 usWinAscent is %1, lower than the highest point of the glyphs (head yMax %2): Windows cuts off their tops.
+WinAscentLow=OS/2 usWinAscent is %1, lower than the highest point of the glyphs (head yMax %2): Windows cuts off their tops.
+; OS/2 usWinAscent is %1, more than double the highest point of the glyphs (head yMax %2): lines on Windows are too far apart.
+WinAscentHigh=OS/2 usWinAscent is %1, more than double the highest point of the glyphs (head yMax %2): lines on Windows are too far apart.
+; OS/2 usWinDescent is %1, less than the depth of the lowest point of the glyphs (%2 below the baseline): Windows cuts off their bottoms.
+WinDescentLow=OS/2 usWinDescent is %1, less than the depth of the lowest point of the glyphs (%2 below the baseline): Windows cuts off their bottoms.
+; OS/2 usWinDescent is %1, more than double the depth of the lowest point of the glyphs (%2 below the baseline): lines on Windows are too far apart.
+WinDescentHigh=OS/2 usWinDescent is %1, more than double the depth of the lowest point of the glyphs (%2 below the baseline): lines on Windows are too far apart.
+; OS/2 %1 is %2, but hhea %3 is %4: line spacing differs between Windows and macOS.
+MetricsDiffer=OS/2 %1 is %2, but hhea %3 is %4: line spacing differs between Windows and macOS.
+; The glyphs are all one width, but post.isFixedPitch is 0: apps do not treat the font as monospaced.
+MonoNotFixed=The glyphs are all one width, but post.isFixedPitch is 0: apps do not treat the font as monospaced.
+; The glyphs are all one width, but PANOSE %1 is %2, not %3 (Monospaced).
+MonoPanose=The glyphs are all one width, but PANOSE %1 is %2, not %3 (Monospaced).
+; post.isFixedPitch says the font is monospaced, but its glyphs have different widths.
+PropFixed=post.isFixedPitch says the font is monospaced, but its glyphs have different widths.
+; PANOSE Proportion is 9 (Monospaced), but the glyphs have different widths.
+PropPanose=PANOSE Proportion is 9 (Monospaced), but the glyphs have different widths.
+; OS/2 %1 is %2, but the letter %3 is %4 units high.
+HeightDiffers=OS/2 %1 is %2, but the letter %3 is %4 units high.
+; The space is %1 units wide and the no-break space %2: they should be the same.
+SpacesDiffer=The space is %1 units wide and the no-break space %2: they should be the same.
+; unitsPerEm is %1: it must be from 16 to 16384.
+UpmRange=unitsPerEm is %1: it must be from 16 to 16384.
+; unitsPerEm is %1: a power of 2 (or 1000, 2000) suits old renderers best.
+UpmOdd=unitsPerEm is %1: a power of 2 (or 1000, 2000) suits old renderers best.
+; OS/2 xAvgCharWidth is %1, but the average width of the glyphs is %2: a sign of a problem in the font editor or compiler.
+AvgWidth=OS/2 xAvgCharWidth is %1, but the average width of the glyphs is %2: a sign of a problem in the font editor or compiler.
+; hhea advanceWidthMax is %1, but the widest glyph is %2 units wide.
+MaxWidth=hhea advanceWidthMax is %1, but the widest glyph is %2 units wide.
 
 ; --- Context menu ---
 ; Copy Value
@@ -241,5 +385,5 @@ NotReady=This tab is not ready yet.
 ErrLoad=Unable to read the font: %1
 
 ; --- About ---
-; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type).
-AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type).
+; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.
+AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.

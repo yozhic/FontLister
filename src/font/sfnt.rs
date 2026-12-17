@@ -7,8 +7,8 @@ use read_fonts::{FontRef, TableProvider};
 use super::be::Be;
 use super::labels::{self, bits, num};
 use super::features;
-use super::model::{InfoDoc, Section};
-use crate::i18n::tr;
+use super::model::{FieldKind, InfoDoc, SecKind, Section};
+use crate::i18n::{tr, trf};
 
 /// One name record, decoded.
 #[derive(Clone, Debug)]
@@ -260,18 +260,32 @@ pub fn title(font: &FontRef) -> String {
     join_title(&family, &style)
 }
 
-/// PANOSE in words: "#2\t6\tWeight: Medium", then warnings.
+/// PANOSE in words: "#2\t6\tWeight: Medium". Its warnings are in Checks.
 fn panose_lines(font: &FontRef) -> Vec<String> {
     let Some(p) = table(font, b"OS/2").and_then(|t| <[u8; 10]>::try_from(t.bytes(32, 10)?).ok()) else { return Vec::new() };
-    let fixed = table(font, b"post").and_then(|t| t.u32(12)).map(|v| v != 0);
-    let d = super::panose::decode(&p, fixed);
-    let rows = d.rows.iter().map(|(i, v, t)| format!("#{i}\t{v}\t{t}"));
-    rows.chain(d.warnings.iter().map(|w| format!("{} {w}", super::model::WARN))).collect()
+    super::panose::decode(&p, None).rows.iter().map(|(i, v, t)| format!("#{i}\t{v}\t{t}")).collect()
 }
 
-/// The Info document for one face. `file_offsets`: offsets of the tables in
+/// The Checks section: a warning per problem, then the checks that passed.
+fn checks_section(font: &FontRef, data: &[u8], index: u32) -> Section {
+    let mut s = Section::of_kind(tr("SecChecks"), SecKind::Checks);
+    let r = super::checks::run(font, data, index);
+    for (name, text) in &r.problems {
+        s.push(name.clone(), text.clone(), FieldKind::Warning);
+    }
+    if r.failed == 0 {
+        s.push("", trf("ChecksPassed", &[&r.ran.to_string()]), FieldKind::Passed);
+    } else if r.ran > r.failed {
+        s.push("", trf("ChecksOthers", &[&(r.ran - r.failed).to_string()]), FieldKind::Passed);
+    }
+    s
+}
+
+/// The Info document for one face. `data`, `index`: the bytes `font` was read
+/// from and its face number in them. `file_offsets`: offsets of the tables in
 /// the file when `font` is a copy of one face of a collection.
-pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
+#[allow(clippy::too_many_arguments)]
+pub fn info(font: &FontRef, data: &[u8], index: u32, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
     let (names, lang_tags) = names(font);
     let n = |id| best_name(&names, id).unwrap_or_default();
     let os2 = table(font, b"OS/2");
@@ -335,11 +349,13 @@ pub fn info(font: &FontRef, wrapper: Wrapper, is_otc: bool, faces: usize, file_o
     details.tiles(tr("Panose"), &panose_lines(font));
     details.field(tr("UnitsPerEm"), table(font, b"head").and_then(|h| h.u16(18)).map(|v| v.to_string()).unwrap_or_default());
 
-    let mut tech = Section::new(tr("SecTechSpecs"));
+    let checks = checks_section(font, data, index);
+
+    let mut tech = Section::of_kind(tr("SecTechSpecs"), SecKind::TechSpecs);
     tech_specs(&mut tech, font, &names, &lang_tags, file_offsets);
     tech.fields_to_grids();
 
-    InfoDoc { title, sections: vec![general, creator, legal, details, tech] }
+    InfoDoc { title, sections: vec![general, creator, legal, details, checks, tech] }
 }
 
 fn tech_specs(s: &mut Section, font: &FontRef, names: &[NameEntry], lang_tags: &[String], file_offsets: Option<&[u32]>) {

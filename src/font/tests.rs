@@ -186,8 +186,11 @@ fn details_order_and_new_fields() {
     assert_eq!(details, ["Format", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per EM"]);
     assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
     assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
-    // Tech Specs: Tables first, then name.
-    let heads: Vec<String> = doc.sections[4]
+    // Checks, then Tech Specs: Tables first, then name.
+    assert_eq!(doc.sections[4].kind, model::SecKind::Checks);
+    assert!(doc.sections[4].items.iter().any(|i| matches!(i, Item::Field(f) if f.kind == model::FieldKind::Warning)));
+    assert!(!field(&doc, "PANOSE").unwrap_or_default().contains(model::WARN));
+    let heads: Vec<String> = doc.sections[5]
         .items
         .iter()
         .filter_map(|i| match i {
@@ -198,7 +201,7 @@ fn details_order_and_new_fields() {
         .collect();
     assert_eq!(heads, ["Tables", "name · Naming table", "head · Font header"]);
     // Tables grid includes the Name column with decoded tag names.
-    if let Item::Grid(g) = &doc.sections[4].items[1] {
+    if let Item::Grid(g) = &doc.sections[5].items[1] {
         assert_eq!(g.columns, ["Tag", "Name", "Checksum", "Offset", "Length"]);
         let row = |tag: &str| g.rows.iter().find(|r| r[0] == tag).map(|r| r[1].as_str());
         assert_eq!(row("head"), Some("Font header"));
@@ -209,7 +212,7 @@ fn details_order_and_new_fields() {
         panic!("expected Tables grid");
     }
     // Subsection copy: from the heading to the next heading.
-    let sub = doc.sections[4].subsection_text(3);
+    let sub = doc.sections[5].subsection_text(3);
     assert!(sub.starts_with("name · Naming table\n#\tName ID"), "{sub}");
     assert!(!sub.contains("head · Font header"));
 }

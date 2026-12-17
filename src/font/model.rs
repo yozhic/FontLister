@@ -13,6 +13,19 @@ pub enum FieldKind {
     /// Lines "index<Tab>value<Tab>text" shown as blocks side by side (PANOSE);
     /// a line that starts with WARN is a warning below them.
     Tiles,
+    /// A problem found by a check: the value after a warning sign.
+    Warning,
+    /// Checks passed: the value after a green tick.
+    Passed,
+}
+
+/// Sections the tool bar of the Info tab shows and hides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SecKind {
+    #[default]
+    Plain,
+    Checks,
+    TechSpecs,
 }
 
 /// Start of a warning line.
@@ -50,6 +63,7 @@ pub enum Item {
 pub struct Section {
     pub title: String,
     pub items: Vec<Item>,
+    pub kind: SecKind,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,7 +74,16 @@ pub struct InfoDoc {
 
 impl Section {
     pub fn new(title: impl Into<String>) -> Section {
-        Section { title: title.into(), items: Vec::new() }
+        Section { title: title.into(), items: Vec::new(), kind: SecKind::Plain }
+    }
+
+    pub fn of_kind(title: impl Into<String>, kind: SecKind) -> Section {
+        Section { kind, ..Section::new(title) }
+    }
+
+    /// A field of a given kind as it is (Checks).
+    pub fn push(&mut self, label: impl Into<String>, value: impl Into<String>, kind: FieldKind) {
+        self.items.push(Item::Field(Field { label: label.into(), value: value.into(), kind }));
     }
 
     /// Add a field; empty values are skipped. A value with line breaks
@@ -171,10 +194,15 @@ pub fn is_url(s: &str) -> bool {
 impl InfoDoc {
     /// The whole document as text: for Ctrl+C and "Copy all".
     pub fn to_text(&self) -> String {
+        self.text_of(|_| true)
+    }
+
+    /// The document as text with the sections `shown` lets through.
+    pub fn text_of(&self, shown: impl Fn(SecKind) -> bool) -> String {
         let mut out = String::new();
         out.push_str(&self.title);
         out.push('\n');
-        for s in &self.sections {
+        for s in self.sections.iter().filter(|s| shown(s.kind)) {
             out.push('\n');
             out.push_str(&s.title);
             out.push('\n');
@@ -206,7 +234,9 @@ pub fn item_text(item: &Item) -> String {
 }
 
 pub fn field_text(f: &Field) -> String {
-    if matches!(f.kind, FieldKind::Multi | FieldKind::Tiles) {
+    if f.label.is_empty() {
+        format!("{}\n", f.value)
+    } else if matches!(f.kind, FieldKind::Multi | FieldKind::Tiles) {
         format!("{}:\n{}\n", f.label, f.value)
     } else {
         format!("{}: {}\n", f.label, f.value)

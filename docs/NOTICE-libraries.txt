@@ -16,9 +16,17 @@ full list with versions is in Cargo.lock):
 - eot-parse: EOT (Embedded OpenType), MicroType Express. Mozilla Public
   License 2.0. Its source code is available, unchanged, at
   https://github.com/kiedtl/eot-rs and https://crates.io/crates/eot-parse
+- harfrust: text shaping for the shaping checks of the Coverage tab (a Rust
+  port of HarfBuzz). MIT, Copyright (c) HarfBuzz developers, Copyright (c)
+  2020 Yevhenii Reizner. https://github.com/harfbuzz/harfrust
 - miniz_oxide: zlib data. MIT OR Zlib OR Apache-2.0.
   https://github.com/Frommi/miniz_oxide
 - windows-sys: Windows API bindings. MIT OR Apache-2.0.
   https://github.com/microsoft/windows-rs
+
+The Checks section of the Info tab is own code; what it checks, its limits
+and the idea of its texts follow fontspector (Apache-2.0,
+https://github.com/fonttools/fontspector). The weights of the xAvgCharWidth
+check are those of the OpenType specification (OS/2 table, versions 0 to 2).
 
 Data: see NOTICE-data.txt. Icons: see LICENSE-Lucide.txt.

@@ -344,7 +344,7 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         details.field(tr("Languages"), labels::charset(cs));
     }
 
-    let mut tech = Section::new(tr("SecTechSpecs"));
+    let mut tech = super::model::Section::of_kind(tr("SecTechSpecs"), super::model::SecKind::TechSpecs);
     if let Some(p) = &f.ps {
         tech.table_heading("FontInfo", "Type 1 font dictionary");
         tech.field("version", p.version.clone());

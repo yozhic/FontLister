@@ -54,6 +54,8 @@ enum Hover {
     Block(usize),
     /// Fold button of a block.
     Button(usize),
+    /// A switch of the Info tool bar: Checks, Tech Spec.
+    InfoSwitch(usize),
 }
 
 struct Viewer {
@@ -80,6 +82,9 @@ struct Viewer {
     fonts: Fonts,
     bar_h: i32,
     tab_rects: Vec<RECT>,
+    /// The tool bar of the Info tab: its height and the two switches.
+    info_bar_h: i32,
+    info_switches: [RECT; 2],
     /// "Face 3/52" label and the combo box with the face names.
     face_label_rect: Option<RECT>,
     face_rect: Option<RECT>,
@@ -332,6 +337,8 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         settings,
         bar_h: 0,
         tab_rects: Vec::new(),
+        info_bar_h: 0,
+        info_switches: [rect(0, 0, 0, 0); 2],
         face_label_rect: None,
         face_rect: None,
         face_names: Vec::new(),
@@ -511,7 +518,7 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
     let Some(v) = viewer_of(hwnd) else { return false };
     match cmd {
         LC_COPY => {
-            let text = if v.tab == TAB_COVERAGE { v.cv.to_text(&v.doc.title) } else { v.doc.to_text() };
+            let text = if v.tab == TAB_COVERAGE { v.cv.to_text(&v.doc.title) } else { v.info_text() };
             gdi::set_clipboard(v.hwnd, &text);
             true
         }
@@ -560,7 +567,7 @@ impl Viewer {
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
-        self.cv.make_fonts(h, self.dpi);
+        self.cv.make_fonts(&face, h, self.dpi);
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -587,6 +594,7 @@ impl Viewer {
         let hs = &self.settings.headings;
         let color = |i: usize| gdi::rgb(if self.dark { hs[i].dark } else { hs[i].light });
         Ctx {
+            show: [self.settings.info_checks, self.settings.info_tech],
             fonts: &self.fonts,
             dpi: self.dpi,
             fold_lines: self.settings.fold_lines,
@@ -612,7 +620,7 @@ impl Viewer {
     fn scroll_view(&self) -> Option<(RECT, i32, i32)> {
         let c = self.client();
         match self.tab {
-            TAB_INFO => Some((rect(0, self.bar_h, c.right, c.bottom), self.layout.height, self.top)),
+            TAB_INFO => Some((rect(0, self.bar_h, c.right, (c.bottom - self.info_bar_h).max(self.bar_h)), self.layout.height, self.top)),
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             _ => None,
@@ -632,7 +640,8 @@ impl Viewer {
         let c = self.client();
         // Glyphs: the scroll bar belongs to the table area, not the page.
         let right = if self.needs_bar() && self.tab == TAB_INFO { c.right - self.sb_width() } else { c.right };
-        rect(0, self.bar_h, right.max(0), c.bottom.max(self.bar_h))
+        let bottom = if self.tab == TAB_INFO { c.bottom - self.info_bar_h } else { c.bottom };
+        rect(0, self.bar_h, right.max(0), bottom.max(self.bar_h))
     }
 
     fn invalidate(&self) {
@@ -670,9 +679,19 @@ impl Viewer {
             self.face_rect = None;
             self.face_label_rect = None;
         }
+        // The tool bar of the Info tab: two switches on the left.
+        let line = scale(30, self.dpi);
+        self.info_bar_h = 2 * scale(11, self.dpi) + line;
+        let mut sx = scale(20, self.dpi);
+        let top = c.bottom - self.info_bar_h + scale(11, self.dpi);
+        for (i, key) in ["InfoChecksSwitch", "InfoTechSwitch"].iter().enumerate() {
+            let w = crate::widgets::switch_width(dc, self.fonts.ui, self.dpi, &tr(key));
+            self.info_switches[i] = rect(sx, top, sx + w, top + line);
+            sx += w + scale(36, self.dpi);
+        }
         // Layout for the width without a scroll bar; if the page is taller
         // than the window, again for the width with the bar.
-        let page_h = c.bottom - self.bar_h;
+        let page_h = c.bottom - self.bar_h - self.info_bar_h;
         let mut width = c.right;
         let lay = info_page::build(dc, &self.doc, &self.ctx(), width);
         self.layout = lay;
@@ -693,6 +712,12 @@ impl Viewer {
         }
         self.update_scrollbar();
         self.invalidate();
+    }
+
+    /// The Info document as text, without the sections the tool bar hides.
+    fn info_text(&self) -> String {
+        let ctx = self.ctx();
+        self.doc.text_of(|k| ctx.shown(k))
     }
 
     fn face_label(&self) -> String {
@@ -763,7 +788,7 @@ impl Viewer {
         unsafe {
             match place {
                 Some(f) => {
-                    let r = crate::widgets::filter_edit_rect(&f, self.dpi, self.ui_h.abs());
+                    let r = crate::widgets::filter_row_edit_rect(&f, self.cv.funnel_x(), self.dpi, self.ui_h.abs());
                     MoveWindow(self.cov_edit, r.left, r.top, r.right - r.left, r.bottom - r.top, 1);
                     ShowWindow(self.cov_edit, SW_SHOWNA);
                 }
@@ -1002,13 +1027,13 @@ impl Viewer {
     }
 
     fn page_fonts(&self) -> PageFonts {
-        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, h: [self.fonts.h[0], self.fonts.h[1]] }
+        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, h1: self.fonts.h[0] }
     }
 
     fn layout_coverage(&mut self) {
         let (c, f, sb) = (self.client(), self.page_fonts(), self.sb_width());
         let dc = unsafe { GetDC(self.hwnd) };
-        self.cv.layout(dc, &f, &c, self.bar_h, self.dpi, sb);
+        self.cv.layout(dc, &f, &c, self.bar_h, self.dpi, sb, &self.settings.coverage);
         unsafe { ReleaseDC(self.hwnd, dc) };
         self.update_scrollbar();
         self.invalidate();
@@ -1210,6 +1235,8 @@ impl Viewer {
             ("GlyphNotCovered", old.glyph_not_covered != s.glyph_not_covered, b(s.glyph_not_covered).to_string()),
             ("GlyphCellSize", old.glyph_cell != s.glyph_cell, s.glyph_cell.to_string()),
             ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
+            ("InfoChecks", old.info_checks != s.info_checks, b(s.info_checks).to_string()),
+            ("InfoTechSpecs", old.info_tech != s.info_tech, b(s.info_tech).to_string()),
         ];
         for (k, changed, v) in changes {
             if changed {
@@ -1217,10 +1244,13 @@ impl Viewer {
             }
         }
         let (c, o) = (&self.settings.coverage, &old.coverage);
-        for (i, k) in COVERAGE_KEYS.iter().enumerate() {
-            if c.switch(i) != o.switch(i) {
-                self.store.set(SEC_CACHE, k, b(c.switch(i)));
+        for (i, (sec, k)) in COVERAGE_KEYS.iter().enumerate() {
+            if c.flag(i) != o.flag(i) {
+                self.store.set(sec, k, b(c.flag(i)));
             }
+        }
+        if c.source != o.source {
+            self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
         }
         for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs)] {
             if new != was {
@@ -1285,10 +1315,26 @@ impl Viewer {
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
             RestoreDC(mem, save);
+            if self.tab == TAB_INFO {
+                self.paint_info_bar(mem, canvas);
+            }
             BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old_bmp);
             DeleteObject(bmp);
             DeleteDC(mem);
+        }
+    }
+
+    /// The tool bar of the Info tab.
+    fn paint_info_bar(&self, dc: HDC, canvas: gdi::Canvas) {
+        let c = self.client();
+        let bar = rect(0, c.bottom - self.info_bar_h, c.right, c.bottom);
+        fill(dc, &bar, self.pal.bar);
+        fill(dc, &rect(0, bar.top, c.right, bar.top + 1), self.pal.line);
+        let on = [self.settings.info_checks, self.settings.info_tech];
+        for (i, key) in ["InfoChecksSwitch", "InfoTechSwitch"].iter().enumerate() {
+            let hover = self.hover == Hover::InfoSwitch(i);
+            crate::widgets::switch(dc, canvas, self.fonts.ui, &self.pal, self.dpi, &self.info_switches[i], on[i], true, &tr(key), hover);
         }
     }
 
@@ -1361,6 +1407,11 @@ impl Viewer {
             }
             return Hover::None;
         }
+        if self.tab == TAB_INFO {
+            if let Some(i) = self.info_switches.iter().position(|r| in_rect(r, x, y)) {
+                return Hover::InfoSwitch(i);
+            }
+        }
         if self.tab != TAB_INFO || !in_rect(&self.page(), x, y) {
             return Hover::None;
         }
@@ -1391,7 +1442,7 @@ impl Viewer {
                 matches!(self.layout.blocks[b].kind, info_page::Kind::Field { url: true, .. })
                     || info_page::table_target(&self.layout, &self.doc, b).is_some()
             }
-            Hover::Button(_) => true,
+            Hover::Button(_) | Hover::InfoSwitch(_) => true,
             _ => false,
         }
     }
@@ -1544,6 +1595,12 @@ impl Viewer {
         match self.hover_at(x, y) {
             Hover::Tab(i) => self.set_tab(i),
             Hover::Face => self.face_menu(),
+            Hover::InfoSwitch(i) => {
+                let s = &mut self.settings;
+                if i == 0 { s.info_checks = !s.info_checks } else { s.info_tech = !s.info_tech }
+                self.top = 0;
+                self.relayout();
+            }
             Hover::Button(b) => {
                 if let Some(k) = info_page::fold_key(&self.layout.blocks[b]) {
                     self.toggle(k);
@@ -1625,7 +1682,7 @@ impl Viewer {
                 CMD_COPY_ROW => c.and_then(|c| c.row.clone()),
                 CMD_COPY_SECTION => c.map(|c| c.section.clone()),
                 CMD_COPY_SUBSECTION => c.and_then(|c| c.subsection.clone()),
-                CMD_COPY_ALL => Some(self.doc.to_text()),
+                CMD_COPY_ALL => Some(self.info_text()),
                 CMD_OPEN_LINK => {
                     if let Some(u) = c.and_then(|c| c.url.clone()) {
                         open_url(self.hwnd, &u);

@@ -358,3 +358,30 @@ Info:
 Двойной щелчок теперь приходит и на остальные вкладки как обычный второй щелчок (раньше терялся).
 
 Проверено: 69 тестов; check x86_64/i686 --locked без предупреждений; страница Coverage отрисована программной заменой GDI (светлая и тёмная тема, 100 % и 150 %, узкое окно). Не проверено: в TC на Windows — всё рисование, ввод в фильтр, Esc, двойной щелчок, раскладка PANOSE.
+
+**17.12 — версия 0.3.1 (номер — по слову владельца).**
+
+Решение владельца: проверку шейпинга делать.
+
+Coverage, счёт (`src/coverage.rs`, `src/shaping.rs`):
+- Шейпинг: harfrust 0.16 (MIT, Rust-порт HarfBuzz) с признаками Hyperglot (`kern mark mkmk ccmp abvm blwm dist` вкл., `liga rlig rclt calt salt` выкл.). Проверки — как в Hyperglot 0.8.2 с порогом 0.01: соединение букв (арабская, нко, сирийская), посадка знаков в сочетаниях «буква + знак», конъюнкты и половинные формы деванагари. Язык покрыт, если есть все символы и шейпинг прошёл. Сверено с самим Hyperglot (`FontChecker`, shaping=True): DejaVu Sans, Noto Sans, Noto Serif, Noto Naskh Arabic, Noto Sans Devanagari, Fira Slav × Base/All — списки одинаковы.
+- Особенность Hyperglot, которую повторяем: проверка знаков раскладывает и готовые буквы из трёх и более частей и переставляет знаки (`parse_chars`), поэтому у DejaVu Sans не проходят вьетнамский и новогреческий (ΐ ΰ, ấ ầ …), хотя готовые буквы в шрифте есть. Вопрос владельцу — в отчёте 17.12.
+- Свои и общие символы: свойство Unicode Script (UAX #24, `fontTools.unicodedata.script` в генераторе). Свой — Script совпадает с письменностью орфографии (коды ISO 15924 из `script-names.yaml` Hyperglot; Georgian = Geor + Geok; японские Hiragana/Katakana/Kanji = Hira + Kana + Hani). Common, Inherited и буквы других письменностей — общие. Script_Extensions не берём: по нему U+02BC «свой» для бенгальской, вопреки примеру владельца. Генератор пишет в запись O два списка-исключения: общие в буквенных наборах и свои в Punctuation/Numerals/Currency.
+- Полоса языка: синяя часть — свои символы, серая (slate grey) — общие. Полоса письменности — среднее полос её языков (каждый язык поровну); 0 % — только если ни у одного языка нет ни одного символа, малые доли округляются до 1 %. Число Langs — языки с полным охватом (с шейпингом).
+- Unsupported scripts / languages: «неподдержанный» — без единого своего символа (общие вроде цифр и апострофа не в счёт). Выключенный переключатель прячет такие строки.
+- Character sets: Base = Hyperglot по умолчанию (Base и знаки, без которых нельзя набрать буквы), All = ещё Marks, Auxiliary, Punctuation, Numerals, Currency. Auxiliary в Base не добавлен — вопрос владельцу.
+- Данные `data/coverage.z` 95 → 144 КБ: авторы и источники языков, свои/общие символы, строки для проверок шейпинга.
+
+Coverage, вид (`src/coverage_page.rs`, `src/widgets.rs`, `src/icons.rs`):
+- Сверху вниз: имя шрифта и кнопки Hyperglot | Unicode (Unicode — пока текст-пояснение), линия, сводка (Language Data / Covered by font / Database и флажки Include в две колонки; в узком окне флажки уходят под первую колонку), список, строка фильтра во всю ширину (воронка по левому краю шевронов), панель инструментов (Unsupported scripts, Unsupported languages, Character sets: Base | All).
+- Флажки Verified / Preliminary / Draft пишут те же ключи `[Coverage] ShowVerified/ShowPreliminary/ShowDraft`. Новые ключи `[Cache]`: CoverageUnsupportedScripts, CoverageUnsupportedLangs, CoverageAllSets, CoverageSource (CoverageUncovered и CoverageLettersOnly больше не читаются).
+- Значки Ⓥ Ⓟ Ⓓ крупнее (шрифт ×1,25 от интерфейсного, высота строки та же). Знак шейпинга — свой рисунок (квадрат с буквой S, не символ шрифта): серый — прошёл, цвет предупреждения — не прошёл, контур — не проверялся (нет символов или шрифт не OpenType). Подсказки на значках и полосах.
+- Кнопка открытия языка — Lucide panel-top.
+- Панель языка — «окно» поверх сводки, списка и фильтра: рамка, лёгкая тень, имя и крестик (Esc и ← тоже закрывают), сводка в три колонки (Contributors из YAML), Coverage / In Sets / Shaping, двухцветная полоса, наборы с ячейками (символ 38×40 как раньше, под ним плашка с кодом без U+), Design requirements, Note, Sources (из YAML, без звёздочек Markdown). Раздел Missing characters убран.
+
+Info (`src/font/checks.rs`, `src/info_page.rs`, `src/viewer.rs`):
+- Раздел Checks между Details и Tech Specs, 10 проверок своим кодом по fontspector: .notdef (mandatory_glyphs), обрезка по usWinAscent/usWinDescent (family/win_ascent_and_descent, по head yMax/yMin), межстрочные метрики OS/2 = hhea (os2_metrics_match_hhea, не для CJK), моноширинность по ширинам глифов против post.isFixedPitch и PANOSE (opentype/monospace), PANOSE (лишние цифры для Family Kind — перенесено из Details), высоты sxHeight/sCapHeight против x и H (своя проверка, допуск 1 % em), пробел и неразрывный пробел (whitespace_widths), unitsPerEm (opentype/unitsperem), xAvgCharWidth (opentype/xavgcharwidth, предупреждение от 11 единиц), hhea.advanceWidthMax (opentype/maxadvancewidth). Нет предупреждений — зелёная галочка Lucide circle-check и «No problems found: all N checks passed.»; предупреждения — Lucide triangle-alert.
+- Нижняя панель с переключателями Checks и Tech Spec: прячет и показывает разделы (`SecKind`), ключи `[Cache] InfoChecks`, `InfoTechSpecs`. Copy All копирует только видимые разделы.
+- `sfnt::info` получает байты шрифта и номер грани — для контуров (read-fonts model).
+
+Проверено: 75 тестов (шейпинг против Hyperglot на DejaVu Sans, свои/общие символы, полоса письменности, проверки Info на DejaVu Sans, DejaVu Sans Mono, Noto Naskh); check x86_64/i686 --locked без предупреждений; вкладка Coverage отрисована программной заменой GDI (светлая/тёмная, 100 %/150 %, узкое окно, панель языка, Unicode). Не проверено: в TC на Windows всё рисование; вкладку Info с Checks и панелью на Linux не отрисовать (только текстом через `examples/dump.rs`); размер .wlx с harfrust (по замеру 15.12 около +1 МБ).

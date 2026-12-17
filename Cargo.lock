@@ -240,11 +240,12 @@ dependencies = [
 
 [[package]]
 name = "fontlister"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "embed-resource",
  "eot-parse",
  "freetype-rs",
+ "harfrust",
  "miniz_oxide 0.9.1",
  "read-fonts",
  "resvg",
@@ -272,6 +273,19 @@ dependencies = [
  "cc",
  "libz-sys",
  "pkg-config",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "read-fonts",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]

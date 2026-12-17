@@ -14,6 +14,7 @@ pub mod langs;
 pub mod pack;
 pub mod paths;
 pub mod render;
+pub mod shaping;
 pub mod unicode;
 
 #[cfg(windows)]

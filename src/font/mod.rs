@@ -3,6 +3,7 @@
 
 pub mod be;
 pub mod cff;
+pub mod checks;
 pub mod dfont;
 pub mod eot;
 pub mod features;
@@ -134,7 +135,7 @@ impl FontFile {
     /// Info document for face `index` (0-based).
     pub fn info(&self, index: usize) -> InfoDoc {
         let mut doc = self.face_info(index);
-        if let (Some(h), Some(tech)) = (&self.eot, doc.sections.get_mut(4)) {
+        if let (Some(h), Some(tech)) = (&self.eot, doc.sections.iter_mut().find(|s| s.kind == model::SecKind::TechSpecs)) {
             tech.table_heading("EOT", "Embedded OpenType header");
             tech.grid(&["Property", "Value"], h.rows());
         }
@@ -146,19 +147,19 @@ impl FontFile {
         let index = index.min(count.saturating_sub(1));
         match &self.faces {
             Faces::Sfnt { data, wrapper, otc, .. } => match FontRef::from_index(data, index as u32) {
-                Ok(f) => sfnt::info(&f, *wrapper, *otc, count, None),
+                Ok(f) => sfnt::info(&f, data, index as u32, *wrapper, *otc, count, None),
                 Err(e) => broken(&e.to_string()),
             },
             Faces::Collection { path, faces, otc } => match ttc::extract_file(path, &faces[index], None) {
                 Ok(d) => match FontRef::new(&d) {
                     // Offsets in the Tables grid are those of the file, not of the copy.
-                    Ok(f) => sfnt::info(&f, Wrapper::Collection, *otc, count, Some(&faces[index].file_offsets())),
+                    Ok(f) => sfnt::info(&f, &d, 0, Wrapper::Collection, *otc, count, Some(&faces[index].file_offsets())),
                     Err(e) => broken(&e.to_string()),
                 },
                 Err(e) => broken(&e),
             },
             Faces::Many { fonts, wrapper } => match FontRef::new(&fonts[index]) {
-                Ok(f) => sfnt::info(&f, *wrapper, false, count, None),
+                Ok(f) => sfnt::info(&f, &fonts[index], 0, *wrapper, false, count, None),
                 Err(e) => broken(&e.to_string()),
             },
             Faces::Legacy { faces, container, pfm } => legacy::info(faces, index, container, pfm.as_ref()),

@@ -201,6 +201,10 @@ pub struct Palette {
     pub hover: u32,
     pub found: u32,
     pub warn: u32,
+    /// Shared characters in the coverage bars (slate grey).
+    pub shared: u32,
+    /// Passed checks (green).
+    pub ok: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -216,6 +220,8 @@ pub const LIGHT: Palette = Palette {
     hover: rgb(0xE6E6E6),
     found: rgb(0xFFE58A),
     warn: rgb(0x9A5B00),
+    shared: rgb(0x708090),
+    ok: rgb(0x0F7B0F),
 };
 
 pub const DARK: Palette = Palette {
@@ -231,6 +237,8 @@ pub const DARK: Palette = Palette {
     hover: rgb(0x3A3A3A),
     found: rgb(0x6B5A1E),
     warn: rgb(0xFFC46B),
+    shared: rgb(0x8A9AAB),
+    ok: rgb(0x6CCB5F),
 };
 
 /// Pixels of a 32-bit top-down DIB section (the back buffer): for drawing

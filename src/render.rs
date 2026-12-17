@@ -63,6 +63,8 @@ pub struct Glyphs {
     color: Option<crate::color::ColorFont>,
     cache: HashMap<(u32, u32), Option<Rc<Bitmap>>>,
     fg_color: u32,
+    /// OpenType data and face index: for shaping.
+    sfnt: Option<(Rc<Vec<u8>>, u32)>,
 }
 
 #[repr(C)]
@@ -98,6 +100,7 @@ impl Glyphs {
             color: None,
             cache: HashMap::new(),
             fg_color: 0,
+            sfnt: None,
         };
         let (data, ft_index): (Rc<Vec<u8>>, isize) = match &file.faces {
             // sfnt: shared with the Info data, or one face read from a collection file.
@@ -121,6 +124,7 @@ impl Glyphs {
     }
 
     fn from_freetype(data: Rc<Vec<u8>>, index: isize) -> Result<Glyphs, String> {
+        let sfnt = matches!(data.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")).then(|| (data.clone(), index.max(0) as u32));
         let color = crate::color::ColorFont::new(data.clone(), index.max(0) as u32);
         let colr_components = crate::color::colr_components(&data, index.max(0) as u32);
         let lib = Library::init().map_err(|e| e.to_string())?;
@@ -196,6 +200,7 @@ impl Glyphs {
             color,
             cache: HashMap::new(),
             fg_color: 0,
+            sfnt,
         };
         if scalable {
             // Sanity-check OS/2 cap/x heights before falling back to measuring 'H' and 'x'.
@@ -267,6 +272,7 @@ impl Glyphs {
             color: None,
             cache: HashMap::new(),
             fg_color: 0,
+            sfnt: None,
         }
     }
 
@@ -286,6 +292,11 @@ impl Glyphs {
     /// Monochrome pixel bitmap fonts (raster FON/FNT, Mac NFNT) are drawn at
     /// their native pixel size and scaled by an integer multiple. Color bitmap
     /// fonts (CBDT/CBLC, sbix) are smoothly rescaled inside `render`.
+    /// OpenType data and face index (None: not OpenType).
+    pub fn sfnt(&self) -> Option<(Rc<Vec<u8>>, u32)> {
+        self.sfnt.clone()
+    }
+
     pub fn is_bitmap(&self) -> bool {
         match &self.source {
             Source::Ft { scalable, has_color, .. } => !scalable && !has_color,

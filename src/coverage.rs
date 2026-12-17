@@ -1,10 +1,12 @@
 //! Language coverage of a font by the Hyperglot database (data/coverage.z,
 //! built by tools/gen_coverage.py; Apache License 2.0, Rosetta Type). The
-//! check is Hyperglot's own coverage check: every required character of an
-//! orthography is in the character map. Shaping is not checked.
+//! checks are Hyperglot's own: every required character of an orthography is
+//! in the character map, and with a shaper its shaping checks pass (joining
+//! forms, mark attachment, Devanagari conjuncts and half forms).
 //! Platform independent, covered by tests.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 const DATA: &[u8] = include_bytes!("../data/coverage.z");
@@ -92,6 +94,18 @@ pub struct Orth {
     pub note: String,
     /// Design requirements: (characters, text).
     pub requirements: Vec<(String, String)>,
+    /// Characters of the letter sets that are not of the script (Unicode
+    /// Script property Common, Inherited or another script).
+    shared: Vec<u32>,
+    /// Characters of punctuation, numerals and currency of the script.
+    native: Vec<u32>,
+    /// Shaping checks: base + mark clusters (sequence, its marks, the entry
+    /// is one character), joining
+    /// characters (type D/R/L, character), conjuncts, half forms.
+    clusters: [Vec<(String, String, bool)>; 2],
+    joining: [Vec<(char, char)>; 2],
+    conjuncts: Vec<String>,
+    halfforms: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -102,6 +116,9 @@ pub struct Lang {
     pub speakers: Option<u64>,
     pub status: LangStatus,
     pub validity: Validity,
+    /// Authors of the data, comma-separated.
+    pub contributors: String,
+    pub sources: Vec<String>,
     pub orths: Vec<Orth>,
 }
 
@@ -136,13 +153,18 @@ fn chars(s: &str) -> Vec<u32> {
     out
 }
 
+/// Items separated by U+001E.
+fn list(s: &str) -> impl Iterator<Item = &str> {
+    s.split('\u{1e}').filter(|x| !x.is_empty())
+}
+
 fn parse(text: &str) -> Db {
     let mut db = Db { version: String::new(), langs: Vec::new() };
     for line in text.split('\n') {
         let f: Vec<&str> = line.split('\t').collect();
         match f[0] {
             "V" if f.len() > 1 => db.version = f[1].to_string(),
-            "L" if f.len() >= 7 => db.langs.push(Lang {
+            "L" if f.len() >= 9 => db.langs.push(Lang {
                 iso: f[1].into(),
                 name: f[2].into(),
                 autonym: f[3].into(),
@@ -157,9 +179,11 @@ fn parse(text: &str) -> Db {
                     "preliminary" => Validity::Preliminary,
                     _ => Validity::Draft,
                 },
+                contributors: f[7].into(),
+                sources: list(f[8]).map(str::to_string).collect(),
                 orths: Vec::new(),
             }),
-            "O" if f.len() >= 16 => {
+            "O" if f.len() >= 24 => {
                 let Some(lang) = db.langs.last_mut() else { continue };
                 lang.orths.push(Orth {
                     script: f[1].into(),
@@ -191,6 +215,23 @@ fn parse(text: &str) -> Db {
                         .filter(|r| !r.is_empty())
                         .map(|r| r.split_once('\u{1f}').map_or((String::new(), r.to_string()), |(a, b)| (a.into(), b.into())))
                         .collect(),
+                    shared: chars(f[16]),
+                    native: chars(f[17]),
+                    clusters: [18, 19].map(|i| {
+                        list(f[i])
+                            .map(|c| {
+                                let mut p = c.split('\u{1f}');
+                                let mut next = || p.next().unwrap_or_default().to_string();
+                                (next(), next(), next() == "1")
+                            })
+                            .collect()
+                    }),
+                    joining: [20, 21].map(|i| {
+                        let v: Vec<char> = f[i].chars().collect();
+                        v.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+                    }),
+                    conjuncts: list(f[22]).map(str::to_string).collect(),
+                    halfforms: list(f[23]).map(str::to_string).collect(),
                 });
             }
             _ => {}
@@ -199,15 +240,17 @@ fn parse(text: &str) -> Db {
     db
 }
 
-/// What counts: the switches of the tool bar and the [Coverage] ini keys.
+/// What counts: the check boxes of the summary and the Character sets
+/// buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub historical: bool,
     pub constructed: bool,
     pub secondary: bool,
-    /// Only the base characters, as Hyperglot does by default; else also
-    /// auxiliary, all marks, punctuation, numerals and currency.
-    pub letters_only: bool,
+    /// Character sets "All": also auxiliary, all marks, punctuation, numerals
+    /// and currency; else "Base": base characters and the marks they need, as
+    /// Hyperglot checks by default.
+    pub all_sets: bool,
     pub draft: bool,
     pub preliminary: bool,
     pub verified: bool,
@@ -215,7 +258,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { historical: false, constructed: false, secondary: false, letters_only: true, draft: true, preliminary: true, verified: true }
+        Options { historical: false, constructed: false, secondary: false, all_sets: false, draft: true, preliminary: true, verified: true }
     }
 }
 
@@ -249,34 +292,80 @@ impl Options {
     }
 }
 
-/// What the tab keeps between sessions ([Cache]) and reads from [Coverage].
+/// Hyperglot or (later) the Unicode scripts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Hyperglot,
+    Unicode,
+}
+
+/// What the tab keeps between sessions ([Cache], the data check boxes in
+/// [Coverage]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct State {
     pub options: Options,
-    /// Show the languages with 0 %.
-    pub uncovered: bool,
+    /// Show the scripts and the languages the font does not support.
+    pub unsupported_scripts: bool,
+    pub unsupported_langs: bool,
     pub scripts: Sort,
     pub langs: Sort,
+    pub source: Source,
 }
 
 impl Default for State {
     fn default() -> State {
-        State { options: Options::default(), uncovered: true, scripts: Sort::default(), langs: Sort::default() }
+        State {
+            options: Options::default(),
+            unsupported_scripts: true,
+            unsupported_langs: true,
+            scripts: Sort::default(),
+            langs: Sort::default(),
+            source: Source::Hyperglot,
+        }
     }
 }
 
+/// The yes/no settings of the tab, by number (see `State::flag`).
+pub const FLAGS: usize = 9;
+pub const HISTORICAL: usize = 0;
+pub const CONSTRUCTED: usize = 1;
+pub const SECONDARY: usize = 2;
+pub const VERIFIED: usize = 3;
+pub const PRELIMINARY: usize = 4;
+pub const DRAFT: usize = 5;
+pub const UNSUPPORTED_SCRIPTS: usize = 6;
+pub const UNSUPPORTED_LANGS: usize = 7;
+pub const ALL_SETS: usize = 8;
+
 impl State {
-    pub fn switch(&self, i: usize) -> bool {
-        let o = &self.options;
-        [o.historical, o.constructed, o.secondary, self.uncovered, o.letters_only][i]
+    fn flags(&mut self) -> [&mut bool; FLAGS] {
+        let o = &mut self.options;
+        [
+            &mut o.historical,
+            &mut o.constructed,
+            &mut o.secondary,
+            &mut o.verified,
+            &mut o.preliminary,
+            &mut o.draft,
+            &mut self.unsupported_scripts,
+            &mut self.unsupported_langs,
+            &mut o.all_sets,
+        ]
+    }
+
+    pub fn flag(&self, i: usize) -> bool {
+        let mut s = *self;
+        s.flags().get(i).is_some_and(|b| **b)
+    }
+
+    pub fn set(&mut self, i: usize, v: bool) {
+        if let Some(b) = self.flags().into_iter().nth(i) {
+            *b = v;
+        }
     }
 
     pub fn flip(&mut self, i: usize) {
-        let o = &mut self.options;
-        let v = [&mut o.historical, &mut o.constructed, &mut o.secondary, &mut self.uncovered, &mut o.letters_only];
-        if let Some(b) = v.into_iter().nth(i) {
-            *b = !*b;
-        }
+        self.set(i, !self.flag(i));
     }
 }
 
@@ -297,16 +386,93 @@ impl CharSet {
     }
 }
 
-/// The characters an orthography needs under the options, without repeats.
-pub fn required(o: &Orth, letters_only: bool) -> Vec<u32> {
-    let sets: Vec<&Vec<u32>> = if letters_only {
-        vec![&o.base, &o.required_marks]
+/// A set of characters of an orthography, as the panel shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Set {
+    Base,
+    Auxiliary,
+    Marks,
+    Punctuation,
+    Numerals,
+    Currency,
+}
+
+impl Set {
+    pub const ALL: [Set; 6] = [Set::Base, Set::Auxiliary, Set::Marks, Set::Punctuation, Set::Numerals, Set::Currency];
+
+    /// Translation key of the name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Set::Base => "SetBase",
+            Set::Auxiliary => "SetAuxiliary",
+            Set::Marks => "SetMarks",
+            Set::Punctuation => "SetPunctuation",
+            Set::Numerals => "SetNumerals",
+            Set::Currency => "SetCurrency",
+        }
+    }
+}
+
+impl Orth {
+    /// The characters of a set, as the panel shows them: auxiliary marks
+    /// that are not base marks go with the auxiliary letters.
+    pub fn set(&self, s: Set) -> Vec<u32> {
+        match s {
+            Set::Base => self.base.clone(),
+            Set::Auxiliary => {
+                self.auxiliary.iter().chain(self.auxiliary_marks.iter().filter(|m| !self.base_marks.contains(m))).copied().collect()
+            }
+            Set::Marks => self.base_marks.clone(),
+            Set::Punctuation => self.punctuation.clone(),
+            Set::Numerals => self.numerals.clone(),
+            Set::Currency => self.currency.clone(),
+        }
+    }
+
+    /// Is the character of the script of the orthography? (Unicode Script
+    /// property; see tools/gen_coverage.py.)
+    pub fn own(&self, c: u32, in_letters: bool) -> bool {
+        if in_letters { !self.shared.contains(&c) } else { self.native.contains(&c) }
+    }
+
+    /// Which sets count: the names for "In sets".
+    pub fn counted_sets(&self, all_sets: bool) -> Vec<Set> {
+        Set::ALL
+            .into_iter()
+            .filter(|&s| match s {
+                Set::Base => true,
+                Set::Marks => all_sets && !self.base_marks.is_empty() || !self.required_marks.is_empty(),
+                _ => all_sets && !self.set(s).is_empty(),
+            })
+            .collect()
+    }
+}
+
+/// The characters an orthography needs under the options, without repeats:
+/// (character, of the script itself).
+pub fn required(o: &Orth, all_sets: bool) -> Vec<(u32, bool)> {
+    let sets: Vec<(&Vec<u32>, bool)> = if all_sets {
+        vec![
+            (&o.base, true),
+            (&o.base_marks, true),
+            (&o.auxiliary, true),
+            (&o.auxiliary_marks, true),
+            (&o.punctuation, false),
+            (&o.numerals, false),
+            (&o.currency, false),
+        ]
     } else {
-        vec![&o.base, &o.base_marks, &o.auxiliary, &o.auxiliary_marks, &o.punctuation, &o.numerals, &o.currency]
+        vec![(&o.base, true), (&o.required_marks, true)]
     };
-    let mut v: Vec<u32> = sets.into_iter().flatten().copied().collect();
     let mut seen = std::collections::HashSet::new();
-    v.retain(|c| seen.insert(*c));
+    let mut v = Vec::new();
+    for (set, letters) in sets {
+        for &c in set {
+            if seen.insert(c) {
+                v.push((c, o.own(c, letters)));
+            }
+        }
+    }
     v
 }
 
@@ -320,23 +486,130 @@ pub fn percent(have: usize, total: usize) -> u32 {
     }
 }
 
+/// Characters counted for a bar: all of them and those of the script itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Count {
+    pub have: usize,
+    pub total: usize,
+    pub own_have: usize,
+    pub own_total: usize,
+}
+
+impl Count {
+    fn of(need: &[(u32, bool)], font: &CharSet) -> Count {
+        let mut n = Count::default();
+        for &(c, own) in need {
+            let has = font.has(c);
+            n.total += 1;
+            n.have += has as usize;
+            n.own_total += own as usize;
+            n.own_have += (own && has) as usize;
+        }
+        n
+    }
+
+    pub fn percent(&self) -> u32 {
+        percent(self.have, self.total)
+    }
+
+    /// The parts of the bar in percent: own characters, then shared ones.
+    pub fn parts(&self) -> (u32, u32) {
+        let t = self.total.max(1) as f64;
+        parts(self.percent(), self.own_have as f64 / t, (self.have - self.own_have) as f64 / t)
+    }
+
+    /// Supported: some character of the script itself is there (shared
+    /// characters such as digits or the apostrophe alone do not count).
+    pub fn supported(&self) -> bool {
+        if self.own_total > 0 { self.own_have > 0 } else { self.have > 0 }
+    }
+}
+
+/// Split `all` percent into the own and shared parts by their shares (0–1).
+/// Together they make `all`; a part that is not 0 is at least 1.
+fn parts(all: u32, own: f64, shared: f64) -> (u32, u32) {
+    if all == 0 {
+        return (0, 0);
+    }
+    let mut o = if own > 0.0 { ((own * 100.0).round() as u32).clamp(1, all) } else { 0 };
+    if shared > 0.0 && o == all && o > 1 {
+        o -= 1;
+    }
+    (o, all - o)
+}
+
+/// The bar of a script: the average of the bars of its languages.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Share {
+    /// Shares of all the characters: own ones, shared ones (0–1).
+    pub own: f64,
+    pub shared: f64,
+    /// Every language has every character.
+    pub full: bool,
+    /// Some language is supported (`Count::supported`).
+    pub supported: bool,
+    /// Some character is there.
+    pub any: bool,
+}
+
+impl Share {
+    fn of(langs: &[LangRow]) -> Share {
+        let n = langs.len().max(1) as f64;
+        let mut s = Share { full: !langs.is_empty(), ..Share::default() };
+        for l in langs {
+            let c = &l.count;
+            let t = c.total.max(1) as f64;
+            s.own += c.own_have as f64 / t / n;
+            s.shared += (c.have - c.own_have) as f64 / t / n;
+            s.full &= c.have == c.total;
+            s.supported |= c.supported();
+            s.any |= c.have > 0;
+        }
+        s
+    }
+
+    pub fn percent(&self) -> u32 {
+        match (self.any, self.full) {
+            (false, _) => 0,
+            (_, true) => 100,
+            _ => (((self.own + self.shared) * 100.0).round() as u32).clamp(1, 99),
+        }
+    }
+
+    pub fn parts(&self) -> (u32, u32) {
+        parts(self.percent(), self.own, self.shared)
+    }
+}
+
+/// Result of the shaping checks of a language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shaping {
+    /// The orthography has no shaping checks.
+    None,
+    /// Not checked: characters are missing, or the font is not OpenType.
+    Unchecked,
+    Passed,
+    Failed,
+}
+
 /// A language in a script: its best covered orthography.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LangRow {
     /// Index in `Db::langs`, index in `Lang::orths`.
     pub lang: usize,
     pub orth: usize,
-    pub have: usize,
-    pub total: usize,
+    pub count: Count,
+    pub shaping: Shaping,
 }
 
 impl LangRow {
     pub fn percent(&self) -> u32 {
-        percent(self.have, self.total)
+        self.count.percent()
     }
 
+    /// Supported by Hyperglot's rule: every character, and shaping passes.
     pub fn covered(&self) -> bool {
-        self.have == self.total
+        self.count.have == self.count.total && self.shaping != Shaping::Failed
     }
 }
 
@@ -344,12 +617,15 @@ impl LangRow {
 pub struct ScriptRow {
     pub name: String,
     pub langs: Vec<LangRow>,
+    /// Languages covered.
     pub covered: usize,
+    /// The bar: the average of its languages (all of them, hidden or not).
+    pub share: Share,
 }
 
 impl ScriptRow {
     pub fn percent(&self) -> u32 {
-        percent(self.covered, self.langs.len())
+        self.share.percent()
     }
 }
 
@@ -364,17 +640,31 @@ pub struct Report {
     pub scripts_covered: usize,
 }
 
-pub fn report(db: &Db, opt: &Options, font: &CharSet) -> Report {
+pub fn report(db: &Db, opt: &Options, font: &CharSet, shaper: Option<&dyn Shaper>) -> Report {
     let mut r = Report::default();
     let mut by_script: std::collections::BTreeMap<&str, ScriptRow> = std::collections::BTreeMap::new();
     for (li, l) in db.langs.iter().enumerate().filter(|(_, l)| opt.lang(l)) {
         let mut rows: Vec<(&str, LangRow)> = Vec::new();
         for (oi, o) in l.orths.iter().enumerate().filter(|(_, o)| opt.orth(o)) {
-            let need = required(o, opt.letters_only);
-            let row = LangRow { lang: li, orth: oi, have: need.iter().filter(|&&c| font.has(c)).count(), total: need.len() };
+            let count = Count::of(&required(o, opt.all_sets), font);
+            let shaping = if !o.shaping_checks(opt.all_sets) {
+                Shaping::None
+            } else if count.have < count.total {
+                Shaping::Unchecked
+            } else {
+                match shaper {
+                    Some(sh) if shaping_problems(o, opt.all_sets, sh, true).is_empty() => Shaping::Passed,
+                    Some(_) => Shaping::Failed,
+                    None => Shaping::Unchecked,
+                }
+            };
+            let row = LangRow { lang: li, orth: oi, count, shaping };
+            let better = |a: &LangRow, b: &LangRow| {
+                (a.covered(), a.count.have * b.count.total) > (b.covered(), b.count.have * a.count.total)
+            };
             match rows.iter_mut().find(|(s, _)| *s == o.script) {
                 // Several orthographies in one script: the better covered one.
-                Some((_, old)) if row.have * old.total > old.have * row.total => *old = row,
+                Some((_, old)) if better(&row, old) => *old = row,
                 Some(_) => {}
                 None => rows.push((&o.script, row)),
             }
@@ -388,14 +678,211 @@ pub fn report(db: &Db, opt: &Options, font: &CharSet) -> Report {
             r.speakers += l.speakers.unwrap_or(0);
         }
         for (s, row) in rows {
-            let e = by_script.entry(s).or_insert_with(|| ScriptRow { name: s.to_string(), langs: Vec::new(), covered: 0 });
+            let e = by_script.entry(s).or_insert_with(|| ScriptRow { name: s.to_string(), langs: Vec::new(), covered: 0, share: Share::default() });
             e.covered += row.covered() as usize;
             e.langs.push(row);
         }
     }
-    r.scripts = by_script.into_values().collect();
+    r.scripts = by_script
+        .into_values()
+        .map(|mut s| {
+            s.share = Share::of(&s.langs);
+            s
+        })
+        .collect();
     r.scripts_covered = r.scripts.iter().filter(|s| s.covered > 0).count();
     r
+}
+
+// ---------------------------------------------------------------------------
+// Shaping checks (hyperglot/checks, shaping on, threshold 0.01)
+
+/// A shaped glyph: its number and offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glyph {
+    pub id: u32,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Text shaping by the font (src/shaping.rs).
+pub trait Shaper {
+    fn shape(&self, text: &str) -> Rc<Vec<Glyph>>;
+    /// The glyph of a character by the character map (not 0).
+    fn glyph(&self, c: u32) -> Option<u32>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Arabic, N'Ko, Syriac letters change their form when joined.
+    Joining,
+    /// Marks of base + mark clusters are attached.
+    Marks,
+    /// Devanagari conjuncts form.
+    Conjuncts,
+    /// Devanagari half forms form.
+    HalfForms,
+}
+
+impl Check {
+    /// Translation key of the name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Check::Joining => "ShapingJoining",
+            Check::Marks => "ShapingMarks",
+            Check::Conjuncts => "ShapingConjuncts",
+            Check::HalfForms => "ShapingHalfForms",
+        }
+    }
+}
+
+/// A failed check and what failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub check: Check,
+    pub items: Vec<String>,
+}
+
+const ZWJ: char = '\u{200D}';
+const VIRAMA: char = '\u{094D}';
+
+impl Orth {
+    fn sets(all_sets: bool) -> usize {
+        if all_sets { 2 } else { 1 }
+    }
+
+    /// Does the orthography have shaping checks?
+    pub fn shaping_checks(&self, all_sets: bool) -> bool {
+        !self.checks(all_sets).is_empty()
+    }
+
+    /// The checks that run, in the order Hyperglot runs them.
+    pub fn checks(&self, all_sets: bool) -> Vec<Check> {
+        let n = Orth::sets(all_sets);
+        let mut v = Vec::new();
+        if self.clusters[..n].iter().any(|c| !c.is_empty()) {
+            v.push(Check::Marks);
+        }
+        if self.joining[..n].iter().any(|j| !j.is_empty()) {
+            v.push(Check::Joining);
+        }
+        if !self.conjuncts.is_empty() {
+            v.push(Check::Conjuncts);
+        }
+        if !self.halfforms.is_empty() {
+            v.push(Check::HalfForms);
+        }
+        v
+    }
+}
+
+fn ids(g: &[Glyph]) -> Vec<u32> {
+    g.iter().map(|g| g.id).collect()
+}
+
+/// check_joining: the shaping with zero width joiners differs from the one
+/// with spaces in every position the joining type allows.
+fn joins(sh: &dyn Shaper, t: char, c: char) -> bool {
+    let variants = |j: char| -> Vec<String> {
+        match t {
+            'R' => vec![format!("{j}{c}")],
+            'D' => vec![format!("{j}{c}"), format!("{j}{c}{j}"), format!("{c}{j}")],
+            'L' => vec![format!("{c}{j}")],
+            _ => Vec::new(),
+        }
+    };
+    if sh.shape(&c.to_string()).first().is_none_or(|g| g.id == 0) {
+        return false;
+    }
+    variants(' ').iter().zip(variants(ZWJ)).all(|(plain, joined)| ids(&sh.shape(plain)) != ids(&sh.shape(&joined)))
+}
+
+/// check_mark_attachment: every mark of the cluster is moved by GPOS (or
+/// the cluster becomes one glyph). `single`: the entry is one character.
+fn attached(sh: &dyn Shaper, seq: &str, marks: &str, single: bool) -> bool {
+    let data = sh.shape(seq);
+    if data.len() == 1 && (!single || seq.chars().count() == 2) {
+        return true;
+    }
+    let bases: Vec<Option<u32>> = seq.chars().filter(|c| !marks.contains(*c)).map(|c| sh.glyph(c as u32)).collect();
+    let marks: Vec<Option<u32>> = marks.chars().map(|c| sh.glyph(c as u32)).collect();
+    data.iter().all(|g| g.id != 0 && (bases.contains(&Some(g.id)) || !marks.contains(&Some(g.id)) || g.dx != 0 || g.dy != 0))
+}
+
+/// check_brahmi_conjuncts: no missing glyph or dotted circle, and the virama
+/// goes away (or stays after ZWNJ).
+fn conjunct(sh: &dyn Shaper, s: &str) -> bool {
+    let data = sh.shape(s);
+    let dotted = sh.glyph(0x25CC);
+    if data.iter().any(|g| g.id == 0 || Some(g.id) == dotted) {
+        return false;
+    }
+    if !s.contains(VIRAMA) || s.starts_with(VIRAMA) || s.ends_with(VIRAMA) {
+        return true;
+    }
+    let Some(v) = sh.glyph(VIRAMA as u32) else { return false };
+    let consumed = s.contains("\u{94D}\u{200D}");
+    let remains = !consumed && s.contains("\u{94D}\u{200C}");
+    let has = data.iter().any(|g| g.id == v);
+    if remains { has } else { !has }
+}
+
+/// check_brahmi_halfforms: consonant + virama + ZWJ loses the virama.
+fn halfform(sh: &dyn Shaper, s: &str) -> bool {
+    let Some(v) = sh.glyph(VIRAMA as u32) else { return false };
+    !sh.shape(&format!("{s}{ZWJ}")).iter().any(|g| g.id == v)
+}
+
+/// The shaping checks that fail; `first` = stop at the first failure.
+pub fn shaping_problems(o: &Orth, all_sets: bool, sh: &dyn Shaper, first: bool) -> Vec<Problem> {
+    let n = Orth::sets(all_sets);
+    let mut out = Vec::new();
+    for check in o.checks(all_sets) {
+        let mut items: Vec<String> = Vec::new();
+        let mut fail = |s: String| {
+            if !items.contains(&s) {
+                items.push(s);
+            }
+            !first
+        };
+        match check {
+            Check::Marks => {
+                for (seq, marks, single) in o.clusters[..n].iter().flatten() {
+                    if !attached(sh, seq, marks, *single) && !fail(seq.clone()) {
+                        break;
+                    }
+                }
+            }
+            Check::Joining => {
+                for &(t, c) in o.joining[..n].iter().flatten() {
+                    if !joins(sh, t, c) && !fail(c.to_string()) {
+                        break;
+                    }
+                }
+            }
+            Check::Conjuncts => {
+                for c in &o.conjuncts {
+                    if !conjunct(sh, c) && !fail(c.clone()) {
+                        break;
+                    }
+                }
+            }
+            Check::HalfForms => {
+                for c in &o.halfforms {
+                    if !halfform(sh, c) && !fail(c.clone()) {
+                        break;
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            out.push(Problem { check, items });
+            if first {
+                break;
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -527,9 +1014,10 @@ pub fn sort_langs(db: &Db, rows: &mut [LangRow], sort: &Sort) {
 
 /// Scripts to show for the filter text: (script, whether the filter opens
 /// it). A script found by its name keeps all its languages; otherwise the
-/// languages found by name, autonym or ISO code stay. `uncovered` = false
-/// leaves out languages with 0 %.
-pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, uncovered: bool) -> Vec<(ScriptRow, bool)> {
+/// languages found by name, autonym or ISO code stay. Without
+/// `unsupported_scripts` / `unsupported_langs` the ones without a single
+/// character of their own script go.
+pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_scripts: bool, unsupported_langs: bool) -> Vec<(ScriptRow, bool)> {
     let query = query.trim();
     let lang_score = |r: &LangRow| {
         let l = &db.langs[r.lang];
@@ -548,15 +1036,15 @@ pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, uncovered: bool) -> V
         best.max(1)
     };
     let mut out = Vec::new();
-    for s in scripts {
-        let mut langs: Vec<LangRow> = s.langs.iter().filter(|r| uncovered || r.have > 0).cloned().collect();
+    for s in scripts.iter().filter(|s| unsupported_scripts || s.share.supported) {
+        let mut langs: Vec<LangRow> = s.langs.iter().filter(|r| unsupported_langs || r.count.supported()).cloned().collect();
         let mut open = false;
         if !query.is_empty() && crate::fuzzy::score(&s.name, query).is_none_or(|v| v > limit) {
             langs.retain(|r| lang_score(r).is_some_and(|v| v <= limit));
             open = true;
         }
         if !langs.is_empty() {
-            out.push((ScriptRow { name: s.name.clone(), langs, covered: s.covered }, open));
+            out.push((ScriptRow { name: s.name.clone(), langs, covered: s.covered, share: s.share }, open));
         }
     }
     out
@@ -627,7 +1115,7 @@ mod tests {
         // shaping=False) on the character map of DejaVu Sans.
         let Some(f) = font_chars(DEJAVU) else { return };
         let covered = |o: &Options| -> Vec<(String, usize)> {
-            report(db(), o, &f).scripts.into_iter().filter(|s| s.covered > 0).map(|s| (s.name, s.covered)).collect()
+            report(db(), o, &f, None).scripts.into_iter().filter(|s| s.covered > 0).map(|s| (s.name, s.covered)).collect()
         };
         let base = covered(&Options::default());
         let want = [
@@ -652,13 +1140,81 @@ mod tests {
         // Serbian letters in Cyrillic only: not covered, about a half.
         let srp = db().langs.iter().position(|l| l.iso == "srp").unwrap();
         let cyr: Vec<u32> = "АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЂЈЉЊЋЏабвгдежзиклмнопрстуфхцчшђјљњћџ\u{301}".chars().map(|c| c as u32).collect();
-        let r = report(db(), &Options::default(), &CharSet::new(cyr.into_iter()));
+        let r = report(db(), &Options::default(), &CharSet::new(cyr.into_iter()), None);
         let row = r.scripts.iter().find(|s| s.name == "Cyrillic").unwrap().langs.iter().find(|l| l.lang == srp).unwrap().clone();
         assert!(!row.covered() && (40..70).contains(&row.percent()), "{row:?}");
     }
 
+    #[test]
+    fn shaping_same_as_hyperglot() {
+        // hyperglot 0.8.2 FontChecker.get_supported_languages(shaping=True,
+        // shaping_threshold=0.01) on DejaVu Sans: shaping drops 27 of them.
+        let (Some(f), Ok(data)) = (font_chars(DEJAVU), std::fs::read(DEJAVU)) else { return };
+        let sh = crate::shaping::FontShaper::new(data, 0).unwrap();
+        let r = report(db(), &Options::default(), &f, Some(&sh));
+        let got: Vec<(String, usize)> = r.scripts.iter().filter(|s| s.covered > 0).map(|s| (s.name.clone(), s.covered)).collect();
+        for (s, n) in [("Arabic", 35), ("Cyrillic", 88), ("Greek", 1), ("Hebrew", 2), ("Latin", 534)] {
+            assert!(got.contains(&(s.to_string(), n)), "{s} {n}: {got:?}");
+        }
+        // Greek: the marks of ΐ ΰ are not attached (Hyperglot shapes them decomposed).
+        let ell = r.scripts.iter().find(|s| s.name == "Greek").unwrap().langs.iter().find(|l| db().langs[l.lang].iso == "ell").unwrap();
+        assert_eq!((ell.count.have == ell.count.total, ell.shaping), (true, Shaping::Failed));
+        let o = &db().langs[ell.lang].orths[ell.orth];
+        let p = shaping_problems(o, false, &sh, false);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].check, Check::Marks);
+        // Arabic letters join.
+        let arb = db().langs.iter().find(|l| l.iso == "arb").unwrap();
+        assert!(shaping_problems(&arb.orths[0], false, &sh, false).is_empty());
+        assert!(arb.orths[0].checks(false).contains(&Check::Joining));
+    }
+
+    #[test]
+    fn own_and_shared() {
+        // Assamese: the apostrophe U+02BC of the base set is shared, the
+        // Bengali digits of the numerals are its own.
+        let asm = db().langs.iter().find(|l| l.iso == "asm").unwrap();
+        let o = &asm.orths[0];
+        let base = required(o, false);
+        assert!(base.contains(&(0x2BC, false)) && base.contains(&(0x995, true)));
+        let all = required(o, true);
+        assert!(all.contains(&(0x9E6, true)) && all.contains(&(0x30, false)) && all.contains(&(0x2E, false)));
+        // Its virama is a mark the base letters need.
+        assert_eq!(o.counted_sets(false), [Set::Base, Set::Marks]);
+        assert_eq!(o.counted_sets(true).len(), 6);
+        // The bar: own characters, then shared ones; a part with characters shows.
+        let c = Count { have: 3, total: 200, own_have: 0, own_total: 150 };
+        assert_eq!((c.percent(), c.parts(), c.supported()), (2, (0, 2), false));
+        let c = Count { have: 199, total: 200, own_have: 150, own_total: 150 };
+        assert_eq!((c.percent(), c.parts(), c.supported()), (99, (75, 24), true));
+        let c = Count { have: 100, total: 100, own_have: 99, own_total: 99 };
+        assert_eq!(c.parts(), (99, 1));
+        // Contributors and sources.
+        assert!(!asm.contributors.is_empty() && asm.sources.iter().any(|s| s.contains("Wikipedia") && !s.contains('*')));
+    }
+
+    #[test]
+    fn script_bar_counts_characters() {
+        // Issues of 0.3.0: a script was 0 % while its languages had characters.
+        let f = CharSet::new([0x2BC].into_iter().chain(0x20..0x7F).chain(0x400..0x500));
+        for all_sets in [false, true] {
+            let r = report(db(), &Options { all_sets, ..Options::default() }, &f, None);
+            for s in &r.scripts {
+                let any = s.langs.iter().any(|l| l.count.have > 0);
+                assert_eq!(s.percent() > 0, any, "{} {all_sets}", s.name);
+            }
+            let cyr = r.scripts.iter().find(|s| s.name == "Cyrillic").unwrap();
+            assert!(cyr.percent() > 50 && cyr.covered < cyr.langs.len(), "{:?}", cyr.share);
+        }
+    }
+
     fn script(name: &str, covered: usize, total: usize) -> ScriptRow {
-        ScriptRow { name: name.into(), covered, langs: (0..total).map(|i| LangRow { lang: i, orth: 0, have: 0, total: 1 }).collect() }
+        let row = |i| {
+            let have = (i < covered) as usize;
+            LangRow { lang: i, orth: 0, count: Count { have, total: 1, own_have: have, own_total: 1 }, shaping: Shaping::None }
+        };
+        let langs: Vec<LangRow> = (0..total).map(row).collect();
+        ScriptRow { name: name.into(), covered, share: Share::of(&langs), langs }
     }
 
     #[test]
@@ -705,12 +1261,18 @@ mod tests {
 
     #[test]
     fn filtering() {
-        let f = CharSet::new(0x20..0x250);
-        let r = report(db(), &Options::default(), &f);
-        let names = |q: &str, unc: bool| filter(db(), &r.scripts, q, unc);
+        let f = CharSet::new((0x20..0x250).chain([0x2BC]));
+        let r = report(db(), &Options::default(), &f, None);
+        let names = |q: &str, unc: bool| filter(db(), &r.scripts, q, true, unc);
         assert_eq!(names("", true).len(), r.scripts.len());
-        // Only Latin letters: other scripts have nothing at 0 %.
-        assert!(names("", false).iter().all(|(s, _)| s.langs.iter().all(|l| l.have > 0)));
+        // Only Latin letters: other scripts have nothing of their own.
+        assert!(names("", false).iter().all(|(s, _)| s.langs.iter().all(|l| l.count.supported())));
+        let scripts = filter(db(), &r.scripts, "", false, true);
+        assert!(scripts.iter().any(|(s, _)| s.name == "Latin") && !scripts.iter().any(|(s, _)| s.name == "Bengali"));
+        // Bengali still shows the apostrophe U+02BC of Assamese: shared, 1 %.
+        let beng = r.scripts.iter().find(|s| s.name == "Bengali").unwrap();
+        assert!(beng.percent() > 0 && beng.share.own == 0.0 && !beng.share.supported, "{:?}", beng.share);
+        assert_eq!(beng.share.parts(), (0, 1));
         // A script by its name: closed, with all languages.
         let cyr = names("cyril", true);
         assert_eq!((cyr.len(), cyr[0].0.name.as_str(), cyr[0].1), (1, "Cyrillic", false));

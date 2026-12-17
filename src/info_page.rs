@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::config::{TablesLayout, Variant};
-use crate::font::model::{FieldKind, Grid, InfoDoc, Item, WARN, field_text, heading_text};
+use crate::font::model::{FieldKind, Grid, InfoDoc, Item, SecKind, WARN, field_text, heading_text};
 use crate::gdi::{self, Palette, draw_text, fill, frame, rect, scale, text_height, text_width};
 use crate::icons;
 use crate::pack;
@@ -26,6 +26,8 @@ pub struct Fonts {
 
 /// What the page needs besides the document.
 pub struct Ctx<'a> {
+    /// Sections shown: Checks, Tech Specs (the tool bar of the tab).
+    pub show: [bool; 2],
     pub fonts: &'a Fonts,
     pub dpi: i32,
     /// Lines of a folded block.
@@ -39,6 +41,30 @@ pub struct Ctx<'a> {
     pub colors: [u32; 3],
     /// How narrow Tech Specs tables are laid out.
     pub tables_layout: TablesLayout,
+}
+
+/// The sign before the value of a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    None,
+    Warn,
+    Ok,
+}
+
+impl Ctx<'_> {
+    /// Is a section of this kind shown?
+    pub fn shown(&self, k: SecKind) -> bool {
+        match k {
+            SecKind::Plain => true,
+            SecKind::Checks => self.show[0],
+            SecKind::TechSpecs => self.show[1],
+        }
+    }
+}
+
+/// Room for the sign before a value.
+fn sign_w(dpi: i32) -> i32 {
+    scale(24, dpi)
 }
 
 /// A foldable place: a field, a grid row (long cell), a group of grid rows.
@@ -60,8 +86,9 @@ pub struct Fold {
 pub enum Kind {
     Title,
     Section,
-    /// `value_x`: left edge of the value column; `boxed`: framed block.
-    Field { value_x: i32, boxed: bool, url: bool, fold: Option<Fold> },
+    /// `value_x`: left edge of the value column; `boxed`: framed block;
+    /// `sign`: a warning sign or a tick before the value (Checks).
+    Field { value_x: i32, boxed: bool, url: bool, fold: Option<Fold>, sign: Sign },
     /// Field::Tiles: `per` lines in a block; the blocks' left edges; the
     /// columns inside a block (right edge of the value, left edge of the text).
     Tiles { value_x: i32, per: usize, blocks: Rc<Vec<i32>>, cols: (i32, i32) },
@@ -607,13 +634,18 @@ fn layout_other(
         }
         Item::Field(f) => {
             let value_x = m.pad + lw + m.label_gap;
-            let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
+            let sign = match f.kind {
+                FieldKind::Warning => Sign::Warn,
+                FieldKind::Passed => Sign::Ok,
+                _ => Sign::None,
+            };
+            let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi)) - if sign == Sign::None { 0 } else { sign_w(ctx.dpi) };
             let url = f.kind == FieldKind::Url;
             let (lh, vh, boxed, fold) = with_font(dc, fonts.ui, || {
                 let lh = text_height(dc, &f.label, lw.max(1));
                 // A framed block: a value with line breaks, or one very
                 // long line. A framed block taller than the fold folds.
-                let boxed = f.kind == FieldKind::Multi || f.value.chars().count() > LONG_LINE;
+                let boxed = sign == Sign::None && (f.kind == FieldKind::Multi || f.value.chars().count() > LONG_LINE);
                 if !boxed {
                     return (lh, text_height(dc, &f.value, vw), false, None);
                 }
@@ -629,7 +661,7 @@ fn layout_other(
                 (lh, shown + 2 * m.box_pad, true, Some(Fold { key, open }))
             });
             let h = lh.max(vh);
-            blocks.push(blk(y, h, si, ii, 0, Kind::Field { value_x, boxed, url, fold }));
+            blocks.push(blk(y, h, si, ii, 0, Kind::Field { value_x, boxed, url, fold, sign }));
             y += h + m.row_gap;
         }
         Item::Heading { tag, text } => {
@@ -685,6 +717,9 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
 
     let common = with_font(dc, fonts.ui, || label_width(dc, doc, 0..doc.sections.len().min(4), inner * 2 / 5));
     for (si, s) in doc.sections.iter().enumerate() {
+        if !ctx.shown(s.kind) {
+            continue;
+        }
         let (top, bottom) = mg(1);
         y += top;
         // The H2 line is drawn at the bottom of the block.
@@ -1083,7 +1118,7 @@ pub fn paint(
                 paint_heading(dc, ctx, pal, 1, None, &s.title, &rect(m.pad, y, width - m.pad_r, y + b.h - scale(4, ctx.dpi)));
                 fill(dc, &rect(m.pad, y + b.h - 1, width - m.pad_r, y + b.h), pal.line);
             }
-            Kind::Field { value_x, boxed, url, fold } => {
+            Kind::Field { value_x, boxed, url, fold, sign } => {
                 let Item::Field(f) = &doc.sections[b.sec].items[b.item] else { continue };
                 with_font(dc, fonts.ui, || {
                     unsafe { SetTextColor(dc, pal.dim) };
@@ -1107,6 +1142,16 @@ pub fn paint(
                             paint_button(dc, r, fd.open, btn_hover, pal, pal.boxed, ctx.dpi);
                         }
                     }
+                } else if *sign != Sign::None {
+                    // Checks: a warning sign or a tick, then the text.
+                    let line_h = with_font(dc, fonts.ui, || gdi::line_height(dc));
+                    let (shape, color) = if *sign == Sign::Warn { (icons::TRIANGLE_ALERT, pal.warn) } else { (icons::CIRCLE_CHECK, pal.ok) };
+                    let size = scale(16, ctx.dpi);
+                    icon(dc, shape, &rect(vr.left, vr.top, vr.left + size, vr.top + line_h), size, color, pal.back);
+                    with_font(dc, fonts.ui, || {
+                        unsafe { SetTextColor(dc, pal.text) };
+                        draw_text(dc, &f.value, &rect(vr.left + sign_w(ctx.dpi), vr.top, vr.right, vr.bottom), gdi::WRAP);
+                    });
                 } else {
                     let font = if *url && hover == HoverAt::Block(bi) { fonts.link } else { fonts.ui };
                     with_font(dc, font, || {

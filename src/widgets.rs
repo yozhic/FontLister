@@ -1,5 +1,6 @@
-//! Small controls drawn by the plugin: switches, icons, the filter field,
-//! progress bars. Shared by the Glyphs and the Coverage tabs.
+//! Small controls drawn by the plugin: switches, check boxes, segmented
+//! buttons, icons, the filter field and row, progress bars, the shadow of a
+//! panel. Shared by the Glyphs, Coverage and Info tabs.
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
@@ -51,18 +52,130 @@ pub fn icon(canvas: Canvas, shape: icons::Icon, r: &RECT, size: i32, color: u32,
     }
 }
 
-/// A progress bar, `percent` 0–100. Call `gdi::flush` before.
-pub fn progress(canvas: Canvas, pal: &Palette, r: &RECT, percent: u32, clip: &RECT) {
+/// A progress bar in two parts, percent 0–100 each: `own` (accent colour),
+/// then `shared` (slate grey). A part that is not 0 is at least a dot.
+/// Call `gdi::flush` before.
+pub fn progress(canvas: Canvas, pal: &Palette, r: &RECT, own: u32, shared: u32, clip: &RECT) {
     let (l, t, rr, b) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
     if rr - l < 4.0 {
         return;
     }
-    let rad = (b - t) / 2.0;
+    let (h, rad) = (b - t, (b - t) / 2.0);
     canvas.round_rect(l, t, rr, b, rad, pal.line, clip);
-    if percent > 0 {
-        // The filled part is at least a dot.
-        let w = ((rr - l) * percent as f32 / 100.0).max(b - t);
-        canvas.round_rect(l, t, l + w, b, rad, pal.accent, clip);
+    let width = |p: u32| (rr - l) * p.min(100) as f32 / 100.0;
+    let own_w = if own > 0 { width(own).max(h) } else { 0.0 };
+    if shared > 0 {
+        let all = width(own + shared).max(own_w + h * 0.75).max(h).min(rr - l);
+        canvas.round_rect(l, t, l + all, b, rad, pal.shared, clip);
+    }
+    if own > 0 {
+        canvas.round_rect(l, t, l + own_w.min(rr - l), b, rad, pal.accent, clip);
+    }
+}
+
+/// Size of the box of a check box.
+fn check_box(dpi: i32) -> i32 {
+    scale(16, dpi)
+}
+
+/// Width of a check box with its label.
+pub fn checkbox_width(dc: HDC, font: HFONT, dpi: i32, label: &str) -> i32 {
+    check_box(dpi) + scale(8, dpi) + with_font(dc, font, || text_width(dc, label))
+}
+
+/// A check box (Windows 11 look: a blue square with a white tick) with its
+/// label on the right.
+#[allow(clippy::too_many_arguments)]
+pub fn checkbox(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: &RECT, on: bool, label: &str, hover: bool) {
+    let s = check_box(dpi);
+    let (l, t) = (r.left, (r.top + r.bottom - s) / 2);
+    gdi::flush();
+    let (lf, tf, sf) = (l as f32, t as f32, s as f32);
+    let rad = scale(3, dpi) as f32;
+    if on {
+        canvas.round_rect(lf, tf, lf + sf, tf + sf, rad, if hover { icons::mix(pal.accent, pal.text, 50) } else { pal.accent }, r);
+        icon(canvas, icons::CHECK, &rect(l, t, l + s, t + s), s - scale(2, dpi), pal.back, r);
+    } else {
+        canvas.round_rect(lf, tf, lf + sf, tf + sf, rad, if hover { pal.text } else { pal.dim }, r);
+        canvas.round_rect(lf + 1.0, tf + 1.0, lf + sf - 1.0, tf + sf - 1.0, rad - 1.0, pal.back, r);
+    }
+    with_font(dc, font, || {
+        gdi::text_color(dc, pal.text);
+        draw_text(dc, label, &rect(l + s + scale(8, dpi), r.top, r.right, r.bottom), gdi::LINE);
+    });
+}
+
+/// Segmented buttons: the frame and its parts.
+#[derive(Clone, Copy)]
+pub struct Segmented {
+    pub frame: RECT,
+    pub parts: [RECT; 2],
+}
+
+/// Two segmented buttons of equal width for these labels, right edge `right`,
+/// vertically centred on `mid`.
+pub fn segmented_at(dc: HDC, font: HFONT, dpi: i32, labels: [&str; 2], right: i32, mid: i32) -> Segmented {
+    let w = with_font(dc, font, || labels.iter().map(|l| text_width(dc, l)).max().unwrap_or(0)) + scale(32, dpi);
+    let (h, inset) = (scale(30, dpi), scale(3, dpi));
+    let frame = rect(right - 2 * w - 2 * inset, mid - h / 2, right, mid - h / 2 + h);
+    let part = |i: i32| rect(frame.left + inset + i * w, frame.top + inset, frame.left + inset + (i + 1) * w, frame.bottom - inset);
+    Segmented { frame, parts: [part(0), part(1)] }
+}
+
+/// Draw segmented buttons. `strong`: the chosen part in the accent colour
+/// (Character sets); else a grey part (Hyperglot | Unicode).
+#[allow(clippy::too_many_arguments)]
+pub fn segmented(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, s: &Segmented, labels: [&str; 2], chosen: usize, hover: Option<usize>, strong: bool) {
+    gdi::flush();
+    let f = &s.frame;
+    let rad = scale(6, dpi) as f32;
+    let (l, t, r, b) = (f.left as f32, f.top as f32, f.right as f32, f.bottom as f32);
+    canvas.round_rect(l, t, r, b, rad, pal.line, f);
+    canvas.round_rect(l + 1.0, t + 1.0, r - 1.0, b - 1.0, rad - 1.0, if strong { pal.back } else { pal.bar }, f);
+    for (i, p) in s.parts.iter().enumerate() {
+        let fill = if i == chosen {
+            Some(if strong { pal.accent } else { pal.hover })
+        } else if hover == Some(i) {
+            Some(icons::mix(if strong { pal.back } else { pal.bar }, pal.hover, 160))
+        } else {
+            None
+        };
+        if let Some(c) = fill {
+            canvas.round_rect(p.left as f32, p.top as f32, p.right as f32, p.bottom as f32, rad - 2.0, c, f);
+        }
+    }
+    with_font(dc, font, || {
+        for (i, p) in s.parts.iter().enumerate() {
+            let color = match (i == chosen, strong) {
+                (true, true) => pal.back,
+                (true, false) => pal.text,
+                _ if hover == Some(i) => pal.text,
+                _ => pal.dim,
+            };
+            gdi::text_color(dc, color);
+            draw_text(dc, labels[i], p, windows_sys::Win32::Graphics::Gdi::DT_CENTER | gdi::LINE);
+        }
+    });
+}
+
+/// A light shadow around `frame`, `band` pixels wide, darkest (`alpha` of
+/// 255) at the frame. Call `gdi::flush` before.
+pub fn shadow(canvas: Canvas, frame: &RECT, band: i32, alpha: u32, clip: &RECT) {
+    let band_f = band.max(1) as f32;
+    for y in frame.top - band..frame.bottom + band {
+        for x in frame.left - band..frame.right + band {
+            let dx = (frame.left - 1 - x).max(x - frame.right).max(0);
+            let dy = (frame.top - 1 - y).max(y - frame.bottom).max(0);
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            let k = (1.0 - d / band_f).max(0.0);
+            let a = (alpha as f32 * k * k) as u32;
+            if a > 0 {
+                canvas.blend(x, y, 0, a, clip);
+            }
+        }
     }
 }
 
@@ -77,26 +190,35 @@ pub fn filter_clear_rect(f: &RECT, dpi: i32) -> RECT {
     rect(f.right - scale(4, dpi) - b, top, f.right - scale(4, dpi), top + b)
 }
 
-/// Where the EDIT control of a filter field goes.
-pub fn filter_edit_rect(f: &RECT, dpi: i32, font_h: i32) -> RECT {
-    let left = f.left + scale(8, dpi) + filter_icon(dpi) + scale(6, dpi);
-    let right = filter_clear_rect(f, dpi).left - scale(4, dpi);
-    let h = (font_h + scale(4, dpi)).min(f.bottom - f.top - 2);
-    let top = (f.top + f.bottom - h) / 2;
+/// The clear button at the right end of a filter row.
+pub fn filter_row_clear_rect(row: &RECT, dpi: i32) -> RECT {
+    let mut r = filter_clear_rect(row, dpi);
+    r.left -= scale(12, dpi);
+    r.right -= scale(12, dpi);
+    r
+}
+
+/// Where the EDIT control of a filter row goes: after the funnel at
+/// `funnel_x`.
+pub fn filter_row_edit_rect(row: &RECT, funnel_x: i32, dpi: i32, font_h: i32) -> RECT {
+    let left = funnel_x + filter_icon(dpi) + scale(10, dpi);
+    let right = filter_row_clear_rect(row, dpi).left - scale(4, dpi);
+    let h = (font_h + scale(4, dpi)).min(row.bottom - row.top - 2);
+    let top = (row.top + row.bottom - h) / 2;
     rect(left, top, right.max(left + 1), top + h)
 }
 
-/// The funnel on the left and, with text in the field, the clear cross.
-pub fn filter_icons(dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, f: &RECT, has_text: bool, clear_hover: bool) {
+/// A filter row: the funnel at `funnel_x` and, with text, the clear cross.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_row_icons(dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, row: &RECT, funnel_x: i32, has_text: bool, clear_hover: bool) {
     let size = filter_icon(dpi);
-    let c = filter_clear_rect(f, dpi);
+    let c = filter_row_clear_rect(row, dpi);
     if has_text && clear_hover {
         fill(dc, &c, pal.hover);
     }
     gdi::flush();
-    let left = f.left + scale(8, dpi);
-    icon(canvas, icons::FUNNEL, &rect(left, f.top, left + size, f.bottom), size, pal.dim, f);
+    icon(canvas, icons::FUNNEL, &rect(funnel_x, row.top, funnel_x + size, row.bottom), size, pal.dim, row);
     if has_text {
-        icon(canvas, icons::X, &c, size, if clear_hover { pal.text } else { pal.dim }, f);
+        icon(canvas, icons::X, &c, size, if clear_hover { pal.text } else { pal.dim }, row);
     }
 }
