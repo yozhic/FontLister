@@ -2,7 +2,9 @@
 //! built by tools/gen_coverage.py; Apache License 2.0, Rosetta Type). The
 //! checks are Hyperglot's own: every required character of an orthography is
 //! in the character map, and with a shaper its shaping checks pass (joining
-//! forms, mark attachment, Devanagari conjuncts and half forms).
+//! forms, mark attachment, Devanagari conjuncts and half forms). One
+//! difference: a letter with marks the font has as one character passes the
+//! mark check (docs/DEVMEMO.md, 18.12).
 //! Platform independent, covered by tests.
 
 use std::cmp::Ordering;
@@ -100,9 +102,9 @@ pub struct Orth {
     /// Characters of punctuation, numerals and currency of the script.
     native: Vec<u32>,
     /// Shaping checks: base + mark clusters (sequence, its marks, the entry
-    /// is one character), joining
+    /// when it is one character), joining
     /// characters (type D/R/L, character), conjuncts, half forms.
-    clusters: [Vec<(String, String, bool)>; 2],
+    clusters: [Vec<(String, String, Option<char>)>; 2],
     joining: [Vec<(char, char)>; 2],
     conjuncts: Vec<String>,
     halfforms: Vec<String>,
@@ -222,7 +224,7 @@ fn parse(text: &str) -> Db {
                             .map(|c| {
                                 let mut p = c.split('\u{1f}');
                                 let mut next = || p.next().unwrap_or_default().to_string();
-                                (next(), next(), next() == "1")
+                                (next(), next(), next().chars().next())
                             })
                             .collect()
                     }),
@@ -638,6 +640,9 @@ pub struct Report {
     /// Speakers of the covered languages.
     pub speakers: u64,
     pub scripts_covered: usize,
+    /// Languages not covered that have every character in some script but
+    /// fail its shaping checks.
+    pub failed_shaping: usize,
 }
 
 pub fn report(db: &Db, opt: &Options, font: &CharSet, shaper: Option<&dyn Shaper>) -> Report {
@@ -676,6 +681,8 @@ pub fn report(db: &Db, opt: &Options, font: &CharSet, shaper: Option<&dyn Shaper
         if rows.iter().any(|(_, row)| row.covered()) {
             r.covered += 1;
             r.speakers += l.speakers.unwrap_or(0);
+        } else if rows.iter().any(|(_, row)| row.count.have == row.count.total && row.shaping == Shaping::Failed) {
+            r.failed_shaping += 1;
         }
         for (s, row) in rows {
             let e = by_script.entry(s).or_insert_with(|| ScriptRow { name: s.to_string(), langs: Vec::new(), covered: 0, share: Share::default() });
@@ -798,8 +805,15 @@ fn joins(sh: &dyn Shaper, t: char, c: char) -> bool {
 }
 
 /// check_mark_attachment: every mark of the cluster is moved by GPOS (or
-/// the cluster becomes one glyph). `single`: the entry is one character.
-fn attached(sh: &dyn Shaper, seq: &str, marks: &str, single: bool) -> bool {
+/// the cluster becomes one glyph). `single`: the entry when it is one
+/// character. Unlike Hyperglot, a character the font has passes: Hyperglot
+/// decomposes it and reorders the marks, so DejaVu Sans failed Vietnamese and
+/// Greek with all their letters drawn right (owner's decision, 18.12).
+fn attached(sh: &dyn Shaper, seq: &str, marks: &str, single: Option<char>) -> bool {
+    if single.is_some_and(|c| sh.glyph(c as u32).is_some()) {
+        return true;
+    }
+    let single = single.is_some();
     let data = sh.shape(seq);
     if data.len() == 1 && (!single || seq.chars().count() == 2) {
         return true;
@@ -848,7 +862,7 @@ pub fn shaping_problems(o: &Orth, all_sets: bool, sh: &dyn Shaper, first: bool) 
         match check {
             Check::Marks => {
                 for (seq, marks, single) in o.clusters[..n].iter().flatten() {
-                    if !attached(sh, seq, marks, *single) && !fail(seq.clone()) {
+                    if !attached(sh, seq, marks, *single) && !fail(single.map_or(seq.clone(), String::from)) {
                         break;
                     }
                 }
@@ -1146,23 +1160,29 @@ mod tests {
     }
 
     #[test]
-    fn shaping_same_as_hyperglot() {
+    fn shaping_checks() {
         // hyperglot 0.8.2 FontChecker.get_supported_languages(shaping=True,
-        // shaping_threshold=0.01) on DejaVu Sans: shaping drops 27 of them.
+        // shaping_threshold=0.01) on DejaVu Sans, but letters the font has
+        // pass the mark check: Greek (ell) and Latin (soy, vie) gain.
         let (Some(f), Ok(data)) = (font_chars(DEJAVU), std::fs::read(DEJAVU)) else { return };
         let sh = crate::shaping::FontShaper::new(data, 0).unwrap();
         let r = report(db(), &Options::default(), &f, Some(&sh));
         let got: Vec<(String, usize)> = r.scripts.iter().filter(|s| s.covered > 0).map(|s| (s.name.clone(), s.covered)).collect();
-        for (s, n) in [("Arabic", 35), ("Cyrillic", 88), ("Greek", 1), ("Hebrew", 2), ("Latin", 534)] {
+        for (s, n) in [("Arabic", 35), ("Cyrillic", 88), ("Greek", 2), ("Hebrew", 2), ("Latin", 536)] {
             assert!(got.contains(&(s.to_string(), n)), "{s} {n}: {got:?}");
         }
-        // Greek: the marks of ΐ ΰ are not attached (Hyperglot shapes them decomposed).
-        let ell = r.scripts.iter().find(|s| s.name == "Greek").unwrap().langs.iter().find(|l| db().langs[l.lang].iso == "ell").unwrap();
-        assert_eq!((ell.count.have == ell.count.total, ell.shaping), (true, Shaping::Failed));
-        let o = &db().langs[ell.lang].orths[ell.orth];
-        let p = shaping_problems(o, false, &sh, false);
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].check, Check::Marks);
+        let row = |script: &str, iso: &str| {
+            let s = r.scripts.iter().find(|s| s.name == script).unwrap();
+            s.langs.iter().find(|l| db().langs[l.lang].iso == iso).unwrap().clone()
+        };
+        assert_eq!(row("Greek", "ell").shaping, Shaping::Passed);
+        // Hebrew: every character, but the points are not attached.
+        let heb = r.scripts.iter().find(|s| s.name == "Hebrew").unwrap();
+        let failed = heb.langs.iter().find(|l| l.shaping == Shaping::Failed && l.count.have == l.count.total).unwrap();
+        assert!(!failed.covered());
+        let o = &db().langs[failed.lang].orths[failed.orth];
+        assert_eq!(shaping_problems(o, false, &sh, false)[0].check, Check::Marks);
+        assert!(r.failed_shaping >= 1);
         // Arabic letters join.
         let arb = db().langs.iter().find(|l| l.iso == "arb").unwrap();
         assert!(shaping_problems(&arb.orths[0], false, &sh, false).is_empty());

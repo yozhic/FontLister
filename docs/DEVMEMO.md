@@ -385,3 +385,27 @@ Info (`src/font/checks.rs`, `src/info_page.rs`, `src/viewer.rs`):
 - `sfnt::info` получает байты шрифта и номер грани — для контуров (read-fonts model).
 
 Проверено: 75 тестов (шейпинг против Hyperglot на DejaVu Sans, свои/общие символы, полоса письменности, проверки Info на DejaVu Sans, DejaVu Sans Mono, Noto Naskh); check x86_64/i686 --locked без предупреждений; вкладка Coverage отрисована программной заменой GDI (светлая/тёмная, 100 %/150 %, узкое окно, панель языка, Unicode). Не проверено: в TC на Windows всё рисование; вкладку Info с Checks и панелью на Linux не отрисовать (только текстом через `examples/dump.rs`); размер .wlx с harfrust (по замеру 15.12 около +1 МБ).
+
+**18.12 — версия 0.3.2 (номер — по слову владельца).**
+
+Решения владельца по вопросам 0.3.1: Auxiliary в Base не добавлять (как Hyperglot по умолчанию); «неподдержанная» письменность/язык — без единого своего символа (как сделано); в проверке диакритики отойти от Hyperglot (ниже).
+
+*Отступление от Hyperglot (пометка владельца — со временем, возможно, вернуться).* Проверка посадки знаков (`check_mark_attachment`) в Hyperglot 0.8.2 раскладывает и готовые буквы из трёх и более частей и при этом переставляет знаки (`parse_chars`): ΐ шейпится как ι + ́ + ̈, ấ — как a + ́ + ̂. Шрифт с готовыми буквами без GPOS для такой перестановки проверку не проходит, хотя буквы рисует правильно (DejaVu Sans: вьетнамский, новогреческий; Elzevir Nova: новогреческий — из-за этого в 0.3.1 его сводка показывала 0 языков при 100 % у Modern Greek). Теперь буква, которая есть в шрифте одним символом, проверку проходит (`coverage::attached`; генератор пишет в запись кластера саму букву). Числа расходятся с Hyperglot: DejaVu Sans Base 664 → 667 (ell, soy, vie), All 618 → 623; Inter и Elzevir Nova +1 (ell); Noto Sans, Noto Sans Devanagari, Noto Naskh Arabic, Fira Slav — без изменений. Сравнение — `examples/coverage.rs` против `FontChecker(...).get_supported_languages(shaping=True)`.
+
+Coverage:
+- Сводка: если есть языки со всеми символами, но не прошедшие шейпинг, после «Covered by font» оранжевым: «N more with every character fail shaping (S sign)» (`Report::failed_shaping`). Такие языки не покрыты (как в Hyperglot), а их полоса символов — 100 %.
+- Активная кнопка Hyperglot | Unicode синяя, как у Base | All.
+- Серая часть полос — Cadet Grey #91A3B0 (вместо Slate Grey). Ключи `[Coverage] BaseSetLightColor, BaseSetDarkColor` (часть полосы со своими символами письменности, по умолчанию синий темы) и `AllSetsLightColor, AllSetsDarkColor` (общие символы, Cadet Grey); формат #RRGGBB.
+- Подсказки: кнопка языка — «Open Language Panel»; подсказки полос — в несколько строк по смыслу.
+- Панель языка: рамка — серая линия 1 px по самому краю (тень начиналась через пиксель — получался белый зазор); анимация открытия (проявление и подъём на 16 px, 180 мс) и закрытия (угасание, 140 мс), кадры по таймеру 15 мс; если в Windows выключена анимация (SPI_GETCLIENTAREAANIMATION), панель открывается сразу. Под проявляющейся панелью видна сводка и список, они гаснут вместе.
+- Заголовки наборов без «· not counted …» (наборы в учёте названы в In Sets).
+- Sources — список с маркерами и висячим отступом; веб-адреса в Sources, Note и требованиях — ссылки (цвет, подчёркивание, рука, подсказка с адресом, щелчок открывает браузер). Свой перенос строк по словам, длинный адрес переносится по буквам.
+
+Info:
+- Variable-шрифты: именованные экземпляры `fvar` — отдельные пункты меню Faces, как грани TTC (`FontFile::slots`, `Instance`); открывается экземпляр со значениями осей по умолчанию. Глифы рисует FreeType для выбранного экземпляра (номер экземпляра в битах 16+ индекса грани); цветные глифы, шейпинг Coverage и Checks — по умолчанию. В General: Style и Postscript name экземпляра, новое поле Axis Values («opsz 14, wght 100»). Имена — из таблицы name как есть (Inter: SemiBold, ExtraBold; fontview показывает Semibold, Extrabold — Windows их нормализует).
+- Details → Technologies: то, что fontview.exe пишет под именем шрифта. В шрифте это не хранится и Microsoft правило не описывает; выведено по наличию таблиц и совпало с fontview на InterVariable.ttf и ElzevirNova.otf: OpenType Layout (GSUB, GPOS, GDEF, BASE или JSTF), Digitally Signed (DSIG), TrueType Outlines (glyf) или PostScript Outlines (CFF, CFF2), OpenType Font Variations (fvar).
+- Details: OpenType Features — колонками (не меньше 2 строк в колонке), Stylistic Sets и Character Variants с именами — колонками «1. Имя» (не меньше 3 строк; без имён — по-прежнему «1, 2, 5–8»). Имена cvXX (FeatUILabelNameID) теперь читаются. По спецификации параметры (FeatureParams) есть только у 'size', 'ssXX', 'cvXX': добавлено поле Optical Size из 'size' (размер, диапазон, имя диапазона). Колонки — общий вид поля `FieldKind::Columns(n)` с PANOSE (`Tiles`, 3 строки).
+- Checks выровнен по колонке значений разделов выше (одна ширина подписей у всех разделов, кроме Tech Specs).
+- Переключатель «Tech Specs» (была потеряна буква).
+
+Проверено: 76 тестов (экземпляры UbuntuMono[wght]: имена, значения осей, FreeType рисует их по-разному; шейпинг с новым правилом; Technologies на DejaVu Sans); check x86_64/i686 --locked; Coverage на программной замене GDI (Elzevir Nova: 1 язык, панель Modern Greek; источники со ссылками; кадр анимации). Не проверено: в TC на Windows — анимация, ссылки, подсказки, вкладка Info (колонки, Checks, Faces с экземплярами); вкладку Info на Linux можно смотреть только текстом.

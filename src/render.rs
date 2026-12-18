@@ -110,7 +110,7 @@ impl Glyphs {
                 None => return empty("no face"),
             },
             Faces::Legacy { faces, .. } => {
-                let Some(f) = faces.get(index) else { return empty("no face") };
+                let Some(f) = file.slot(index).and_then(|s| faces.get(s.face)) else { return empty("no face") };
                 if let Some((n, _)) = &f.nfnt {
                     return Glyphs::from_nfnt(n.clone());
                 }
@@ -123,10 +123,13 @@ impl Glyphs {
         Glyphs::from_freetype(data, ft_index).unwrap_or_else(|e| empty(&e))
     }
 
+    /// `index`: the face, and a named instance in bits 16 and up (FreeType).
     fn from_freetype(data: Rc<Vec<u8>>, index: isize) -> Result<Glyphs, String> {
-        let sfnt = matches!(data.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")).then(|| (data.clone(), index.max(0) as u32));
-        let color = crate::color::ColorFont::new(data.clone(), index.max(0) as u32);
-        let colr_components = crate::color::colr_components(&data, index.max(0) as u32);
+        // Colour glyphs and shaping: the face at its default location.
+        let face_no = (index.max(0) & 0xFFFF) as u32;
+        let sfnt = matches!(data.get(..4), Some([0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")).then(|| (data.clone(), face_no));
+        let color = crate::color::ColorFont::new(data.clone(), face_no);
+        let colr_components = crate::color::colr_components(&data, face_no);
         let lib = Library::init().map_err(|e| e.to_string())?;
         let face = lib.new_memory_face(data, index).map_err(|e| e.to_string())?;
         let fp = face_ptr(&face);

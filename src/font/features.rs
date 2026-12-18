@@ -176,6 +176,16 @@ pub fn number_list(items: &[(u32, Option<String>)]) -> String {
     out.join(", ")
 }
 
+/// Numbered features with names as lines of columns: "<Tab>1.<Tab>Name"
+/// (the number right-aligned, then the name); a number without a name has
+/// an empty name.
+pub fn number_lines(items: &[(u32, Option<String>)]) -> Vec<String> {
+    let mut items: Vec<(u32, Option<String>)> = items.to_vec();
+    items.sort_by_key(|i| i.0);
+    items.dedup_by_key(|i| i.0);
+    items.iter().map(|(n, name)| format!("\t{n}.\t{}", name.as_deref().unwrap_or(""))).collect()
+}
+
 /// "Stylistic set 3", "Character variant 12", "Kerning"; empty if unknown.
 pub fn functionality(tag: &str) -> String {
     let tag = tag.trim();

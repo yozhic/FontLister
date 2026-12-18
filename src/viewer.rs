@@ -109,6 +109,8 @@ struct Viewer {
 }
 
 const TIMER_FLASH: usize = 1;
+/// Opening and closing of the language panel (Coverage).
+const TIMER_ANIM: usize = 2;
 const FLASH_HOLD_MS: u128 = 300;
 const FLASH_FADE_MS: u128 = 900;
 
@@ -307,7 +309,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     }
     let dark = resolve_dark(&settings, show_flags);
     let tab = settings.tab;
-    let doc = file.info(0);
+    // A variable font opens at its default instance.
+    let face = file.default_face();
+    let doc = file.info(face);
     let v = Box::new(Viewer {
         hwnd,
         vbar,
@@ -320,10 +324,10 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         edit_brush_color: 0,
         store,
         dark,
-        pal: if dark { DARK } else { LIGHT },
+        pal: palette(&settings, dark),
         dpi: gdi::screen_dpi(),
         file,
-        face: 0,
+        face,
         doc,
         tab,
         fonts: Fonts {
@@ -358,6 +362,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     let p = Box::into_raw(v);
     unsafe { set_ptr(hwnd, p) };
     let v = unsafe { &mut *p };
+    v.cv.animate = gdi::animations_on();
     v.face_names = v.file.face_names();
     v.make_fonts();
     v.apply_scrollbar_theme();
@@ -387,8 +392,8 @@ pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
         }
     };
     v.file = file;
-    v.face = 0;
-    v.doc = v.file.info(0);
+    v.face = v.file.default_face();
+    v.doc = v.file.info(v.face);
     v.face_names = v.file.face_names();
     v.open.clear();
     v.top = 0;
@@ -512,6 +517,14 @@ pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
         }
     }
     false
+}
+
+/// Colours of the theme with the Coverage bar colours of the settings.
+fn palette(s: &Settings, dark: bool) -> Palette {
+    let mut p = if dark { DARK } else { LIGHT };
+    let c = s.bar_colors;
+    (p.own, p.shared) = if dark { (gdi::rgb(c[1]), gdi::rgb(c[3])) } else { (gdi::rgb(c[0]), gdi::rgb(c[2])) };
+    p
 }
 
 pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
@@ -1008,6 +1021,7 @@ impl Viewer {
         if self.tab == TAB_COVERAGE && self.cv.close_panel() {
             self.hide_tip();
             self.layout_coverage();
+            self.start_anim();
             return true;
         }
         false
@@ -1027,7 +1041,7 @@ impl Viewer {
     }
 
     fn page_fonts(&self) -> PageFonts {
-        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, h1: self.fonts.h[0] }
+        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, link: self.fonts.link, h1: self.fonts.h[0] }
     }
 
     fn layout_coverage(&mut self) {
@@ -1055,6 +1069,15 @@ impl Viewer {
                 clear_text(self.cov_edit);
                 unsafe { SetFocus(self.cov_edit) };
             }
+            Action::OpenUrl(url) => open_url(self.hwnd, &url),
+        }
+        self.start_anim();
+    }
+
+    /// The language panel opens or closes: redraw until it is done.
+    fn start_anim(&mut self) {
+        if self.cv.animating() {
+            unsafe { SetTimer(self.hwnd, TIMER_ANIM, 15, None) };
         }
     }
 
@@ -1197,7 +1220,7 @@ impl Viewer {
     fn set_dark(&mut self, dark: bool) {
         if dark != self.dark {
             self.dark = dark;
-            self.pal = if dark { DARK } else { LIGHT };
+            self.pal = palette(&self.settings, dark);
             self.apply_scrollbar_theme();
             self.invalidate();
         }
@@ -1481,6 +1504,13 @@ impl Viewer {
     }
 
     fn on_timer(&mut self, id: usize) {
+        if id == TIMER_ANIM {
+            if !self.cv.tick() {
+                unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
+            }
+            self.invalidate();
+            return;
+        }
         if id != TIMER_FLASH {
             return;
         }

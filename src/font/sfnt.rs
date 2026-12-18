@@ -255,6 +255,35 @@ fn join_title(family: &str, style: &str) -> String {
 }
 
 /// "Family Style" of a face: needs only the `name` table.
+/// The named instances of a variable font (fvar), with their names.
+pub fn instances(font: &FontRef) -> Vec<super::Instance> {
+    let Ok(fvar) = font.fvar() else { return Vec::new() };
+    let (Ok(axes), Ok(list)) = (fvar.axes(), fvar.instances()) else { return Vec::new() };
+    let names = names(font).0;
+    let family = family_style(&names).0;
+    let mut out = Vec::new();
+    for (i, rec) in list.iter().enumerate() {
+        let Ok(rec) = rec else { continue };
+        let coords: Vec<(String, f32)> =
+            axes.iter().zip(rec.coordinates).map(|(a, c)| (a.axis_tag().to_string().trim().to_string(), c.get().to_f32())).collect();
+        let default = axes.iter().zip(rec.coordinates).all(|(a, c)| a.default_value() == c.get());
+        let name = best_name(&names, rec.subfamily_name_id.to_u16()).unwrap_or_else(|| format!("#{}", i + 1));
+        let ps_name = rec.post_script_name_id.and_then(|id| best_name(&names, id.to_u16()));
+        out.push(super::Instance { index: i as u16, family: family.clone(), name: name.trim().to_string(), ps_name, coords, default });
+    }
+    out
+}
+
+/// "Inter Variable Thin".
+pub fn instance_title(i: &super::Instance) -> String {
+    join_title(&i.family, &i.name)
+}
+
+/// Axis values of an instance: "opsz 14, wght 100".
+fn axis_values(i: &super::Instance) -> String {
+    i.coords.iter().map(|(t, v)| format!("{t} {}", num(*v as f64))).collect::<Vec<_>>().join(", ")
+}
+
 pub fn title(font: &FontRef) -> String {
     let (family, style) = family_style(&names(font).0);
     join_title(&family, &style)
@@ -284,23 +313,31 @@ fn checks_section(font: &FontRef, data: &[u8], index: u32) -> Section {
 /// The Info document for one face. `data`, `index`: the bytes `font` was read
 /// from and its face number in them. `file_offsets`: offsets of the tables in
 /// the file when `font` is a copy of one face of a collection.
+/// `inst`: a named instance of a variable font shown as a face of its own.
 #[allow(clippy::too_many_arguments)]
-pub fn info(font: &FontRef, data: &[u8], index: u32, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
+pub fn info(font: &FontRef, data: &[u8], index: u32, inst: Option<&super::Instance>, wrapper: Wrapper, is_otc: bool, faces: usize, file_offsets: Option<&[u32]>) -> InfoDoc {
     let (names, lang_tags) = names(font);
     let n = |id| best_name(&names, id).unwrap_or_default();
     let os2 = table(font, b"OS/2");
 
-    let (family, style) = family_style(&names);
+    let (family, mut style) = family_style(&names);
+    // A named instance: its own style and PostScript name.
+    if let Some(i) = inst {
+        style = i.name.clone();
+    }
     let title = join_title(&family, &style);
 
     let mut general = Section::new(tr("SecGeneral"));
     general.field(tr("Family"), family.clone());
     general.field(tr("Style"), style.clone());
+    if let Some(i) = inst {
+        general.field(tr("AxisValues"), axis_values(i));
+    }
     general.field(tr("Version"), n(5));
     general.field(tr("Glyphs"), table(font, b"maxp").and_then(|m| m.u16(4)).map(|g| g.to_string()).unwrap_or_default());
     general.field(tr("Faces"), faces.to_string());
-    general.field(tr("FullName"), n(4));
-    general.field(tr("PostscriptName"), n(6));
+    general.field(tr("FullName"), if inst.is_some() { title.clone() } else { n(4) });
+    general.field(tr("PostscriptName"), inst.and_then(|i| i.ps_name.clone()).unwrap_or_else(|| n(6)));
     general.field(tr("UniqueId"), n(3));
 
     let mut creator = Section::new(tr("SecCreator"));
@@ -331,19 +368,23 @@ pub fn info(font: &FontRef, data: &[u8], index: u32, wrapper: Wrapper, is_otc: b
     feats.sort_by_key(|f| f.to_lowercase());
     feats.dedup();
     let ui = feature_ui_names(font, &names);
-    let numbered = |prefix: &str, max: u32, with_names: bool| {
-        let items: Vec<(u32, Option<String>)> = tags
-            .iter()
-            .filter_map(|t| features::numbered(t, prefix, max).map(|n| (n, if with_names { ui.get(t).cloned() } else { None })))
-            .collect();
-        features::number_list(&items)
-    };
     details.field(tr("Format"), format_text(font, wrapper, is_otc));
+    details.field(tr("Technologies"), technologies(font));
     details.field(tr("DesignLanguages"), design_languages(font));
     details.field(tr("Languages"), languages(font));
-    details.field(tr("Features"), feats.join(", "));
-    details.field(tr("CharacterVariants"), numbered("cv", 99, false));
-    details.field(tr("StylisticSets"), numbered("ss", 20, true));
+    details.columns(tr("Features"), &feats, 2);
+    // Character variants and stylistic sets: with names in columns, else
+    // numbers in a line ("1, 2, 5–8").
+    for (key, prefix, max) in [("CharacterVariants", "cv", 99), ("StylisticSets", "ss", 20)] {
+        let items: Vec<(u32, Option<String>)> =
+            tags.iter().filter_map(|t| features::numbered(t, prefix, max).map(|n| (n, ui.get(t).cloned()))).collect();
+        if items.iter().any(|(_, n)| n.is_some()) {
+            details.columns(tr(key), &features::number_lines(&items), 3);
+        } else {
+            details.field(tr(key), features::number_list(&items));
+        }
+    }
+    details.field(tr("OpticalSize"), optical_size(font, &names));
     details.field(tr("Kerning"), tr(if kerning(font) { "Yes" } else { "No" }));
     details.field(tr("Hinting"), tr(if hinted(font) { "Yes" } else { "No" }));
     details.tiles(tr("Panose"), &panose_lines(font));
@@ -676,6 +717,64 @@ fn fvar(s: &mut Section, t: Be, names: &[NameEntry]) {
         })
         .collect();
     s.grid(&["Instance", "Coordinates", "PostScript name"], rows);
+}
+
+/// What Windows Font Viewer lists under the font name, from the tables of
+/// the font (the rule is not documented; it matches the files tried):
+/// "OpenType Layout, Digitally Signed, TrueType Outlines".
+fn technologies(font: &FontRef) -> String {
+    let mut out = Vec::new();
+    if [b"GSUB", b"GPOS", b"GDEF", b"BASE", b"JSTF"].iter().any(|t| has(font, t)) {
+        out.push("OpenType Layout");
+    }
+    if has(font, b"DSIG") {
+        out.push("Digitally Signed");
+    }
+    if has(font, b"glyf") {
+        out.push("TrueType Outlines");
+    } else if has(font, b"CFF ") || has(font, b"CFF2") {
+        out.push("PostScript Outlines");
+    }
+    if has(font, b"fvar") {
+        out.push("OpenType Font Variations");
+    }
+    out.join(", ")
+}
+
+/// The 'size' feature of GPOS (the only feature besides ssXX and cvXX with
+/// parameters): design size and range in points, the name of the range.
+/// "10 pt (range 8–12 pt) · Caption".
+fn optical_size(font: &FontRef, names: &[NameEntry]) -> String {
+    let Some(t) = table(font, b"GPOS") else { return String::new() };
+    let fl_off = t.u16(6).unwrap_or(0) as usize;
+    let Some(fl) = t.from(fl_off).filter(|_| fl_off != 0) else { return String::new() };
+    for i in 0..fl.u16(0).unwrap_or(0) as usize {
+        if fl.tag(2 + i * 6).as_deref() != Some("size") {
+            continue;
+        }
+        let Some(f_off) = fl.u16(2 + i * 6 + 4).map(usize::from) else { continue };
+        let params = fl.u16(f_off).unwrap_or(0) as usize;
+        if params == 0 {
+            continue;
+        }
+        // The specification: from the Feature table. Old fonts: from the
+        // FeatureList; take the one that makes sense.
+        let read = |at: usize| -> Option<(u16, u16, u16, u16, u16)> {
+            Some((fl.u16(at)?, fl.u16(at + 2)?, fl.u16(at + 4)?, fl.u16(at + 6)?, fl.u16(at + 8)?))
+        };
+        let ok = |p: &(u16, u16, u16, u16, u16)| p.0 > 0 && p.0 < 10000 && (p.1 == 0 || (p.3 <= p.0 && p.0 <= p.4));
+        let Some(p) = read(f_off + params).filter(ok).or_else(|| read(params).filter(ok)) else { continue };
+        let pt = |v: u16| num(v as f64 / 10.0);
+        let mut s = format!("{} pt", pt(p.0));
+        if p.1 != 0 && p.4 > 0 {
+            s += &format!(" ({}\u{2013}{} pt)", pt(p.3), pt(p.4));
+            if let Some(n) = best_name(names, p.2).filter(|_| p.2 >= 256) {
+                s += &format!(" \u{b7} {}", n.trim());
+            }
+        }
+        return s;
+    }
+    String::new()
 }
 
 /// Name ID of a stylistic set (UINameID) or a character variant

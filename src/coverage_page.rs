@@ -65,17 +65,21 @@ pub enum Hover {
     Close,
     PanelBar,
     Cell(usize, usize),
+    /// A web address: part of the panel, link.
+    Link(usize, usize),
     Clear,
 }
 
 /// What the viewer does after a click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     None,
     /// Lay out again (rows, scroll bar, filter field).
     Relayout,
     /// Empty the filter field.
     ClearFilter,
+    /// Open a web address.
+    OpenUrl(String),
 }
 
 /// Fonts of the interface (owned by the viewer).
@@ -83,6 +87,8 @@ pub enum Action {
 pub struct PageFonts {
     pub ui: HFONT,
     pub bold: HFONT,
+    /// Underlined: web addresses.
+    pub link: HFONT,
     /// Font name.
     pub h1: HFONT,
 }
@@ -111,9 +117,33 @@ enum Part {
     Bar,
     Heading(String, String),
     Text(String),
+    /// Text with web addresses as links, laid out by `rich_layout`; a
+    /// bullet before it (Sources).
+    Rich(Rich),
     Cells(Vec<u32>),
-    Requirement(String, String),
 }
+
+/// Laid-out text: runs (x, line, text, link), the links, the lines.
+struct Rich {
+    bullet: bool,
+    dim: bool,
+    /// (x, line, width, text, link).
+    runs: Vec<(i32, i32, i32, String, Option<usize>)>,
+    links: Vec<String>,
+    lines: i32,
+    line_h: i32,
+}
+
+/// Opening or closing of the panel.
+struct Anim {
+    opening: bool,
+    start: std::time::Instant,
+    /// Closing: the panel as it was, its places and scroll offset.
+    closing: Option<(Panel, PanelGeo, i32)>,
+}
+
+const OPEN_MS: f32 = 180.0;
+const CLOSE_MS: f32 = 140.0;
 
 struct Panel {
     script: String,
@@ -204,6 +234,9 @@ pub struct CoverageView {
     fonts: Option<OwnFonts>,
     /// Widths of the language names in the list (for the badges).
     name_w: HashMap<usize, i32>,
+    /// Animate the panel (the Windows setting of animation in windows).
+    pub animate: bool,
+    anim: Option<Anim>,
 }
 
 fn pad(dpi: i32) -> i32 {
@@ -246,6 +279,8 @@ impl Default for CoverageView {
             geo: None,
             fonts: None,
             name_w: HashMap::new(),
+            animate: false,
+            anim: None,
         }
     }
 }
@@ -344,6 +379,7 @@ impl CoverageView {
         self.panel = Some(Panel { script: script.name.clone(), row: script.langs[l].clone(), parts: Vec::new() });
         self.panel_top = 0;
         self.hover = Hover::None;
+        self.anim = self.animate.then(|| Anim { opening: true, start: std::time::Instant::now(), closing: None });
     }
 
     pub fn panel_open(&self) -> bool {
@@ -352,7 +388,42 @@ impl CoverageView {
 
     pub fn close_panel(&mut self) -> bool {
         self.hover = Hover::None;
-        self.panel.take().is_some()
+        let Some(p) = self.panel.take() else { return false };
+        let pg = self.geo.and_then(|g| g.panel);
+        self.anim = match pg {
+            Some(pg) if self.animate => Some(Anim { opening: false, start: std::time::Instant::now(), closing: Some((p, pg, self.panel_top)) }),
+            _ => None,
+        };
+        true
+    }
+
+    /// The panel opens or closes: the viewer redraws until `tick` is false.
+    pub fn animating(&self) -> bool {
+        self.anim.is_some()
+    }
+
+    /// Next frame of the animation; false when it is over.
+    pub fn tick(&mut self) -> bool {
+        if self.anim_progress().is_none_or(|(_, t)| t >= 1.0) {
+            self.anim = None;
+        }
+        self.anim.is_some()
+    }
+
+    /// (opening, 0–1) of the animation.
+    fn anim_progress(&self) -> Option<(bool, f32)> {
+        let a = self.anim.as_ref()?;
+        let ms = a.start.elapsed().as_secs_f32() * 1000.0;
+        Some((a.opening, (ms / if a.opening { OPEN_MS } else { CLOSE_MS }).clamp(0.0, 1.0)))
+    }
+
+    /// A frame of the animation at `t` (0–1): for drawing it to a picture.
+    #[allow(dead_code)]
+    pub fn freeze_anim(&mut self, t: f32) {
+        if let Some(a) = &mut self.anim {
+            let ms = t * if a.opening { OPEN_MS } else { CLOSE_MS };
+            a.start = std::time::Instant::now() - std::time::Duration::from_secs_f32(ms / 1000.0);
+        }
     }
 
     /// Enter in the filter field: the only language found opens.
@@ -666,37 +737,39 @@ impl CoverageView {
         }
         parts.push(Part::Pairs(pairs));
         parts.push(Part::Bar);
-        let counted = orth.counted_sets(self.all_sets);
         for set in Set::ALL {
             let cps = orth.set(set);
             if cps.is_empty() {
                 continue;
             }
             let have = cps.iter().filter(|&&c| chars.has(c)).count();
-            let mut n = format!("{have}/{}", cps.len());
-            if !counted.contains(&set) {
-                n = format!("{n}  \u{b7}  {}", tr("NotCounted"));
-            }
-            parts.push(Part::Heading(set_name(set), n));
+            parts.push(Part::Heading(set_name(set), format!("{have}/{}", cps.len())));
             parts.push(Part::Cells(cps));
         }
+        let rich = |t: &str, bullet: bool, dim: bool| Part::Rich(rich_layout(dc, f, t, bullet, dim, g, dpi));
         if !orth.requirements.is_empty() {
             parts.push(Part::Heading(tr("Requirements"), String::new()));
-            parts.extend(orth.requirements.iter().map(|(c, t)| Part::Requirement(c.clone(), t.clone())));
+            for (c, t) in &orth.requirements {
+                if !c.is_empty() {
+                    parts.push(Part::Text(c.clone()));
+                }
+                parts.push(rich(t, false, true));
+            }
         }
         if !orth.note.is_empty() {
             parts.push(Part::Heading(tr("Note"), String::new()));
-            parts.push(Part::Text(orth.note.clone()));
+            parts.push(rich(&orth.note, false, false));
         }
         if !lang.sources.is_empty() {
             parts.push(Part::Heading(tr("Sources"), String::new()));
-            parts.extend(lang.sources.iter().map(|s| Part::Text(s.clone())));
+            parts.extend(lang.sources.iter().map(|s| rich(s, true, false)));
         }
 
         let gap = scale(6, dpi);
         let mut y = scale(14, dpi);
         let line_h = with_font(dc, f.ui, || line_height(dc));
         let value_w = (g.right - g.value_x).max(1);
+        let mut prev_text = false;
         parts
             .into_iter()
             .map(|part| {
@@ -709,6 +782,7 @@ impl CoverageView {
                     Part::Facts(cols) => facts_layout(dc, f, cols, g, dpi).1,
                     Part::Pairs(rows) => with_font(dc, f.ui, || rows.iter().map(|(_, v)| text_height(dc, v, value_w).max(line_h)).sum()),
                     Part::Text(t) => with_font(dc, f.ui, || text_height(dc, t, width)),
+                    Part::Rich(r) => r.lines * line_h,
                     Part::Bar => line_h + scale(10, dpi),
                     Part::Heading(..) => line_h + scale(4, dpi),
                     Part::Cells(cps) => {
@@ -716,11 +790,12 @@ impl CoverageView {
                         let per = (width / cw).max(1);
                         (cps.len() as i32 + per - 1) / per * ch + 1
                     }
-                    Part::Requirement(c, t) => with_font(dc, f.ui, || {
-                        let head = if c.is_empty() { 0 } else { text_height(dc, c, width) };
-                        head + text_height(dc, t, width) + scale(4, dpi)
-                    }),
                 };
+                // The characters of a requirement sit right above its text.
+                if prev_text && matches!(part, Part::Rich(_)) {
+                    y -= gap;
+                }
+                prev_text = matches!(part, Part::Text(_));
                 let at = y;
                 y += h + gap;
                 (at, h, part)
@@ -794,6 +869,13 @@ impl CoverageView {
                     }
                 }
                 (_, _, Part::Bar) if x >= pg.left && x < pg.right => return Hover::PanelBar,
+                (t, _, Part::Rich(rt)) => {
+                    let line = (py - t) / rt.line_h.max(1);
+                    let hit = rt.runs.iter().find(|(rx, l, w, _, link)| link.is_some() && *l == line && (*rx..rx + w).contains(&x));
+                    if let Some((.., Some(k))) = hit {
+                        return Hover::Link(i, *k);
+                    }
+                }
                 _ => {}
             }
             return Hover::None;
@@ -904,6 +986,13 @@ impl CoverageView {
                     _ => Action::None,
                 }
             }
+            Hover::Link(i, k) => {
+                let url = self.panel.as_ref().and_then(|p| match p.parts.get(i) {
+                    Some((_, _, Part::Rich(rt))) => rt.links.get(k).cloned(),
+                    _ => None,
+                });
+                url.map_or(Action::None, Action::OpenUrl)
+            }
             Hover::Cell(..) | Hover::PanelBar | Hover::None => Action::None,
         }
     }
@@ -995,6 +1084,10 @@ impl CoverageView {
             }
             Hover::PanelBar => Some((1 << 28, bar_tip(&self.panel.as_ref()?.row.count))),
             Hover::Close => Some((1 << 29, tr("CloseTip"))),
+            Hover::Link(i, k) => match self.panel.as_ref()?.parts.get(i)? {
+                (_, _, Part::Rich(rt)) => Some((1 << 31 | i << 8 | k, rt.links.get(k)?.clone())),
+                _ => None,
+            },
             Hover::Open(i) => Some((1 << 30 | i, tr("OpenTip"))),
             _ => None,
         }
@@ -1041,7 +1134,7 @@ impl CoverageView {
             Hover::Source(i) => Some(i),
             _ => None,
         };
-        widgets::segmented(dc, canvas, f.ui, pal, dpi, &g.source, [&tr("SourceHyperglot"), &tr("SourceUnicode")], chosen, hover_part(self.hover), false);
+        widgets::segmented(dc, canvas, f.ui, pal, dpi, &g.source, [&tr("SourceHyperglot"), &tr("SourceUnicode")], chosen, hover_part(self.hover), true);
         fill(dc, &rect(0, g.line_y, g.head.right, g.line_y + 1), pal.line);
         let below = rect(p, g.line_y + scale(16, dpi), g.source.frame.right, g.list.bottom.max(g.line_y + scale(16, dpi)));
         if st.source == Source::Unicode {
@@ -1058,7 +1151,9 @@ impl CoverageView {
             });
             return;
         }
-        if g.panel.is_none() {
+        // While the panel opens or closes, the list shows under it.
+        let anim = self.anim_progress();
+        if g.panel.is_none() || anim.is_some() {
             self.paint_summary(dc, canvas, f, own, pal, dpi, g, st);
             self.paint_list(dc, canvas, f, own, pal, dpi, g, st);
             // The filter row.
@@ -1081,8 +1176,17 @@ impl CoverageView {
             _ => None,
         };
         widgets::segmented(dc, canvas, f.ui, pal, dpi, &g.sets, [&tr("SetsBase"), &tr("SetsAll")], st.options.all_sets as usize, sets_hover, true);
-        if let Some(pg) = &g.panel {
-            self.paint_panel(dc, canvas, f, own, pal, dpi, pg, glyphs);
+        // The panel: open, opening (fades in and rises a little) or closing
+        // (fades out).
+        let ease_out = |t: f32| 1.0 - (1.0 - t).powi(3);
+        let frame = match (&g.panel, &self.panel, anim) {
+            (Some(pg), Some(p), Some((true, t))) => Some((p, shifted(pg, ((1.0 - ease_out(t)) * scale(16, dpi) as f32) as i32), self.panel_top, ease_out(t))),
+            (Some(pg), Some(p), _) => Some((p, *pg, self.panel_top, 1.0)),
+            (None, _, Some((false, t))) => self.anim.as_ref().and_then(|a| a.closing.as_ref()).map(|(p, pg, top)| (p, shifted(pg, (t * t * scale(8, dpi) as f32) as i32), *top, 1.0 - t * t)),
+            _ => None,
+        };
+        if let Some((panel, pg, top, alpha)) = frame {
+            self.paint_panel(dc, canvas, f, own, pal, dpi, g, panel, &pg, top, alpha, glyphs);
         }
     }
 
@@ -1115,10 +1219,20 @@ impl CoverageView {
                 });
                 x += w + scale(5, dpi);
             }
-            with_font(dc, f.ui, || {
+            let w = with_font(dc, f.ui, || {
                 gdi::text_color(dc, pal.text);
                 draw_text(dc, word, &line(x), flags);
+                text_width(dc, word)
             });
+            // Languages with every character that fail shaping are not
+            // covered: say so, the bars of their characters show 100 %.
+            if i == 1 && r.failed_shaping > 0 {
+                with_font(dc, f.ui, || {
+                    gdi::text_color(dc, pal.warn);
+                    let note = format!("\u{b7}  {}", trf("SumFailedShaping", &[&r.failed_shaping.to_string()]));
+                    draw_text(dc, &note, &line(x + w + scale(8, dpi)), flags | DT_END_ELLIPSIS);
+                });
+            }
         }
         with_font(dc, f.ui, || {
             gdi::text_color(dc, pal.dim);
@@ -1248,14 +1362,37 @@ impl CoverageView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_panel(&self, dc: HDC, canvas: Canvas, f: &PageFonts, own: &OwnFonts, pal: &Palette, dpi: i32, pg: &PanelGeo, mut glyphs: Option<&mut Glyphs>) {
-        let (Some(panel), Some(chars)) = (&self.panel, &self.chars) else { return };
+    fn paint_panel(
+        &self,
+        dc: HDC,
+        canvas: Canvas,
+        f: &PageFonts,
+        own: &OwnFonts,
+        pal: &Palette,
+        dpi: i32,
+        g: &Geo,
+        panel: &Panel,
+        pg: &PanelGeo,
+        panel_top: i32,
+        alpha: f32,
+        mut glyphs: Option<&mut Glyphs>,
+    ) {
+        let Some(chars) = &self.chars else { return };
         let fr = &pg.frame;
-        // A window over the page: a light shadow around it, a thin frame.
+        let band = scale(16, dpi);
+        // Fading: what is drawn now (the list) is kept; the page under the
+        // panel is cleared, the panel drawn, then mixed with what was kept.
         gdi::flush();
+        let area = rect(0, g.line_y - band, canvas.w, g.toolbar.bottom.max(fr.bottom + band));
+        let kept = (alpha < 1.0).then(|| widgets::snapshot(canvas, &area));
+        if kept.is_some() {
+            fill(dc, &rect(0, g.line_y + 1, canvas.w, g.toolbar.top.max(g.line_y + 1)), pal.back);
+            gdi::flush();
+        }
+        // A window over the page: a light shadow around it, a thin frame.
         let page = rect(0, 0, canvas.w, canvas.h);
         let dark = pal.back & 0xFF < 0x80;
-        widgets::shadow(canvas, fr, scale(16, dpi), if dark { 70 } else { 16 }, &page);
+        widgets::shadow(canvas, fr, band, if dark { 70 } else { 16 }, &page);
         fill(dc, fr, pal.line);
         fill(dc, &rect(fr.left + 1, fr.top + 1, fr.right - 1, fr.bottom - 1), pal.back);
         let lang = &db().langs[panel.row.lang];
@@ -1285,7 +1422,7 @@ impl CoverageView {
             })
         };
         for (i, (y, h, part)) in panel.parts.iter().enumerate() {
-            let t = body.top - self.panel_top + y;
+            let t = body.top - panel_top + y;
             if t + h < body.top || t > body.bottom {
                 continue;
             }
@@ -1322,10 +1459,22 @@ impl CoverageView {
                     text(f.bold, pal.text, s, &r, gdi::LINE);
                     text(f.ui, pal.dim, n, &rect(pg.left + w + scale(10, dpi), t, r.right, r.bottom), gdi::LINE);
                 }
-                Part::Requirement(c, s) => {
-                    let ch = if c.is_empty() { 0 } else { with_font(dc, f.ui, || text_height(dc, c, r.right - pg.left)) };
-                    text(f.ui, pal.text, c, &rect(pg.left, t, r.right, t + ch), gdi::WRAP);
-                    text(f.ui, pal.dim, s, &rect(pg.left, t + ch, r.right, r.bottom), gdi::WRAP);
+                Part::Rich(rt) => {
+                    let flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
+                    if rt.bullet {
+                        text(f.ui, pal.dim, "\u{2022}", &rect(pg.left + scale(4, dpi), t, pg.right, t + line_h), flags);
+                    }
+                    for (x, line, w, s, link) in &rt.runs {
+                        let y = t + line * line_h;
+                        let r = rect(*x, y, x + w + scale(2, dpi), y + line_h);
+                        match link {
+                            Some(k) => {
+                                let hot = self.hover == Hover::Link(i, *k);
+                                text(f.link, if hot { pal.accent } else { pal.link }, s, &r, flags);
+                            }
+                            None => text(f.ui, if rt.dim { pal.dim } else { pal.text }, s, &r, flags),
+                        }
+                    }
                 }
                 Part::Cells(cps) => {
                     let (cw, ch) = cell_size(dpi);
@@ -1373,7 +1522,93 @@ impl CoverageView {
             }
         }
         gdi::unclip(dc);
+        if let Some(kept) = kept {
+            gdi::flush();
+            widgets::fade_over(canvas, &area, &kept, alpha);
+        }
     }
+}
+
+/// The panel moved down by `dy` (animation).
+fn shifted(pg: &PanelGeo, dy: i32) -> PanelGeo {
+    PanelGeo { frame: pg.frame.moved(dy), title: pg.title.moved(dy), close: pg.close.moved(dy), body: pg.body.moved(dy), ..*pg }
+}
+
+/// Lay out text for the panel: words on lines between the content edges
+/// (after a bullet: with a hanging indent); web addresses become links. A
+/// word longer than the line (a long address) breaks anywhere.
+fn rich_layout(dc: HDC, f: &PageFonts, text: &str, bullet: bool, dim: bool, g: &PanelGeo, dpi: i32) -> Rich {
+    let left = g.left + if bullet { scale(18, dpi) } else { 0 };
+    let right = g.right.max(left + 1);
+    let mut r = Rich { bullet, dim, runs: Vec::new(), links: Vec::new(), lines: 1, line_h: with_font(dc, f.ui, || line_height(dc)) };
+    let width_in = |font: HFONT, s: &str| with_font(dc, font, || text_width(dc, s));
+    let space = width_in(f.ui, " ");
+    let (mut x, mut line) = (left, 0);
+    for word in text.split_whitespace() {
+        let segs = split_link(word, &mut r.links);
+        let font = |l: &Option<usize>| if l.is_some() { f.link } else { f.ui };
+        let w: i32 = segs.iter().map(|(s, l)| width_in(font(l), s)).sum();
+        if x > left && x + space + w > right {
+            (x, line) = (left, line + 1);
+        } else if x > left {
+            x += space;
+        }
+        for (seg, link) in segs {
+            let mut rest: Vec<char> = seg.chars().collect();
+            while !rest.is_empty() {
+                let s: String = rest.iter().collect();
+                let sw = width_in(font(&link), &s);
+                if x + sw <= right || rest.len() == 1 {
+                    r.runs.push((x, line, sw, s, link));
+                    x += sw;
+                    break;
+                }
+                // The longest beginning that fits; at least one character.
+                let mut n = rest.len() - 1;
+                while n > 1 && x + width_in(font(&link), &rest[..n].iter().collect::<String>()) > right {
+                    n -= 1;
+                }
+                if n <= 1 && x > left {
+                    (x, line) = (left, line + 1);
+                    continue;
+                }
+                let head: String = rest[..n].iter().collect();
+                let hw = width_in(font(&link), &head);
+                r.runs.push((x, line, hw, head, link));
+                rest.drain(..n);
+                (x, line) = (left, line + 1);
+            }
+        }
+    }
+    r.lines = line + 1;
+    r
+}
+
+/// A word split into its parts: a web address becomes a link (the
+/// punctuation after it does not belong to it).
+fn split_link(word: &str, links: &mut Vec<String>) -> Vec<(String, Option<usize>)> {
+    let Some(at) = word.find("https://").or_else(|| word.find("http://")) else { return vec![(word.to_string(), None)] };
+    let (head, url) = word.split_at(at);
+    let opens = url.matches('(').count();
+    let mut end = url.len();
+    while let Some(c) = url[..end].chars().last() {
+        let closes = url[..end].matches(')').count();
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | ']' | '>') || (c == ')' && closes > opens) {
+            end -= c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    if !head.is_empty() {
+        out.push((head.to_string(), None));
+    }
+    links.push(url[..end].to_string());
+    out.push((url[..end].to_string(), Some(links.len() - 1)));
+    if end < url.len() {
+        out.push((url[end..].to_string(), None));
+    }
+    out
 }
 
 trait Moved {

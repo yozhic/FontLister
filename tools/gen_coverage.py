@@ -34,7 +34,7 @@ characters of the letter sets (base, auxiliary, marks) that are shared;
 
 Shaping (Hyperglot 0.8.2 checks with shaping on, threshold 0.01):
   clusters: base + mark sequences, as the mark attachment check shapes them:
-    "sequence U+001F its marks U+001F 1 if the entry is one character",
+    "sequence U+001F its marks U+001F the entry if it is one character",
     U+001E between them (empty when the orthography has no base marks: the
     check does not run then);
   joining: Arabic, N'Ko, Syriac characters that join, "type character"
@@ -127,7 +127,7 @@ def clusters(o, entries):
         seq = parse_chars(nfc, decompose=True, retain_decomposed=False)
         marks = [c for c in seq if unicodedata.category(c).startswith("Mn")]
         if marks and (len(nfc) > 1 or len(seq) > 2):
-            out.append("".join(seq) + "\x1f" + "".join(marks) + "\x1f" + ("1" if len(nfc) == 1 else ""))
+            out.append("".join(seq) + "\x1f" + "".join(marks) + "\x1f" + (nfc if len(nfc) == 1 else ""))
     return "\x1e".join(dict.fromkeys(out))
 
 

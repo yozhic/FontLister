@@ -52,8 +52,8 @@ pub fn icon(canvas: Canvas, shape: icons::Icon, r: &RECT, size: i32, color: u32,
     }
 }
 
-/// A progress bar in two parts, percent 0–100 each: `own` (accent colour),
-/// then `shared` (slate grey). A part that is not 0 is at least a dot.
+/// A progress bar in two parts, percent 0–100 each: `own` (characters of
+/// the script itself, blue), then `shared` (Cadet Grey). A part that is not 0 is at least a dot.
 /// Call `gdi::flush` before.
 pub fn progress(canvas: Canvas, pal: &Palette, r: &RECT, own: u32, shared: u32, clip: &RECT) {
     let (l, t, rr, b) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
@@ -69,7 +69,7 @@ pub fn progress(canvas: Canvas, pal: &Palette, r: &RECT, own: u32, shared: u32, 
         canvas.round_rect(l, t, l + all, b, rad, pal.shared, clip);
     }
     if own > 0 {
-        canvas.round_rect(l, t, l + own_w.min(rr - l), b, rad, pal.accent, clip);
+        canvas.round_rect(l, t, l + own_w.min(rr - l), b, rad, pal.own, clip);
     }
 }
 
@@ -159,17 +159,18 @@ pub fn segmented(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, 
 }
 
 /// A light shadow around `frame`, `band` pixels wide, darkest (`alpha` of
-/// 255) at the frame. Call `gdi::flush` before.
+/// 255) right outside the frame. Call `gdi::flush` before.
 pub fn shadow(canvas: Canvas, frame: &RECT, band: i32, alpha: u32, clip: &RECT) {
     let band_f = band.max(1) as f32;
     for y in frame.top - band..frame.bottom + band {
         for x in frame.left - band..frame.right + band {
-            let dx = (frame.left - 1 - x).max(x - frame.right).max(0);
-            let dy = (frame.top - 1 - y).max(y - frame.bottom).max(0);
+            // Distance outside the frame: 1 for the pixels next to it.
+            let dx = (frame.left - x).max(x - frame.right + 1).max(0);
+            let dy = (frame.top - y).max(y - frame.bottom + 1).max(0);
             if dx == 0 && dy == 0 {
                 continue;
             }
-            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            let d = ((dx * dx + dy * dy) as f32).sqrt() - 1.0;
             let k = (1.0 - d / band_f).max(0.0);
             let a = (alpha as f32 * k * k) as u32;
             if a > 0 {
@@ -179,12 +180,48 @@ pub fn shadow(canvas: Canvas, frame: &RECT, band: i32, alpha: u32, clip: &RECT) 
     }
 }
 
+/// The pixels of `r` (inside the canvas), row by row.
+pub fn snapshot(canvas: Canvas, r: &RECT) -> Vec<u32> {
+    let r = inside(canvas, r);
+    let mut out = Vec::with_capacity(((r.right - r.left).max(0) * (r.bottom - r.top).max(0)) as usize);
+    for y in r.top..r.bottom {
+        for x in r.left..r.right {
+            out.push(unsafe { *canvas.bits.add((y * canvas.w + x) as usize) });
+        }
+    }
+    out
+}
+
+/// Mix the pixels of `r` back towards `saved` (from `snapshot`): `alpha` 0
+/// gives `saved`, 1 keeps what is drawn now.
+pub fn fade_over(canvas: Canvas, r: &RECT, saved: &[u32], alpha: f32) {
+    let r = inside(canvas, r);
+    let k = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
+    let mix = |a: u32, b: u32| -> u32 {
+        let ch = |s: u32| ((((a >> s) & 0xFF) * (256 - k) + ((b >> s) & 0xFF) * k) >> 8) << s;
+        ch(0) | ch(8) | ch(16)
+    };
+    let mut i = 0;
+    for y in r.top..r.bottom {
+        for x in r.left..r.right {
+            let Some(&old) = saved.get(i) else { return };
+            let p = unsafe { canvas.bits.add((y * canvas.w + x) as usize) };
+            unsafe { *p = mix(old, *p) };
+            i += 1;
+        }
+    }
+}
+
+fn inside(canvas: Canvas, r: &RECT) -> RECT {
+    rect(r.left.max(0), r.top.max(0), r.right.min(canvas.w), r.bottom.min(canvas.h))
+}
+
 fn filter_icon(dpi: i32) -> i32 {
     scale(14, dpi)
 }
 
 /// The clear button at the right end of a filter field.
-pub fn filter_clear_rect(f: &RECT, dpi: i32) -> RECT {
+fn filter_clear_rect(f: &RECT, dpi: i32) -> RECT {
     let b = scale(22, dpi).min(f.bottom - f.top - 4).max(8);
     let top = (f.top + f.bottom - b) / 2;
     rect(f.right - scale(4, dpi) - b, top, f.right - scale(4, dpi), top + b)

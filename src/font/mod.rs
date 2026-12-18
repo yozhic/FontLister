@@ -110,6 +110,32 @@ pub struct FontFile {
     pub faces: Faces,
     /// The EOT header, for an EOT file.
     pub eot: Option<eot::EotHeader>,
+    /// What the face menu lists (`finish`).
+    slots: Vec<Slot>,
+}
+
+/// A named instance of a variable font (fvar): what Windows lists as its
+/// styles ("Thin" … "Black").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    /// Number in fvar (0-based).
+    pub index: u16,
+    /// Typographic family of the font, the name of the instance.
+    pub family: String,
+    pub name: String,
+    pub ps_name: Option<String>,
+    /// (axis tag, value) in the order of the axes.
+    pub coords: Vec<(String, f32)>,
+    /// Every axis at its default: the font as it is.
+    pub default: bool,
+}
+
+/// One entry of the face menu: a face of the file, or a named instance of a
+/// variable face.
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub face: usize,
+    pub inst: Option<Instance>,
 }
 
 impl FontFile {
@@ -120,16 +146,57 @@ impl FontFile {
             kind: Kind::Sfnt,
             faces: Faces::Legacy { faces: Vec::new(), container: String::new(), pfm: None },
             eot: None,
+            slots: Vec::new(),
         }
     }
 
-    pub fn face_count(&self) -> usize {
+    /// Faces of the file (fonts of a collection).
+    fn font_count(&self) -> usize {
         match &self.faces {
             Faces::Sfnt { count, .. } => *count,
             Faces::Collection { faces, .. } => faces.len(),
             Faces::Many { fonts, .. } => fonts.len(),
             Faces::Legacy { faces, .. } => faces.len(),
         }
+    }
+
+    /// Entries of the face menu: the faces, each variable one as its named
+    /// instances.
+    pub fn face_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn slot(&self, index: usize) -> Option<&Slot> {
+        self.slots.get(index)
+    }
+
+    /// The entry to show first: the default instance of a variable font
+    /// (the font as it is), else the first face.
+    pub fn default_face(&self) -> usize {
+        self.slots.iter().position(|s| s.inst.as_ref().is_some_and(|i| i.default)).unwrap_or(0)
+    }
+
+    /// The named instances of every face.
+    fn finish(mut self) -> FontFile {
+        let mut slots = Vec::new();
+        for face in 0..self.font_count() {
+            let insts = match &self.faces {
+                Faces::Sfnt { data, .. } => FontRef::from_index(data, face as u32).map(|f| sfnt::instances(&f)).unwrap_or_default(),
+                Faces::Collection { path, faces, .. } if faces[face].has(b"fvar") => std::fs::File::open(path)
+                    .ok()
+                    .and_then(|mut f| ttc::extract(&mut f, &faces[face], Some(&[*b"fvar", *b"name"])).ok())
+                    .and_then(|d| FontRef::new(&d).ok().map(|f| sfnt::instances(&f)))
+                    .unwrap_or_default(),
+                Faces::Many { fonts, .. } => FontRef::new(&fonts[face]).map(|f| sfnt::instances(&f)).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if insts.is_empty() {
+                slots.push(Slot { face, inst: None });
+            }
+            slots.extend(insts.into_iter().map(|i| Slot { face, inst: Some(i) }));
+        }
+        self.slots = slots;
+        self
     }
 
     /// Info document for face `index` (0-based).
@@ -144,22 +211,23 @@ impl FontFile {
 
     fn face_info(&self, index: usize) -> InfoDoc {
         let count = self.face_count();
-        let index = index.min(count.saturating_sub(1));
+        let Some(slot) = self.slots.get(index.min(count.saturating_sub(1))) else { return broken("no face") };
+        let (index, inst) = (slot.face, slot.inst.as_ref());
         match &self.faces {
             Faces::Sfnt { data, wrapper, otc, .. } => match FontRef::from_index(data, index as u32) {
-                Ok(f) => sfnt::info(&f, data, index as u32, *wrapper, *otc, count, None),
+                Ok(f) => sfnt::info(&f, data, index as u32, inst, *wrapper, *otc, count, None),
                 Err(e) => broken(&e.to_string()),
             },
             Faces::Collection { path, faces, otc } => match ttc::extract_file(path, &faces[index], None) {
                 Ok(d) => match FontRef::new(&d) {
                     // Offsets in the Tables grid are those of the file, not of the copy.
-                    Ok(f) => sfnt::info(&f, &d, 0, Wrapper::Collection, *otc, count, Some(&faces[index].file_offsets())),
+                    Ok(f) => sfnt::info(&f, &d, 0, inst, Wrapper::Collection, *otc, count, Some(&faces[index].file_offsets())),
                     Err(e) => broken(&e.to_string()),
                 },
                 Err(e) => broken(&e),
             },
             Faces::Many { fonts, wrapper } => match FontRef::new(&fonts[index]) {
-                Ok(f) => sfnt::info(&f, &fonts[index], 0, *wrapper, false, count, None),
+                Ok(f) => sfnt::info(&f, &fonts[index], 0, inst, *wrapper, false, count, None),
                 Err(e) => broken(&e.to_string()),
             },
             Faces::Legacy { faces, container, pfm } => legacy::info(faces, index, container, pfm.as_ref()),
@@ -169,6 +237,20 @@ impl FontFile {
     /// Short names of all faces, for the face menu. sfnt faces: only the
     /// `name` table is read (a collection may hold hundreds of faces).
     pub fn face_names(&self) -> Vec<String> {
+        let numbered = |i: usize, t: String| if t.is_empty() { format!("#{}", i + 1) } else { t };
+        let faces = self.font_names();
+        self.slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| match &s.inst {
+                Some(inst) => sfnt::instance_title(inst),
+                None => numbered(i, faces.get(s.face).cloned().unwrap_or_default()),
+            })
+            .collect()
+    }
+
+    /// Names of the faces of the file (without instances).
+    fn font_names(&self) -> Vec<String> {
         let numbered = |i: usize, t: String| if t.is_empty() { format!("#{}", i + 1) } else { t };
         match &self.faces {
             Faces::Sfnt { data, .. } => (0..self.face_count())
@@ -192,22 +274,27 @@ impl FontFile {
             Faces::Many { fonts, .. } => {
                 fonts.iter().enumerate().map(|(i, d)| numbered(i, FontRef::new(d).map(|f| sfnt::title(&f)).unwrap_or_default())).collect()
             }
-            Faces::Legacy { .. } => (0..self.face_count()).map(|i| numbered(i, self.info(i).title)).collect(),
+            Faces::Legacy { .. } => (0..self.font_count()).map(|i| numbered(i, self.info(i).title)).collect(),
         }
     }
 
-    /// sfnt bytes of face `index` and its index inside them, for FreeType.
+    /// sfnt bytes of entry `index` and its index inside them, for FreeType:
+    /// the face, and a named instance in bits 16 and up (1-based).
     /// None for the formats FreeType reads from other data (Legacy).
     pub fn face_data(&self, index: usize) -> Option<Result<(Rc<Vec<u8>>, isize), String>> {
-        match &self.faces {
-            Faces::Sfnt { data, .. } => Some(Ok((data.clone(), index as isize))),
+        let slot = self.slots.get(index)?;
+        let inst = slot.inst.as_ref().map_or(0, |i| (i.index as isize + 1) << 16);
+        let index = slot.face;
+        let r = match &self.faces {
+            Faces::Sfnt { data, .. } => Ok((data.clone(), index as isize)),
             Faces::Collection { path, faces, .. } => {
                 let dir = faces.get(index)?;
-                Some(ttc::extract_file(path, dir, None).map(|d| (Rc::new(d), 0)))
+                ttc::extract_file(path, dir, None).map(|d| (Rc::new(d), 0))
             }
-            Faces::Many { fonts, .. } => fonts.get(index).map(|f| Ok((f.clone(), 0))),
-            Faces::Legacy { .. } => None,
-        }
+            Faces::Many { fonts, .. } => Ok((fonts.get(index)?.clone(), 0)),
+            Faces::Legacy { .. } => return None,
+        };
+        Some(r.map(|(d, i)| (d, i | inst)))
     }
 }
 
@@ -269,7 +356,8 @@ pub fn load(path: &Path) -> Result<FontFile, String> {
         f.seek(std::io::SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         let faces = ttc::directories(&mut f, file_len as u64)?;
         let otc = faces.iter().any(|d| d.has(b"CFF ") || d.has(b"CFF2"));
-        return Ok(FontFile { path: path.to_path_buf(), kind, faces: Faces::Collection { path: path.to_path_buf(), faces, otc }, eot: None });
+        let faces = Faces::Collection { path: path.to_path_buf(), faces, otc };
+        return Ok(FontFile { path: path.to_path_buf(), kind, faces, eot: None, slots: Vec::new() }.finish());
     }
     let data = read_all(&mut f, file_len)?;
     load_bytes(path, data, kind)
@@ -405,7 +493,7 @@ pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, St
             Faces::Legacy { faces, container: String::new(), pfm: None }
         }
     };
-    Ok(FontFile { path: path.to_path_buf(), kind, faces, eot: eot_header })
+    Ok(FontFile { path: path.to_path_buf(), kind, faces, eot: eot_header, slots: Vec::new() }.finish())
 }
 
 #[cfg(test)]

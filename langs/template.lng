@@ -45,6 +45,8 @@ SecTechSpecs=Tech Specs
 Family=Family
 ; Style
 Style=Style
+; Axis Values
+AxisValues=Axis Values
 ; Version
 Version=Version
 ; Glyphs
@@ -85,6 +87,10 @@ License=License
 Embedding=Embedding
 ; Format
 Format=Format
+; Technologies
+Technologies=Technologies
+; Optical Size
+OpticalSize=Optical Size
 ; Design Languages
 DesignLanguages=Design Languages
 ; Supported Languages
@@ -155,6 +161,8 @@ SumCovered=Covered by font:
 SumDatabase=Database:
 ; languages
 SumLanguages=languages
+; %1 more with every character fail shaping (S sign)
+SumFailedShaping=%1 more with every character fail shaping (S sign)
 ; Include:
 Include=Include:
 ; Historical languages
@@ -195,10 +203,10 @@ CoverageFilter=Filter by script, language or ISO code
 NothingFound=Nothing found.
 ; This font has no Unicode character map: its language coverage is unknown.
 NoUnicodeMap=This font has no Unicode character map: its language coverage is unknown.
-; %1 of %2 characters: %3 of the script itself, %4 shared with other scripts (punctuation, digits, combining marks)
-BarTip=%1 of %2 characters: %3 of the script itself, %4 shared with other scripts (punctuation, digits, combining marks)
-; The average of its %1 languages: %2% characters of the script itself, %3% shared with other scripts
-ScriptBarTip=The average of its %1 languages: %2% characters of the script itself, %3% shared with other scripts
+; %1 of %2 characters:\n%3 of the script itself,\n%4 shared with other scripts\n(punctuation, digits, combining marks)
+BarTip=%1 of %2 characters:\n%3 of the script itself,\n%4 shared with other scripts\n(punctuation, digits, combining marks)
+; The average of its %1 languages:\n%2% characters of the script itself,\n%3% shared with other scripts
+ScriptBarTip=The average of its %1 languages:\n%2% characters of the script itself,\n%3% shared with other scripts
 ; Script:
 PanelScript=Script:
 ; Autonym:
@@ -225,8 +233,8 @@ PanelShaping=Shaping:
 NofMChars=%1 of %2 characters
 ; Close (Esc)
 CloseTip=Close (Esc)
-; Open the language
-OpenTip=Open the language
+; Open Language Panel
+OpenTip=Open Language Panel
 ; Primary
 OrthPrimary=Primary
 ; Local
@@ -285,8 +293,6 @@ SetPunctuation=Punctuation
 SetNumerals=Numerals
 ; Currency
 SetCurrency=Currency
-; not counted (Character sets: Base)
-NotCounted=not counted (Character sets: Base)
 ; Design requirements
 Requirements=Design requirements
 ; Sources
@@ -301,8 +307,8 @@ SecChecks=Checks
 ; --- Checks ---
 ; Checks
 InfoChecksSwitch=Checks
-; Tech Spec
-InfoTechSwitch=Tech Spec
+; Tech Specs
+InfoTechSwitch=Tech Specs
 ; No problems found: all %1 checks passed.
 ChecksPassed=No problems found: all %1 checks passed.
 ; The other %1 checks passed.

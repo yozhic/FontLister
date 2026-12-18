@@ -109,8 +109,11 @@ fn truetype_fields() {
     assert_eq!(field(&doc, "Family").as_deref(), Some("DejaVu Sans"));
     assert_eq!(field(&doc, "Glyphs").as_deref(), Some("6253"));
     assert_eq!(field(&doc, "Kerning").as_deref(), Some("Yes"));
-    assert!(field(&doc, "OpenType Features").unwrap().starts_with("Access All Alternates, Case-sensitive Forms, "));
+    // Features: one per line (columns on the page).
+    assert!(field(&doc, "OpenType Features").unwrap().starts_with("Access All Alternates\nCase-sensitive Forms\n"));
     assert_eq!(field(&doc, "Format").as_deref(), Some("OpenType (TrueType)"));
+    // As Windows Font Viewer lists it (DejaVu Sans has no DSIG).
+    assert_eq!(field(&doc, "Technologies").as_deref(), Some("OpenType Layout, TrueType Outlines"));
     assert_eq!(field(&doc, "Embedding").as_deref(), Some("Installable"));
 }
 
@@ -183,7 +186,7 @@ fn details_order_and_new_fields() {
             _ => None,
         })
         .collect();
-    assert_eq!(details, ["Format", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per EM"]);
+    assert_eq!(details, ["Format", "Technologies", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per EM"]);
     assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
     assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
     // Checks, then Tech Specs: Tables first, then name.
@@ -280,7 +283,7 @@ fn meta_languages_by_name() {
         })
         .take(3)
         .collect();
-    assert_eq!(details, ["Format", "Design Languages", "Supported Languages"]);
+    assert_eq!(details, ["Format", "Technologies", "Design Languages"]);
 }
 
 #[test]
@@ -308,4 +311,28 @@ fn eot_plain_and_xor() {
     let n = bad.len() as u32;
     bad[..4].copy_from_slice(&n.to_le_bytes());
     assert!(load_bytes(Path::new("t.eot"), bad, Kind::Eot).is_err());
+}
+
+#[test]
+fn variable_font_instances_are_faces() {
+    // Ubuntu Mono [wght]: Regular, Medium, Bold (fvar named instances).
+    let Some(f) = try_load("/usr/share/fonts/truetype/ubuntu/UbuntuMono[wght].ttf") else { return };
+    let names = f.face_names();
+    assert_eq!(f.face_count(), names.len());
+    assert!(f.face_count() >= 2, "{names:?}");
+    let first = f.slot(0).and_then(|s| s.inst.clone()).unwrap();
+    let last = f.slot(f.face_count() - 1).and_then(|s| s.inst.clone()).unwrap();
+    assert!(names[0].ends_with(&first.name) && first.coords.iter().any(|(t, _)| t == "wght"));
+    // The first view is the default instance.
+    assert!(f.slot(f.default_face()).unwrap().inst.as_ref().unwrap().default);
+    let doc = f.info(f.face_count() - 1);
+    assert_eq!(field(&doc, "Style").as_deref(), Some(last.name.as_str()));
+    assert!(field(&doc, "Axis Values").unwrap().starts_with("wght "));
+    // FreeType draws each instance: H is darker in the last one.
+    let ink = |i: usize| {
+        let mut g = crate::render::Glyphs::of(&f, i);
+        let gid = g.gid('H' as u32).unwrap();
+        g.render(gid, 64).map(|b| b.alpha.iter().map(|&a| a as u32).sum::<u32>()).unwrap()
+    };
+    assert!(ink(f.face_count() - 1) > ink(0), "{} {}", ink(0), ink(f.face_count() - 1));
 }

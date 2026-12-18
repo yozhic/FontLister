@@ -13,6 +13,10 @@ pub enum FieldKind {
     /// Lines "index<Tab>value<Tab>text" shown as blocks side by side (PANOSE);
     /// a line that starts with WARN is a warning below them.
     Tiles,
+    /// Lines shown in columns side by side, at least this many lines in a
+    /// column (OpenType Features, named sets): "text", or "<Tab>1.<Tab>text"
+    /// (a number right-aligned before the text).
+    Columns(u8),
     /// A problem found by a check: the value after a warning sign.
     Warning,
     /// Checks passed: the value after a green tick.
@@ -72,6 +76,17 @@ pub struct InfoDoc {
     pub sections: Vec<Section>,
 }
 
+impl FieldKind {
+    /// Shown in columns: the least number of lines in a column.
+    pub fn min_lines(self) -> Option<usize> {
+        match self {
+            FieldKind::Tiles => Some(3),
+            FieldKind::Columns(n) => Some(n.max(1) as usize),
+            _ => None,
+        }
+    }
+}
+
 impl Section {
     pub fn new(title: impl Into<String>) -> Section {
         Section { title: title.into(), items: Vec::new(), kind: SecKind::Plain }
@@ -101,6 +116,13 @@ impl Section {
             FieldKind::Text
         };
         self.items.push(Item::Field(Field { label: label.into(), value, kind }));
+    }
+
+    /// Lines in columns, at least `min` lines in a column.
+    pub fn columns(&mut self, label: impl Into<String>, lines: &[String], min: u8) {
+        if !lines.is_empty() {
+            self.items.push(Item::Field(Field { label: label.into(), value: lines.join("\n"), kind: FieldKind::Columns(min) }));
+        }
     }
 
     pub fn tiles(&mut self, label: impl Into<String>, lines: &[String]) {
@@ -236,6 +258,9 @@ pub fn item_text(item: &Item) -> String {
 pub fn field_text(f: &Field) -> String {
     if f.label.is_empty() {
         format!("{}\n", f.value)
+    } else if let FieldKind::Columns(_) = f.kind {
+        let lines: Vec<String> = f.value.lines().map(|l| l.split('\t').filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" ")).collect();
+        format!("{}:\n{}\n", f.label, lines.join("\n"))
     } else if matches!(f.kind, FieldKind::Multi | FieldKind::Tiles) {
         format!("{}:\n{}\n", f.label, f.value)
     } else {

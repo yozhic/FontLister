@@ -308,10 +308,10 @@ fn paint_heading(dc: HDC, ctx: &Ctx, pal: &Palette, level: usize, tag: Option<&s
 // Layout
 
 /// Width of the label column of a section: the longest label, at most 40 %
-/// of the page. The first four sections share one width (they read as one list).
-fn label_width(dc: HDC, doc: &InfoDoc, secs: std::ops::Range<usize>, max: i32) -> i32 {
+/// of the page. All sections but Tech Specs share one width (they read as one list).
+fn label_width(dc: HDC, doc: &InfoDoc, secs: impl Fn(usize) -> bool, max: i32) -> i32 {
     let mut w = 0;
-    for s in &doc.sections[secs] {
+    for (_, s) in doc.sections.iter().enumerate().filter(|(i, _)| secs(*i)) {
         for it in &s.items {
             if let Item::Field(f) = it {
                 w = w.max(text_width(dc, &f.label));
@@ -601,20 +601,25 @@ fn layout_other(
     let mg2 = (scale(ctx.margins[2].0, ctx.dpi), scale(ctx.margins[2].1, ctx.dpi));
     let mut y = y0;
     match &items[ii] {
-        Item::Field(f) if f.kind == FieldKind::Tiles => {
+        Item::Field(f) if f.kind.min_lines().is_some() => {
+            let min = f.kind.min_lines().unwrap_or(3);
             let value_x = m.pad + lw + m.label_gap;
             let vw = (width - m.pad_r - value_x).max(scale(60, ctx.dpi));
             let (rows, warns) = tile_lines(&f.value);
             let (kind, h) = with_font(dc, fonts.ui, || {
                 let gap = scale(8, ctx.dpi);
                 let wide = |i: usize| rows.iter().filter_map(|r| r.get(i)).map(|s| text_width(dc, s)).max().unwrap_or(0);
-                let cols = (wide(0) + gap + wide(1), wide(0) + wide(1) + 2 * gap);
+                // Index and value (PANOSE "#2" "5"), a number ("12."), or
+                // nothing before the text; a gap only between what is there.
+                let (w0, w1) = (wide(0), wide(1));
+                let head = w0 + w1 + if w0 > 0 && w1 > 0 { gap } else { 0 };
+                let cols = (head, head + if head > 0 { gap } else { 0 });
                 let text = |r: &Vec<&str>| r.get(2).map_or(0, |s| text_width(dc, s));
-                // As many blocks as fit, at least three lines in each.
+                // As many blocks as fit, at least `min` lines in each.
                 let mut per = rows.len().max(1);
                 let mut blocks = vec![value_x];
-                for n in (2..=rows.len().div_ceil(3)).rev() {
-                    let p = rows.len().div_ceil(n).max(3);
+                for n in (2..=rows.len().div_ceil(min)).rev() {
+                    let p = rows.len().div_ceil(n).max(min);
                     let (mut x, mut left) = (value_x, Vec::new());
                     for part in rows.chunks(p) {
                         left.push(x);
@@ -690,10 +695,18 @@ fn tile_gap(dpi: i32) -> i32 {
     scale(24, dpi)
 }
 
-/// Lines of a Tiles field: cells of the rows, and the warnings.
+/// Lines of a Tiles or Columns field: three cells of every row (index,
+/// value, text; missing cells first are empty), and the warnings.
 fn tile_lines(value: &str) -> (Vec<Vec<&str>>, Vec<&str>) {
     let (warns, rows): (Vec<&str>, Vec<&str>) = value.lines().partition(|l| l.starts_with(WARN));
-    (rows.into_iter().map(|l| l.split('\t').collect()).collect(), warns)
+    fn row(l: &str) -> Vec<&str> {
+        let mut cells: Vec<&str> = l.split('\t').collect();
+        while cells.len() < 3 {
+            cells.insert(0, "");
+        }
+        cells
+    }
+    (rows.into_iter().map(row).collect(), warns)
 }
 
 pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
@@ -715,7 +728,9 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
         y += h + bottom;
     }
 
-    let common = with_font(dc, fonts.ui, || label_width(dc, doc, 0..doc.sections.len().min(4), inner * 2 / 5));
+    // Every section but Tech Specs: one value column (they read as one list).
+    let listed = |i: usize| doc.sections[i].kind != SecKind::TechSpecs;
+    let common = with_font(dc, fonts.ui, || label_width(dc, doc, listed, inner * 2 / 5));
     for (si, s) in doc.sections.iter().enumerate() {
         if !ctx.shown(s.kind) {
             continue;
@@ -726,7 +741,7 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
         let h = heading_height(dc, ctx, 1, None, &s.title, inner) + scale(4, ctx.dpi);
         blocks.push(blk(y, h, si, 0, 0, Kind::Section));
         y += h + bottom;
-        let lw = if si < 4 { common } else { with_font(dc, fonts.ui, || label_width(dc, doc, si..si + 1, inner * 2 / 5)) };
+        let lw = if listed(si) { common } else { with_font(dc, fonts.ui, || label_width(dc, doc, |i| i == si, inner * 2 / 5)) };
 
         // Parse section items into subsection units (Heading + non-split Grids) and other items.
         let mut entries: Vec<SecEntry> = Vec::new();

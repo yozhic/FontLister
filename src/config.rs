@@ -194,6 +194,11 @@ pub fn parse_code_points(s: &str) -> Vec<u32> {
     out
 }
 
+/// Default colours of the Coverage bars: blue (the accent of each theme),
+/// Cadet Grey.
+pub const BAR_COLORS: [u32; 4] = [0x0067C0, 0x4CC2FF, 0x91A3B0, 0x91A3B0];
+pub const BAR_COLOR_KEYS: [&str; 4] = ["BaseSetLightColor", "BaseSetDarkColor", "AllSetsLightColor", "AllSetsDarkColor"];
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -232,6 +237,10 @@ pub struct Settings {
     pub glyph_not_covered: bool,
     pub glyph_cell: i32,
     pub glyph_metrics: bool,
+    /// Coverage bars, 0xRRGGBB: [Coverage] BaseSetLightColor, BaseSetDarkColor
+    /// (characters of the script itself), AllSetsLightColor, AllSetsDarkColor
+    /// (characters shared with other scripts).
+    pub bar_colors: [u32; 4],
     /// Info tab: show the Checks and the Tech Specs sections ([Cache]).
     pub info_checks: bool,
     pub info_tech: bool,
@@ -271,6 +280,7 @@ impl Default for Settings {
             glyph_not_covered: false,
             glyph_cell: 36,
             glyph_metrics: true,
+            bar_colors: BAR_COLORS,
             info_checks: true,
             info_tech: true,
             coverage: crate::coverage::State::default(),
@@ -342,6 +352,11 @@ impl Settings {
                 s.coverage.set(i, v == 1);
             }
         }
+        for (i, key) in BAR_COLOR_KEYS.iter().enumerate() {
+            if let Some(c) = get(SEC_COVERAGE, key).and_then(|v| parse_color(&v)) {
+                s.bar_colors[i] = c;
+            }
+        }
         if let Some(v) = get(SEC_CACHE, "CoverageSource") {
             s.coverage.source = if v.eq_ignore_ascii_case("unicode") { crate::coverage::Source::Unicode } else { crate::coverage::Source::Hyperglot };
         }
@@ -406,6 +421,9 @@ mod tests {
         assert!(c.options.historical && c.options.all_sets && !c.options.secondary && c.unsupported_langs && !c.unsupported_scripts);
         assert!(!c.options.draft && c.options.preliminary && c.options.verified);
         assert_eq!(c.source, crate::coverage::Source::Unicode);
+        let ini = IniFile::parse("[Coverage]\nAllSetsDarkColor=#123456\nBaseSetLightColor=bad\n");
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!(s.bar_colors, [0x0067C0, 0x4CC2FF, 0x91A3B0, 0x123456]);
         assert_eq!((c.scripts.to_text().as_str(), c.langs.to_text().as_str()), ("name-up", "coverage-down,name-down"));
     }
 
@@ -424,6 +442,7 @@ mod tests {
         assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
+        assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

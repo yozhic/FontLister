@@ -5,7 +5,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-use windows_sys::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETCLIENTAREAANIMATION, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW};
 
 /// 0x00BBGGRR from #RRGGBB.
 pub const fn rgb(v: u32) -> u32 {
@@ -64,6 +64,14 @@ pub fn message_font() -> (String, i32) {
 }
 
 /// Font height in pixels for a size in points.
+/// Windows animates controls and elements inside windows (Settings →
+/// Accessibility → Visual effects → Animation effects).
+pub fn animations_on() -> bool {
+    let mut on: i32 = 1;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut _, 0) };
+    ok == 0 || on != 0
+}
+
 pub fn pt_to_px(pt: i32, dpi: i32) -> i32 {
     -((pt * dpi + 36) / 72)
 }
@@ -201,7 +209,9 @@ pub struct Palette {
     pub hover: u32,
     pub found: u32,
     pub warn: u32,
-    /// Shared characters in the coverage bars (slate grey).
+    /// Coverage bars: characters of the script itself (blue) and shared
+    /// ones (Cadet Grey); [Coverage] BaseSet… and AllSets… colours.
+    pub own: u32,
     pub shared: u32,
     /// Passed checks (green).
     pub ok: u32,
@@ -220,7 +230,8 @@ pub const LIGHT: Palette = Palette {
     hover: rgb(0xE6E6E6),
     found: rgb(0xFFE58A),
     warn: rgb(0x9A5B00),
-    shared: rgb(0x708090),
+    own: rgb(0x0067C0),
+    shared: rgb(0x91A3B0),
     ok: rgb(0x0F7B0F),
 };
 
@@ -237,7 +248,8 @@ pub const DARK: Palette = Palette {
     hover: rgb(0x3A3A3A),
     found: rgb(0x6B5A1E),
     warn: rgb(0xFFC46B),
-    shared: rgb(0x8A9AAB),
+    own: rgb(0x4CC2FF),
+    shared: rgb(0x91A3B0),
     ok: rgb(0x6CCB5F),
 };
 
