@@ -141,6 +141,13 @@ pub fn line_height(dc: HDC) -> i32 {
     tm.tmHeight.max(1)
 }
 
+/// Height above the baseline of the selected font.
+pub fn ascent(dc: HDC) -> i32 {
+    let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
+    unsafe { GetTextMetricsW(dc, &mut tm) };
+    tm.tmAscent
+}
+
 pub const WRAP: u32 = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_EXPANDTABS;
 pub const LINE: u32 = DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS;
 

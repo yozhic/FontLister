@@ -67,6 +67,8 @@ pub enum Hover {
     Cell(usize, usize),
     /// A web address: part of the panel, link.
     Link(usize, usize),
+    /// The warning sign of the summary.
+    Warn,
     Clear,
 }
 
@@ -179,6 +181,8 @@ struct Geo {
     sum_row_h: i32,
     sum_value_x: i32,
     include: RECT,
+    /// The warning sign after "Covered by font" (languages that fail shaping).
+    warn: Option<RECT>,
     checks: [RECT; CHECKS.len()],
     /// Column heads of the scripts.
     head: RECT,
@@ -571,6 +575,15 @@ impl CoverageView {
             let (x, r) = if i < 3 { (col2_x, inc_row + i as i32) } else { (col3_x, col3_row + i as i32 - 3) };
             checks[i] = rect(x, row_y(r), x + cw[i], row_y(r) + sum_row_h);
         }
+        // The warning sign right after "N languages" of Covered by font (it
+        // fits into the gap before Include).
+        let warn = (self.report.failed_shaping > 0).then(|| {
+            let n = with_font(dc, own.num, || text_width(dc, &self.report.covered.to_string()));
+            let w = with_font(dc, f.ui, || text_width(dc, &tr("SumLanguages")));
+            let x = sum_value_x + n + scale(5, dpi) + w + scale(8, dpi);
+            let (size, mid) = (scale(18, dpi), row_y(1) + sum_row_h / 2);
+            rect(x, mid - size / 2, x + size, mid - size / 2 + size)
+        });
         let sum_bottom = row_y((col3_row + 3).max(3));
         let head_top = sum_bottom + scale(16, dpi);
         let head = rect(0, head_top, width, head_top + row_h + scale(2, dpi));
@@ -620,6 +633,7 @@ impl CoverageView {
             sum_row_h,
             sum_value_x,
             include,
+            warn,
             checks,
             head,
             list,
@@ -887,6 +901,9 @@ impl CoverageView {
         if let Some(i) = g.checks.iter().position(|r| in_rect(r, x, y)) {
             return Hover::Flag(CHECKS[i].0);
         }
+        if g.warn.is_some_and(|r| in_rect(&r, x, y)) {
+            return Hover::Warn;
+        }
         if in_rect(&g.head, x, y) {
             return Hover::Head(false, column_at(&g.script, x));
         }
@@ -942,7 +959,7 @@ impl CoverageView {
     }
 
     pub fn is_button(&self) -> bool {
-        !matches!(self.hover, Hover::None | Hover::Cell(..) | Hover::Badge(_) | Hover::Shaping(_) | Hover::PanelBar)
+        !matches!(self.hover, Hover::None | Hover::Cell(..) | Hover::Badge(_) | Hover::Shaping(_) | Hover::PanelBar | Hover::Warn)
     }
 
     pub fn click(&mut self, st: &mut State, dpi: i32, x: i32, y: i32, double: bool) -> Action {
@@ -993,7 +1010,7 @@ impl CoverageView {
                 });
                 url.map_or(Action::None, Action::OpenUrl)
             }
-            Hover::Cell(..) | Hover::PanelBar | Hover::None => Action::None,
+            Hover::Cell(..) | Hover::PanelBar | Hover::Warn | Hover::None => Action::None,
         }
     }
 
@@ -1084,6 +1101,7 @@ impl CoverageView {
             }
             Hover::PanelBar => Some((1 << 28, bar_tip(&self.panel.as_ref()?.row.count))),
             Hover::Close => Some((1 << 29, tr("CloseTip"))),
+            Hover::Warn => Some((1 << 28 | 1, trf("SumFailedShaping", &[&self.report.failed_shaping.to_string()]))),
             Hover::Link(i, k) => match self.panel.as_ref()?.parts.get(i)? {
                 (_, _, Part::Rich(rt)) => Some((1 << 31 | i << 8 | k, rt.links.get(k)?.clone())),
                 _ => None,
@@ -1199,40 +1217,36 @@ impl CoverageView {
             (tr("SumCovered"), Some(r.covered.to_string()), tr("SumLanguages")),
             (tr("SumDatabase"), None, format!("Hyperglot {}", db().version)),
         ];
-        // Text sits on the bottom of the row, where centred text in a row
-        // would end: the larger numbers share the baseline.
-        let flags = DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX;
+        // One baseline per row: where text centred in the row stands; each
+        // font is placed by its own ascent (the numbers are larger).
+        let flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
+        let (asc_ui, asc_num) = (with_font(dc, f.ui, || gdi::ascent(dc)), with_font(dc, own.num, || gdi::ascent(dc)));
         for (i, (label, num, word)) in rows.iter().enumerate() {
-            let t = g.sum_rows[i];
-            let bottom = t + (g.sum_row_h + g.line_h) / 2;
-            let line = |x: i32| rect(x, t - scale(6, dpi), g.source.frame.right, bottom);
+            let base = g.sum_rows[i] + (g.sum_row_h - g.line_h) / 2 + asc_ui;
+            let at = |x: i32, asc: i32| rect(x, base - asc, g.source.frame.right, base - asc + g.sum_row_h * 2);
             with_font(dc, f.ui, || {
                 gdi::text_color(dc, pal.dim);
-                draw_text(dc, label, &line(p), flags);
+                draw_text(dc, label, &at(p, asc_ui), flags);
             });
             let mut x = g.sum_value_x;
             if let Some(n) = num {
                 let w = with_font(dc, own.num, || {
                     gdi::text_color(dc, pal.text);
-                    draw_text(dc, n, &line(x), flags);
+                    draw_text(dc, n, &at(x, asc_num), flags);
                     text_width(dc, n)
                 });
                 x += w + scale(5, dpi);
             }
-            let w = with_font(dc, f.ui, || {
+            with_font(dc, f.ui, || {
                 gdi::text_color(dc, pal.text);
-                draw_text(dc, word, &line(x), flags);
-                text_width(dc, word)
+                draw_text(dc, word, &at(x, asc_ui), flags);
             });
-            // Languages with every character that fail shaping are not
-            // covered: say so, the bars of their characters show 100 %.
-            if i == 1 && r.failed_shaping > 0 {
-                with_font(dc, f.ui, || {
-                    gdi::text_color(dc, pal.warn);
-                    let note = format!("\u{b7}  {}", trf("SumFailedShaping", &[&r.failed_shaping.to_string()]));
-                    draw_text(dc, &note, &line(x + w + scale(8, dpi)), flags | DT_END_ELLIPSIS);
-                });
-            }
+        }
+        // Languages with every character that fail shaping: a warning sign,
+        // its tooltip tells.
+        if let Some(r) = g.warn {
+            gdi::flush();
+            widgets::icon(canvas, icons::TRIANGLE_ALERT, &r, scale(14, dpi), pal.warn, &r);
         }
         with_font(dc, f.ui, || {
             gdi::text_color(dc, pal.dim);

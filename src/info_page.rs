@@ -91,7 +91,7 @@ pub enum Kind {
     Field { value_x: i32, boxed: bool, url: bool, fold: Option<Fold>, sign: Sign },
     /// Field::Tiles: `per` lines in a block; the blocks' left edges; the
     /// columns inside a block (right edge of the value, left edge of the text).
-    Tiles { value_x: i32, per: usize, blocks: Rc<Vec<i32>>, cols: (i32, i32) },
+    Tiles { value_x: i32, per: usize, blocks: Rc<Vec<(i32, (i32, i32))>> },
     Heading,
     GridHead { cols: Rc<Vec<(i32, i32)>>, btn_x: Option<i32> },
     /// `button`: this row shows the fold button (`fold` or `group`).
@@ -153,9 +153,7 @@ fn metrics(dpi: i32) -> Metrics {
 pub use crate::gdi::with_font;
 
 pub fn ascent(dc: HDC) -> i32 {
-    let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
-    unsafe { GetTextMetricsW(dc, &mut tm) };
-    tm.tmAscent
+    gdi::ascent(dc)
 }
 
 /// Text at a baseline, one line.
@@ -608,31 +606,40 @@ fn layout_other(
             let (rows, warns) = tile_lines(&f.value);
             let (kind, h) = with_font(dc, fonts.ui, || {
                 let gap = scale(8, ctx.dpi);
-                let wide = |i: usize| rows.iter().filter_map(|r| r.get(i)).map(|s| text_width(dc, s)).max().unwrap_or(0);
-                // Index and value (PANOSE "#2" "5"), a number ("12."), or
-                // nothing before the text; a gap only between what is there.
-                let (w0, w1) = (wide(0), wide(1));
-                let head = w0 + w1 + if w0 > 0 && w1 > 0 { gap } else { 0 };
-                let cols = (head, head + if head > 0 { gap } else { 0 });
+                // Columns inside a block: index and value (PANOSE "#2" "5"),
+                // a number ("12."), or nothing before the text; a gap only
+                // between what is there. Each block by its own rows: a block
+                // of "1." … "9." starts at the edge of the values.
+                let cols = |part: &[Vec<&str>]| {
+                    let wide = |i: usize| part.iter().filter_map(|r| r.get(i)).map(|s| text_width(dc, s)).max().unwrap_or(0);
+                    let (w0, w1) = (wide(0), wide(1));
+                    let head = w0 + w1 + if w0 > 0 && w1 > 0 { gap } else { 0 };
+                    (head, head + if head > 0 { gap } else { 0 })
+                };
                 let text = |r: &Vec<&str>| r.get(2).map_or(0, |s| text_width(dc, s));
+                let place = |p: usize| {
+                    let (mut x, mut left) = (value_x, Vec::new());
+                    for part in rows.chunks(p.max(1)) {
+                        let c = cols(part);
+                        left.push((x, c));
+                        x += c.1 + part.iter().map(text).max().unwrap_or(0) + tile_gap(ctx.dpi);
+                    }
+                    (x - tile_gap(ctx.dpi), left)
+                };
                 // As many blocks as fit, at least `min` lines in each.
                 let mut per = rows.len().max(1);
-                let mut blocks = vec![value_x];
+                let mut blocks = place(per).1;
                 for n in (2..=rows.len().div_ceil(min)).rev() {
                     let p = rows.len().div_ceil(n).max(min);
-                    let (mut x, mut left) = (value_x, Vec::new());
-                    for part in rows.chunks(p) {
-                        left.push(x);
-                        x += cols.1 + part.iter().map(text).max().unwrap_or(0) + tile_gap(ctx.dpi);
-                    }
-                    if x - tile_gap(ctx.dpi) <= value_x + vw {
+                    let (end, left) = place(p);
+                    if end <= value_x + vw {
                         (per, blocks) = (p, left);
                         break;
                     }
                 }
                 let warn_h: i32 = warns.iter().map(|w| text_height(dc, w, vw)).sum();
                 let h = per.min(rows.len()) as i32 * line_h + warn_h;
-                (Kind::Tiles { value_x, per, blocks: Rc::new(blocks), cols }, h)
+                (Kind::Tiles { value_x, per, blocks: Rc::new(blocks) }, h)
             });
             blocks.push(blk(y, h, si, ii, 0, kind));
             y += h + m.row_gap;
@@ -1175,7 +1182,7 @@ pub fn paint(
                     });
                 }
             }
-            Kind::Tiles { value_x, per, blocks, cols } => {
+            Kind::Tiles { value_x, per, blocks } => {
                 let Item::Field(f) = &doc.sections[b.sec].items[b.item] else { continue };
                 let (rows, warns) = tile_lines(&f.value);
                 let right = width - m.pad_r;
@@ -1183,7 +1190,7 @@ pub fn paint(
                     unsafe { SetTextColor(dc, pal.dim) };
                     draw_text(dc, &f.label, &rect(m.pad, y, value_x - m.label_gap, y + b.h), gdi::WRAP);
                     for (i, r) in rows.iter().enumerate() {
-                        let x = blocks.get(i / per).copied().unwrap_or(*value_x);
+                        let (x, cols) = blocks.get(i / per).copied().unwrap_or((*value_x, (0, 0)));
                         let ry = y + (i % per) as i32 * line_h;
                         let at = |l: i32, r: i32| rect(l, ry, r, ry + line_h);
                         unsafe { SetTextColor(dc, pal.dim) };

@@ -161,8 +161,8 @@ SumCovered=Covered by font:
 SumDatabase=Database:
 ; languages
 SumLanguages=languages
-; %1 more with every character fail shaping (S sign)
-SumFailedShaping=%1 more with every character fail shaping (S sign)
+; %1 more languages have every character,\nbut fail the shaping checks (an orange S sign):\nthey are not counted as covered.
+SumFailedShaping=%1 more languages have every character,\nbut fail the shaping checks (an orange S sign):\nthey are not counted as covered.
 ; Include:
 Include=Include:
 ; Historical languages

@@ -82,7 +82,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Coverage", "SumCovered", "Covered by font:"),
     ("Coverage", "SumDatabase", "Database:"),
     ("Coverage", "SumLanguages", "languages"),
-    ("Coverage", "SumFailedShaping", "%1 more with every character fail shaping (S sign)"),
+    ("Coverage", "SumFailedShaping", "%1 more languages have every character,\nbut fail the shaping checks (an orange S sign):\nthey are not counted as covered."),
     ("Coverage", "Include", "Include:"),
     ("Coverage", "IncHistorical", "Historical languages"),
     ("Coverage", "IncConstructed", "Constructed languages"),
