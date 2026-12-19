@@ -370,6 +370,28 @@ AvgWidth=OS/2 xAvgCharWidth is %1, but the average width of the glyphs is %2: a 
 ; hhea advanceWidthMax is %1, but the widest glyph is %2 units wide.
 MaxWidth=hhea advanceWidthMax is %1, but the widest glyph is %2 units wide.
 
+; --- Specimen ---
+; Character Map
+SecCharMap=Character Map
+; Pangrams
+SecPangrams=Pangrams
+; Custom Text
+SecCustom=Custom Text
+; %1 glyphs
+NGlyphs=%1 glyphs
+; Specimen size
+SpecimenSize=Specimen size
+; Custom Text size
+CustomTextSize=Custom Text size
+; Choose the text of the row
+RowMenuTip=Choose the text of the row
+; Delete the row
+RowDeleteTip=Delete the row
+; Add a row
+RowAddTip=Add a row
+; Line %1 is not in config\%2
+RowMissing=Line %1 is not in config\%2
+
 ; --- Context menu ---
 ; Copy Value
 CopyValue=Copy Value

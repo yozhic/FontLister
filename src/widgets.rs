@@ -259,3 +259,37 @@ pub fn filter_row_icons(dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, row: &
         icon(canvas, icons::X, &c, size, if clear_hover { pal.text } else { pal.dim }, row);
     }
 }
+
+/// A slider: its label on the left and its value on the right above the
+/// rail, the knob at `t` (0–1).
+#[allow(clippy::too_many_arguments)]
+pub fn slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: &RECT, label: &str, value: &str, t: f32, hot: bool) {
+    let mid = (r.top + r.bottom) / 2;
+    with_font(dc, font, || {
+        gdi::text_color(dc, pal.dim);
+        let flags = windows_sys::Win32::Graphics::Gdi::DT_VCENTER | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE | windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX;
+        draw_text(dc, label, &rect(r.left, r.top, r.right, mid), flags | windows_sys::Win32::Graphics::Gdi::DT_LEFT);
+        draw_text(dc, value, &rect(r.left, r.top, r.right, mid), flags | windows_sys::Win32::Graphics::Gdi::DT_RIGHT);
+    });
+    let ty = (mid + (r.bottom - mid) / 2) as f32;
+    let (l, rr) = slider_rail(r, dpi);
+    let knob = l as f32 + t.clamp(0.0, 1.0) * (rr - l) as f32;
+    gdi::flush();
+    canvas.round_rect(l as f32, ty - 1.5, rr as f32, ty + 1.5, 1.5, pal.line, r);
+    canvas.round_rect(l as f32, ty - 1.5, knob, ty + 1.5, 1.5, pal.accent, r);
+    let kr = scale(7, dpi) as f32;
+    canvas.circle(knob, ty, kr, if hot { pal.accent } else { pal.dim }, r);
+    canvas.circle(knob, ty, kr - 1.5, pal.back, r);
+}
+
+/// Ends of the rail: the knob stays inside the slider.
+fn slider_rail(r: &RECT, dpi: i32) -> (i32, i32) {
+    let k = scale(7, dpi) + 1;
+    (r.left + k, (r.right - k).max(r.left + k + 1))
+}
+
+/// Position 0–1 of the knob for mouse x.
+pub fn slider_t(r: &RECT, dpi: i32, x: i32) -> f32 {
+    let (l, rr) = slider_rail(r, dpi);
+    ((x - l) as f32 / (rr - l).max(1) as f32).clamp(0.0, 1.0)
+}

@@ -13,7 +13,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TABS, UiTheme};
+use crate::specimen_page::{self, SpecimenView};
 use crate::coverage_page::{self, Action, CoverageView, PageFonts};
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
@@ -37,6 +38,8 @@ const CMD_COPY_ALL: usize = 4;
 const CMD_OPEN_LINK: usize = 5;
 const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
+/// Lines of the menu of a Specimen row.
+const CMD_ROW_BASE: usize = 20000;
 /// The EDIT control of the TOC filter (Glyphs tab).
 const ID_TOC_FILTER: usize = 100;
 /// The EDIT control of the filter on the Coverage tab.
@@ -103,6 +106,7 @@ struct Viewer {
     gv: GlyphsView,
     /// Coverage tab state.
     cv: CoverageView,
+    sv: SpecimenView,
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
@@ -356,6 +360,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         wheel_rest: 0,
         gv: GlyphsView::new(0),
         cv: CoverageView::default(),
+        sv: SpecimenView::default(),
         ui_face: String::new(),
         ui_h: 0,
     });
@@ -372,6 +377,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     }
     if v.tab == TAB_COVERAGE {
         v.ensure_coverage();
+    }
+    if v.tab == TAB_SPECIMEN {
+        v.ensure_specimen();
     }
     Some(hwnd)
 }
@@ -436,6 +444,21 @@ pub fn hook_key(vk: u16) -> bool {
         VK_TAB => {
             let n = TABS.len();
             v.set_tab(if shift { (v.tab + n - 1) % n } else { (v.tab + 1) % n });
+            true
+        }
+        // Specimen: Ctrl+plus, Ctrl+minus, Ctrl+0: the size of the text under the mouse.
+        0xBB | 0xBD | 0x6B | 0x6D | 0x30 | 0x60 if v.tab == TAB_SPECIMEN => {
+            let by = match vk {
+                0xBB | 0x6B => Some(2),
+                0xBD | 0x6D => Some(-2),
+                _ => None,
+            };
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut pt);
+                ScreenToClient(v.hwnd, &mut pt);
+            }
+            v.specimen_zoom(by, pt.y);
             true
         }
         VK_NEXT | VK_PRIOR if v.file.face_count() > 1 => {
@@ -531,7 +554,11 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
     let Some(v) = viewer_of(hwnd) else { return false };
     match cmd {
         LC_COPY => {
-            let text = if v.tab == TAB_COVERAGE { v.cv.to_text(&v.doc.title) } else { v.info_text() };
+            let text = match v.tab {
+                TAB_COVERAGE => v.cv.to_text(&v.doc.title),
+                TAB_SPECIMEN => v.sv.to_text(&v.settings.specimen),
+                _ => v.info_text(),
+            };
             gdi::set_clipboard(v.hwnd, &text);
             true
         }
@@ -581,6 +608,7 @@ impl Viewer {
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
         self.cv.make_fonts(&face, h, self.dpi);
+        self.sv.make_fonts(&self.settings.specimen, &face, h, self.dpi);
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -636,6 +664,7 @@ impl Viewer {
             TAB_INFO => Some((rect(0, self.bar_h, c.right, (c.bottom - self.info_bar_h).max(self.bar_h)), self.layout.height, self.top)),
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
+            TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
             _ => None,
         }
     }
@@ -723,6 +752,9 @@ impl Viewer {
         if self.tab == TAB_COVERAGE {
             self.layout_coverage();
         }
+        if self.tab == TAB_SPECIMEN {
+            self.layout_specimen();
+        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -749,6 +781,7 @@ impl Viewer {
         match self.tab {
             TAB_GLYPHS => self.gv.top = top,
             TAB_COVERAGE => self.cv.set_top(top),
+            TAB_SPECIMEN => self.sv.top = top,
             _ => self.top = top,
         }
     }
@@ -999,11 +1032,15 @@ impl Viewer {
         self.gv.toc_top = 0;
         self.gv.toc_height = 0;
         self.cv.reset();
+        self.sv.reset();
         if self.tab == TAB_GLYPHS {
             self.ensure_glyphs();
         }
         if self.tab == TAB_COVERAGE {
             self.ensure_coverage();
+        }
+        if self.tab == TAB_SPECIMEN {
+            self.ensure_specimen();
         }
     }
 
@@ -1051,6 +1088,107 @@ impl Viewer {
         unsafe { ReleaseDC(self.hwnd, dc) };
         self.update_scrollbar();
         self.invalidate();
+    }
+
+    // -- Specimen tab --
+
+    /// The texts of config\*.cfg next to the plugin (built-in ones when a
+    /// file is missing), the font name and the line under it.
+    fn specimen_texts(&mut self) {
+        let dir = ini::plugin_dir().map(|d| d.join("config"));
+        let read = |name: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok());
+        let charmap = crate::specimen::cfg_lines(&read("charmap.cfg").unwrap_or_else(|| crate::specimen::CHARMAP_DEFAULT.into()));
+        let pangrams = crate::specimen::cfg_lines(&read("pangrams.cfg").unwrap_or_else(|| crate::specimen::PANGRAMS_DEFAULT.into()));
+        let custom = read("custom.cfg").map(|t| t.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").trim_end().to_string()).unwrap_or_default();
+        let field = |key: &str| {
+            let label = tr(key);
+            self.doc.sections.first().and_then(|s| {
+                s.items.iter().find_map(|i| match i {
+                    font::model::Item::Field(f) if f.label == label => Some(f.value.clone()),
+                    _ => None,
+                })
+            })
+        };
+        let mut sub: Vec<String> = Vec::new();
+        if let Some(v) = field("Version") {
+            sub.push(v);
+        }
+        if let Some(n) = field("Glyphs").and_then(|g| g.parse::<u64>().ok()) {
+            sub.push(trf("NGlyphs", &[&crate::coverage::grouped(n)]));
+        }
+        self.sv.set_texts(charmap, pangrams, custom, self.doc.title.clone(), sub.join("  \u{b7}  "));
+    }
+
+    fn ensure_specimen(&mut self) {
+        self.specimen_texts();
+        if self.sv.face != Some(self.face) {
+            let g = crate::render::Glyphs::of(&self.file, self.face);
+            let inst = self.file.slot(self.face).and_then(|s| s.inst.as_ref()).map(|i| i.coords.clone());
+            self.sv.set_font(g, self.face, inst.as_deref());
+        }
+        self.layout_specimen();
+    }
+
+    fn layout_specimen(&mut self) {
+        let (c, sb) = (self.client(), self.sb_width());
+        let dc = unsafe { GetDC(self.hwnd) };
+        let st = self.settings.specimen.clone();
+        self.sv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    /// Ctrl+wheel, Ctrl+plus/minus (`by` points) and Ctrl+0 (None): the size
+    /// of Custom Text when the mouse is over it, else of the other sections.
+    fn specimen_zoom(&mut self, by: Option<i32>, y: i32) {
+        let custom = self.sv.over_custom(y);
+        let st = &mut self.settings.specimen;
+        let v = if custom { &mut st.custom_size } else { &mut st.size };
+        let new = by.map_or(specimen_page::default_size(custom), |b| specimen_page::sized(*v, b));
+        if new != *v {
+            *v = new;
+            self.layout_specimen();
+        }
+    }
+
+    fn specimen_click(&mut self, x: i32, y: i32) {
+        match self.sv.click(&mut self.settings.specimen, self.dpi, x, y) {
+            specimen_page::Action::None => {}
+            specimen_page::Action::Relayout => {
+                if self.sv.drag.is_some() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                self.hide_tip();
+                self.layout_specimen();
+            }
+            specimen_page::Action::Menu { section, row, at } => {
+                self.hide_tip();
+                let items: Vec<String> = self.sv.menu_items(section).to_vec();
+                let rows = if section == specimen_page::Section::CharMap { &self.settings.specimen.charmap } else { &self.settings.specimen.pangrams };
+                let current = rows.get(row).copied();
+                let chosen = unsafe {
+                    let menu = CreatePopupMenu();
+                    for (i, line) in items.iter().enumerate() {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let label = wide(&specimen_page::menu_text(i, line));
+                        let flags = MF_STRING | if Some(i) == current { MF_CHECKED } else { 0 };
+                        AppendMenuW(menu, flags, CMD_ROW_BASE + i, label.as_ptr());
+                    }
+                    let mut pt = POINT { x: at.right, y: at.bottom };
+                    ClientToScreen(self.hwnd, &mut pt);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+                    DestroyMenu(menu);
+                    (cmd as usize).checked_sub(CMD_ROW_BASE)
+                };
+                if let Some(line) = chosen {
+                    self.sv.set_row(&mut self.settings.specimen, section, row, line);
+                    self.layout_specimen();
+                }
+            }
+        }
     }
 
     fn coverage_click(&mut self, x: i32, y: i32, double: bool) {
@@ -1199,6 +1337,9 @@ impl Viewer {
             if tab == TAB_COVERAGE {
                 self.ensure_coverage();
             }
+            if tab == TAB_SPECIMEN {
+                self.ensure_specimen();
+            }
             self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
@@ -1272,6 +1413,19 @@ impl Viewer {
                 self.store.set(sec, k, b(c.flag(i)));
             }
         }
+        let (sp, osp) = (&self.settings.specimen, &old.specimen);
+        if sp.charmap != osp.charmap {
+            self.store.set(SEC_SPECIMEN, "CharMap", &crate::specimen::rows_text(&sp.charmap));
+        }
+        if sp.pangrams != osp.pangrams {
+            self.store.set(SEC_SPECIMEN, "Pangrams", &crate::specimen::rows_text(&sp.pangrams));
+        }
+        if sp.size != osp.size {
+            self.store.set(SEC_CACHE, "SpecimenSize", &sp.size.to_string());
+        }
+        if sp.custom_size != osp.custom_size {
+            self.store.set(SEC_CACHE, "CustomTextSize", &sp.custom_size.to_string());
+        }
         if c.source != o.source {
             self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
         }
@@ -1335,6 +1489,10 @@ impl Viewer {
                     self.cv.paint(mem, canvas, &f, &self.pal, self.dpi, &st, &self.doc.title, self.gv.glyphs.as_mut());
                 }
                 TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
+                TAB_SPECIMEN => {
+                    let st = self.settings.specimen.clone();
+                    self.sv.paint(mem, canvas, &self.pal, self.dark, self.dpi, &st, &c);
+                }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
             RestoreDC(mem, save);
@@ -1536,6 +1694,20 @@ impl Viewer {
             self.hover = h;
             self.invalidate();
         }
+        if self.tab == TAB_SPECIMEN {
+            if self.sv.drag.is_some() {
+                if self.sv.drag_to(&mut self.settings.specimen, self.dpi, x) {
+                    self.layout_specimen();
+                }
+                return;
+            }
+            let h = self.sv.hover_at(self.dpi, x, y);
+            if h != self.sv.hover {
+                self.sv.hover = h;
+                self.invalidate();
+            }
+            self.show_tip(self.sv.tip());
+        }
         if self.tab == TAB_COVERAGE {
             let h = self.cv.hover_at(self.dpi, x, y);
             if h != self.cv.hover {
@@ -1616,6 +1788,10 @@ impl Viewer {
     fn on_click(&mut self, x: i32, y: i32, double: bool) {
         if self.tab == TAB_COVERAGE && y >= self.bar_h {
             self.coverage_click(x, y, double);
+            return;
+        }
+        if self.tab == TAB_SPECIMEN && y >= self.bar_h {
+            self.specimen_click(x, y);
             return;
         }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
@@ -1829,10 +2005,10 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE) {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN) {
             return;
         }
-        if ctrl && self.tab != TAB_GLYPHS {
+        if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN) {
             return;
         }
         self.wheel_rest += delta;
@@ -1843,6 +2019,20 @@ impl Viewer {
             unsafe {
                 GetCursorPos(&mut pt);
                 ScreenToClient(self.hwnd, &mut pt);
+            }
+            if self.tab == TAB_SPECIMEN {
+                // Ctrl+wheel: the size of the text under the mouse; the wheel
+                // over a slider: its value.
+                if ctrl {
+                    self.specimen_zoom(Some(notches * 2), pt.y);
+                    return;
+                }
+                if let Some(i) = self.sv.slider_at(pt.x, pt.y) {
+                    if self.sv.wheel_slider(&mut self.settings.specimen, i, notches) {
+                        self.layout_specimen();
+                    }
+                    return;
+                }
             }
             if self.tab == TAB_GLYPHS {
                 let over_slider = in_rect(&self.geo().slider, pt.x, pt.y);
@@ -1872,6 +2062,7 @@ impl Drop for Viewer {
         self.delete_fonts();
         self.gv.delete_fonts();
         self.cv.delete_fonts();
+        self.sv.delete_fonts();
         if !self.edit_brush.is_null() {
             unsafe { DeleteObject(self.edit_brush) };
         }
@@ -2071,6 +2262,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let h = v.hover_at(pt.x, pt.y);
             let hand = v.is_link(h)
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
+                || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
@@ -2086,6 +2278,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let v = viewer_of(hwnd)?;
             if v.gv.slider_drag {
                 v.gv.slider_drag = false;
+                unsafe { ReleaseCapture() };
+                v.invalidate();
+            }
+            if v.sv.drag.take().is_some() {
                 unsafe { ReleaseCapture() };
                 v.invalidate();
             }

@@ -5,6 +5,7 @@ pub const SEC_CACHE: &str = "Cache";
 pub const SEC_INFO: &str = "Info";
 pub const SEC_GLYPHS: &str = "Glyphs";
 pub const SEC_COVERAGE: &str = "Coverage";
+pub const SEC_SPECIMEN: &str = "Specimen";
 pub const KEY_TAB: &str = "Tab";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub const TABS: &[(&str, &str)] = &[
     ("about", "TabAbout"),
 ];
 
+pub const TAB_SPECIMEN: usize = 0;
 pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
@@ -94,6 +96,48 @@ pub enum Variant {
     SmallCaps,
     /// All letters as small capitals (CSS font-variant-caps: all-small-caps).
     AllSmallCaps,
+}
+
+/// Text sizes of the Specimen tab, points.
+pub const SPECIMEN_SIZE_MIN: i32 = 8;
+pub const SPECIMEN_SIZE_MAX: i32 = 144;
+pub const SPECIMEN_SIZE: i32 = 32;
+pub const CUSTOM_SIZE: i32 = 16;
+
+/// [Specimen] of the ini file and the text sizes ([Cache]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecimenSettings {
+    /// H1 font name, SH line under it (version, glyphs; no margins), H2
+    /// section headings.
+    pub h1: HeadingStyle,
+    pub sh: HeadingStyle,
+    pub h2: HeadingStyle,
+    /// H2LightBackColor, H2DarkBackColor: a band the width of the window.
+    pub h2_back: [Option<u32>; 2],
+    /// H2Border: a line under H2.
+    pub h2_border: bool,
+    /// Rows: lines of charmap.cfg and pangrams.cfg, from 0.
+    pub charmap: Vec<usize>,
+    pub pangrams: Vec<usize>,
+    /// Specimen size (Character Map, Pangrams) and Custom Text size, points.
+    pub size: i32,
+    pub custom_size: i32,
+}
+
+impl Default for SpecimenSettings {
+    fn default() -> SpecimenSettings {
+        SpecimenSettings {
+            h1: HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
+            sh: HeadingStyle { weight: 400, ..HeadingStyle::new(10.0, (0, 0), 0x5C5C5C, 0xA6A6A6) },
+            h2: HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (18, 8), 0x1A1A1A, 0xE6E6E6) },
+            h2_back: [None, None],
+            h2_border: true,
+            charmap: vec![0, 1, 2],
+            pangrams: vec![0],
+            size: SPECIMEN_SIZE,
+            custom_size: CUSTOM_SIZE,
+        }
+    }
 }
 
 /// Style of a heading of the Info tab (H1 title, H2 section, H3 subsection).
@@ -237,6 +281,8 @@ pub struct Settings {
     pub glyph_not_covered: bool,
     pub glyph_cell: i32,
     pub glyph_metrics: bool,
+    /// Specimen tab: headings, rows of the sample texts, text sizes.
+    pub specimen: SpecimenSettings,
     /// Coverage bars, 0xRRGGBB: [Coverage] BaseSetLightColor, BaseSetDarkColor
     /// (characters of the script itself), AllSetsLightColor, AllSetsDarkColor
     /// (characters shared with other scripts).
@@ -280,6 +326,7 @@ impl Default for Settings {
             glyph_not_covered: false,
             glyph_cell: 36,
             glyph_metrics: true,
+            specimen: SpecimenSettings::default(),
             bar_colors: BAR_COLORS,
             info_checks: true,
             info_tech: true,
@@ -328,6 +375,38 @@ impl Settings {
         };
         headings(SEC_INFO, &mut s.headings);
         headings(SEC_GLYPHS, &mut s.glyph_headings);
+        {
+            let sp = &mut s.specimen;
+            let mut hs = [sp.h1.clone(), sp.h2.clone()];
+            headings(SEC_SPECIMEN, &mut hs);
+            [sp.h1, sp.h2] = hs;
+            if let Some(v) = get(SEC_SPECIMEN, "SH") {
+                sp.sh.apply(&v);
+            }
+            for (k, c) in [("SHLightColor", &mut sp.sh.light), ("SHDarkColor", &mut sp.sh.dark)] {
+                if let Some(v) = get(SEC_SPECIMEN, k).and_then(|v| parse_color(&v)) {
+                    *c = v;
+                }
+            }
+            for (i, k) in ["H2LightBackColor", "H2DarkBackColor"].iter().enumerate() {
+                sp.h2_back[i] = get(SEC_SPECIMEN, k).and_then(|v| parse_color(&v));
+            }
+            if let Some(v) = int(SEC_SPECIMEN, "H2Border", 0, 1) {
+                sp.h2_border = v == 1;
+            }
+            if let Some(v) = get(SEC_SPECIMEN, "CharMap") {
+                sp.charmap = crate::specimen::with_min(crate::specimen::parse_rows(&v), crate::specimen::CHARMAP_MIN);
+            }
+            if let Some(v) = get(SEC_SPECIMEN, "Pangrams") {
+                sp.pangrams = crate::specimen::with_min(crate::specimen::parse_rows(&v), crate::specimen::PANGRAMS_MIN);
+            }
+            if let Some(v) = int(SEC_CACHE, "SpecimenSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
+                sp.size = v;
+            }
+            if let Some(v) = int(SEC_CACHE, "CustomTextSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
+                sp.custom_size = v;
+            }
+        }
         let flag = |k: &str| int(SEC_CACHE, k, 0, 1).map(|v| v == 1);
         if let Some(v) = flag("GlyphRanges") {
             s.glyph_ranges = v;
@@ -421,6 +500,10 @@ mod tests {
         assert!(c.options.historical && c.options.all_sets && !c.options.secondary && c.unsupported_langs && !c.unsupported_scripts);
         assert!(!c.options.draft && c.options.preliminary && c.options.verified);
         assert_eq!(c.source, crate::coverage::Source::Unicode);
+        let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\n[Cache]\nSpecimenSize=48\n");
+        let sp = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
+        assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size), (vec![3, 4, 2], vec![0], 48, CUSTOM_SIZE));
+        assert_eq!((sp.h2.face.as_str(), sp.h2.size, sp.h2_back, sp.h2_border), ("Georgia", 14.0, [None, Some(0x202830)], false));
         let ini = IniFile::parse("[Coverage]\nAllSetsDarkColor=#123456\nBaseSetLightColor=bad\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!(s.bar_colors, [0x0067C0, 0x4CC2FF, 0x91A3B0, 0x123456]);
@@ -443,6 +526,7 @@ mod tests {
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");
+        assert_eq!(s.specimen, SpecimenSettings::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

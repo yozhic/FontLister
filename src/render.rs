@@ -295,6 +295,50 @@ impl Glyphs {
     /// Monochrome pixel bitmap fonts (raster FON/FNT, Mac NFNT) are drawn at
     /// their native pixel size and scaled by an integer multiple. Color bitmap
     /// fonts (CBDT/CBLC, sbix) are smoothly rescaled inside `render`.
+    /// Variation axes of the face: (tag, minimum, default, maximum), user
+    /// units. Empty for a font that does not vary.
+    pub fn axes(&self) -> Vec<(String, f32, f32, f32)> {
+        let Source::Ft { face, _lib: lib, .. } = &self.source else { return Vec::new() };
+        let fp = face_ptr(face);
+        let mut out = Vec::new();
+        unsafe {
+            if (*fp).face_flags & ffi::FT_FACE_FLAG_MULTIPLE_MASTERS == 0 {
+                return out;
+            }
+            let mut mm: *mut ffi::FT_MM_Var = std::ptr::null_mut();
+            if ffi::FT_Get_MM_Var(fp, &mut mm) != 0 || mm.is_null() {
+                return out;
+            }
+            let fixed = |v: ffi::FT_Fixed| v as f32 / 65536.0;
+            for i in 0..(*mm).num_axis as usize {
+                let a = &*(*mm).axis.add(i);
+                let tag = (a.tag as u32).to_be_bytes();
+                out.push((String::from_utf8_lossy(&tag).trim().to_string(), fixed(a.minimum), fixed(a.def), fixed(a.maximum)));
+            }
+            ffi::FT_Done_MM_Var(lib.raw(), mm);
+        }
+        out
+    }
+
+    /// Draw the glyphs at these axis values (user units; other axes at
+    /// their defaults). The images drawn so far are forgotten.
+    pub fn set_variations(&mut self, values: &[(String, f32)]) {
+        let axes = self.axes();
+        let Source::Ft { face, .. } = &self.source else { return };
+        if axes.is_empty() {
+            return;
+        }
+        let coords: Vec<ffi::FT_Fixed> = axes
+            .iter()
+            .map(|(t, min, def, max)| {
+                let v = values.iter().find(|(vt, _)| vt == t).map_or(*def, |(_, v)| v.clamp(*min, *max));
+                (v * 65536.0).round() as ffi::FT_Fixed
+            })
+            .collect();
+        unsafe { ffi::FT_Set_Var_Design_Coordinates(face_ptr(face), coords.len() as ffi::FT_UInt, coords.as_ptr()) };
+        self.cache.clear();
+    }
+
     /// OpenType data and face index (None: not OpenType).
     pub fn sfnt(&self) -> Option<(Rc<Vec<u8>>, u32)> {
         self.sfnt.clone()

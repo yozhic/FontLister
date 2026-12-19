@@ -15,6 +15,7 @@ pub mod pack;
 pub mod paths;
 pub mod render;
 pub mod shaping;
+pub mod specimen;
 pub mod unicode;
 
 #[cfg(windows)]
@@ -34,6 +35,8 @@ mod ini;
 mod keyhook;
 #[cfg(windows)]
 mod plugin;
+#[cfg(windows)]
+mod specimen_page;
 #[cfg(windows)]
 mod viewer;
 #[cfg(windows)]

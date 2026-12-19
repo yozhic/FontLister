@@ -32,6 +32,19 @@ pub struct FontShaper {
     features: Vec<Feature>,
     /// The checks shape the same strings for many languages.
     cache: RefCell<HashMap<String, Rc<Vec<Glyph>>>>,
+    /// The font at the axis values of the last `shape_text`.
+    varied: RefCell<Option<(Vec<(String, f32)>, Font)>>,
+}
+
+/// A glyph of shaped text, font units: its number, the cluster (byte
+/// offset in the text), the advance and the offsets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub id: u32,
+    pub cluster: u32,
+    pub advance: i32,
+    pub dx: i32,
+    pub dy: i32,
 }
 
 impl FontShaper {
@@ -39,7 +52,37 @@ impl FontShaper {
     pub fn new(data: Vec<u8>, index: u32) -> Option<FontShaper> {
         let font = Font::new(data, index)?;
         let features = FEATURES.iter().map(|(t, v)| Feature::new(Tag::new(t), *v, ..)).collect();
-        Some(FontShaper { font, features, cache: RefCell::new(HashMap::new()) })
+        Some(FontShaper { font, features, cache: RefCell::new(HashMap::new()), varied: RefCell::new(None) })
+    }
+
+    pub fn units_per_em(&self) -> i32 {
+        ShaperFont::new(&self.font).units_per_em() as i32
+    }
+
+    /// Text shaped as an application shapes it (the default features of
+    /// HarfBuzz: kerning, ligatures …), at these axis values of a variable
+    /// font. Glyphs in visual order (right-to-left text reversed).
+    pub fn shape_text(&self, text: &str, axes: &[(String, f32)]) -> Vec<Placed> {
+        let mut varied = self.varied.borrow_mut();
+        if axes.is_empty() {
+            *varied = None;
+        } else if varied.as_ref().is_none_or(|(v, _)| v.as_slice() != axes) {
+            let f = self.font.instance_builder().variations(axes.iter().map(|(t, v)| (t.as_str(), *v))).build();
+            *varied = Some((axes.to_vec(), f));
+        }
+        let font = varied.as_ref().map_or(&self.font, |(_, f)| f);
+        let sf = ShaperFont::new(font);
+        let mut b = Buffer::new();
+        b.push_str(text);
+        b.guess_segment_properties();
+        if harfrust::shape(&sf, &mut b, ShapeOptions::new()).is_err() {
+            return Vec::new();
+        }
+        b.glyph_infos()
+            .iter()
+            .zip(b.glyph_positions())
+            .map(|(i, p)| Placed { id: i.glyph_id, cluster: i.cluster, advance: p.x_advance, dx: p.x_offset, dy: p.y_offset })
+            .collect()
     }
 }
 

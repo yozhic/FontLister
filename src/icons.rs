@@ -1,5 +1,6 @@
 //! Icons from Lucide (https://lucide.dev): chevron-down, chevron-up,
-//! chevron-right, x, funnel, panel-top, check, circle-check, triangle-alert.
+//! chevron-right, x, funnel, panel-top, check, circle-check, triangle-alert,
+//! plus, trash-2.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -132,6 +133,20 @@ pub const TRIANGLE_ALERT: Icon = &[
     ],
     &[(12.0, 9.0), (12.0, 13.0)],
     &[(12.0, 17.0), (12.01, 17.0)],
+];
+
+/// plus: `<path d="M5 12h14"/><path d="M12 5v14"/>`
+pub const PLUS: Icon = &[&[(5.0, 12.0), (19.0, 12.0)], &[(12.0, 5.0), (12.0, 19.0)]];
+
+/// trash-2: `<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0
+/// 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2
+/// 2 0 0 1 2 2v2"/>`; the corners (radius 2) as two segments.
+pub const TRASH_2: Icon = &[
+    &[(10.0, 11.0), (10.0, 17.0)],
+    &[(14.0, 11.0), (14.0, 17.0)],
+    &[(19.0, 6.0), (19.0, 20.0), (18.41, 21.41), (17.0, 22.0), (7.0, 22.0), (5.59, 21.41), (5.0, 20.0), (5.0, 6.0)],
+    &[(3.0, 6.0), (21.0, 6.0)],
+    &[(8.0, 6.0), (8.0, 4.0), (8.59, 2.59), (10.0, 2.0), (14.0, 2.0), (15.41, 2.59), (16.0, 4.0), (16.0, 6.0)],
 ];
 
 fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
