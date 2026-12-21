@@ -1,6 +1,9 @@
 //! Icons from Lucide (https://lucide.dev): chevron-down, chevron-up,
 //! chevron-right, x, funnel, panel-top, check, circle-check, triangle-alert,
-//! plus, trash-2.
+//! plus, trash-2, text-align-start, text-align-center, text-align-end,
+//! text-align-justify, a-large-small, list-chevrons-up-down,
+//! move-horizontal, list-indent-increase, between-horizontal-end,
+//! panel-right-open, panel-right-close.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -148,6 +151,54 @@ pub const TRASH_2: Icon = &[
     &[(3.0, 6.0), (21.0, 6.0)],
     &[(8.0, 6.0), (8.0, 4.0), (8.59, 2.59), (10.0, 2.0), (14.0, 2.0), (15.41, 2.59), (16.0, 4.0), (16.0, 6.0)],
 ];
+
+/// text-align-start: `<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>`
+pub const ALIGN_LEFT: Icon = &[&[(21.0, 5.0), (3.0, 5.0)], &[(15.0, 12.0), (3.0, 12.0)], &[(17.0, 19.0), (3.0, 19.0)]];
+/// text-align-center: `<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>`
+pub const ALIGN_CENTER: Icon = &[&[(21.0, 5.0), (3.0, 5.0)], &[(17.0, 12.0), (7.0, 12.0)], &[(19.0, 19.0), (5.0, 19.0)]];
+/// text-align-end: `<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>`
+pub const ALIGN_RIGHT: Icon = &[&[(21.0, 5.0), (3.0, 5.0)], &[(21.0, 12.0), (9.0, 12.0)], &[(21.0, 19.0), (7.0, 19.0)]];
+/// text-align-justify: `<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>`
+pub const ALIGN_JUSTIFY: Icon = &[&[(3.0, 5.0), (21.0, 5.0)], &[(3.0, 12.0), (21.0, 12.0)], &[(3.0, 19.0), (21.0, 19.0)]];
+/// a-large-small: `<path d="m15 16 2.536-7.328a1.02 1.02 1 0 1 1.928 0L22 16"/>
+/// <path d="M15.697 14h5.606"/><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11
+/// 16"/><path d="M3.304 13h6.392"/>`; the arcs as short segments.
+pub const SIZE: Icon = &[
+    &[(15.0, 16.0), (17.536, 8.672), (17.9, 8.2), (18.5, 7.99), (19.1, 8.2), (19.464, 8.672), (22.0, 16.0)],
+    &[(15.697, 14.0), (21.303, 14.0)],
+    &[(2.0, 16.0), (6.039, 6.31), (6.5, 5.95), (6.962, 6.31), (11.0, 16.0)],
+    &[(3.304, 13.0), (9.696, 13.0)],
+];
+/// list-chevrons-up-down: `<path d="M3 5h8"/><path d="M3 12h8"/><path d="M3
+/// 19h8"/><path d="m15 8 3-3 3 3"/><path d="m15 16 3 3 3-3"/>`
+pub const LEADING: Icon = &[
+    &[(3.0, 5.0), (11.0, 5.0)],
+    &[(3.0, 12.0), (11.0, 12.0)],
+    &[(3.0, 19.0), (11.0, 19.0)],
+    &[(15.0, 8.0), (18.0, 5.0), (21.0, 8.0)],
+    &[(15.0, 16.0), (18.0, 19.0), (21.0, 16.0)],
+];
+/// move-horizontal: `<path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/>`
+pub const TRACKING: Icon = &[&[(18.0, 8.0), (22.0, 12.0), (18.0, 16.0)], &[(2.0, 12.0), (22.0, 12.0)], &[(6.0, 8.0), (2.0, 12.0), (6.0, 16.0)]];
+/// list-indent-increase: `<path d="M21 5H11"/><path d="M21 12H11"/><path
+/// d="M21 19H11"/><path d="m3 8 4 4-4 4"/>`
+pub const INDENT: Icon = &[&[(21.0, 5.0), (11.0, 5.0)], &[(21.0, 12.0), (11.0, 12.0)], &[(21.0, 19.0), (11.0, 19.0)], &[(3.0, 8.0), (7.0, 12.0), (3.0, 16.0)]];
+/// between-horizontal-end: `<rect width="13" height="7" x="3" y="3"
+/// rx="1"/><path d="m22 15-3-3 3-3"/><rect width="13" height="7" x="3" y="14"
+/// rx="1"/>`; the corners (radius 1) cut.
+pub const SPACE_AFTER: Icon = &[
+    &[(4.0, 3.0), (15.0, 3.0), (16.0, 4.0), (16.0, 9.0), (15.0, 10.0), (4.0, 10.0), (3.0, 9.0), (3.0, 4.0), (4.0, 3.0)],
+    &[(22.0, 15.0), (19.0, 12.0), (22.0, 9.0)],
+    &[(4.0, 14.0), (15.0, 14.0), (16.0, 15.0), (16.0, 20.0), (15.0, 21.0), (4.0, 21.0), (3.0, 20.0), (3.0, 15.0), (4.0, 14.0)],
+];
+/// The frame of panel-right: `<rect width="18" height="18" x="3" y="3"
+/// rx="2"/><path d="M15 3v18"/>`; the corners (radius 2) as two segments.
+const PANEL_FRAME: &[(f32, f32)] =
+    &[(5.0, 3.0), (19.0, 3.0), (20.41, 3.59), (21.0, 5.0), (21.0, 19.0), (20.41, 20.41), (19.0, 21.0), (5.0, 21.0), (3.59, 20.41), (3.0, 19.0), (3.0, 5.0), (3.59, 3.59), (5.0, 3.0)];
+/// panel-right-open: the frame and `<path d="m10 15-3-3 3-3"/>`
+pub const PANEL_RIGHT_OPEN: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(10.0, 15.0), (7.0, 12.0), (10.0, 9.0)]];
+/// panel-right-close: the frame and `<path d="m8 9 3 3-3 3"/>`
+pub const PANEL_RIGHT_CLOSE: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(8.0, 9.0), (11.0, 12.0), (8.0, 15.0)]];
 
 fn dist_to_segment(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);

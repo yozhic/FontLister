@@ -186,8 +186,8 @@ fn details_order_and_new_fields() {
             _ => None,
         })
         .collect();
-    assert_eq!(details, ["Format", "Technologies", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per EM"]);
-    assert_eq!(field(&doc, "Units per EM").as_deref(), Some("2048"));
+    assert_eq!(details, ["Format", "Technologies", "Supported Languages", "OpenType Features", "Kerning", "Hinting", "PANOSE", "Units per eM"]);
+    assert_eq!(field(&doc, "Units per eM").as_deref(), Some("2048"));
     assert_eq!(field(&doc, "Unique ID").as_deref(), Some("DejaVu Sans"));
     // Checks, then Tech Specs: Tables first, then name.
     assert_eq!(doc.sections[4].kind, model::SecKind::Checks);

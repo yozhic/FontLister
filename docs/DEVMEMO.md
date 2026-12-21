@@ -427,3 +427,37 @@ Info:
 - Файлы `config/*.cfg` в репозитории попадают в пакет (release.yml копирует папку config без README).
 
 Проверено: 78 тестов (файлы, ключи, перенос строк, справа налево); check x86_64/i686; программная отрисовка вкладки (Inter: opsz/wght, wght 900; DejaVu Sans тёмная; Elzevir Nova — рамки вместо кириллицы; Noto Naskh Arabic — арабский справа налево). Не проверено: в TC на Windows — меню строк, перетаскивание бегунков, Ctrl+колесо и Ctrl+плюс/минус/0 (их может перехватывать сам Lister).
+
+**21.12 — версия 0.5.0 (номер — по слову владельца): вкладка Tester, доработки Specimen, Glyphs, Info.**
+
+Сборка и настройки:
+- release.yml и prerelease.yml всегда копируют папку `config` (все файлы, кроме README) и прерывают сборку, если в пакете нет charmap.cfg, pangrams.cfg, custom.cfg или tester.cfg. Раньше копирование шло только при условии `Get-ChildItem config -File -Exclude README.md`.
+- FontLister.sample.ini: секции в порядке вкладок — [Specimen], [Coverage], [Glyphs], [Info], [Tester], затем [Preferences] (вкладка Settings) и [Cache]. Описание ключей Hn перенесено в [Specimen] (первую секцию), остальные ссылаются на неё.
+
+Файлы .cfg:
+- Во всех .cfg строка, которая начинается с `;`, — комментарий (`specimen::cfg_lines`). Номера строк в `[Specimen] CharMap` и `Pangrams` считаются без комментариев.
+- custom.cfg и tester.cfg: строка `;#` — заголовок; текст — от заголовка до следующего или до конца файла, без комментариев и без пустых строк по краям (`specimen::cfg_texts`). Строки до первого заголовка — текст без заголовка. Встроенные тексты (если файла нет) — те же файлы из `config` (`include_str!`).
+
+Specimen:
+- Specimen size по умолчанию 20 pt.
+- `[Specimen] NotDef`: `font` (по умолчанию) — глиф .notdef шрифта, если в нём есть рисунок (`notdef_drawn`: глиф 0 при 64 px не пустой), иначе рамка; `box` — всегда рамка. Действует и на Tester. Ширина символа при `font` — ширина .notdef шрифта, при рамке — не меньше 0,6 em.
+- Custom Text: шеврон меню, как у строк других разделов; пункты — заголовки custom.cfg без `;#` и без номеров; выбор — `[Specimen] Custom` (номер заголовка с 1). Нет заголовков — нет шеврона, текст во всю ширину.
+- Бегунок Custom Text size: крайнее левое положение — Off (раздел скрыт, `[Cache] CustomTextSize=0`), первый шаг вправо — 8 pt.
+- Бегунки осей: `VA: Optical size` и `VA: Weight`, подсказки `Variable Axis: Optical size`, `Variable Axis: Weight`. Ширина бегунков: вместе во всю панель, каждый не шире 600 px.
+- Клавиши Вверх, Вниз, PgUp, PgDn, Home, End прокручивают Specimen и Tester (раньше — только Info).
+
+Info: `Units per eM`.
+
+Glyphs: надпись `N UPM` (unitsPerEm) в правом верхнем углу блока предпросмотра — на базовой линии подписи переключателя Show Metrics, правый край по правому краю чисел метрик, шрифт и цвет чисел метрик; скрыта при выключенном Show Metrics и у растровых шрифтов.
+
+Tester (`src/tester_page.rs`; перенос строк, выключка, отступ — `specimen::layout` и `specimen::place`, с тестами):
+- Текст: заголовок tester.cfg (`[Tester] Text`), каждая строка — абзац. Шейпинг harfrust по словам; слова кэшируются в единицах шрифта, поэтому размер, интерлиньяж, отступы и выключка не шейпят текст заново.
+- Выключка: влево, по центру, вправо, по ширине (растягиваются пробелы внутри строки; последняя строка абзаца — к началу строки). Пробелы на краях строки места не занимают. Абзац справа налево: отступ первой строки справа.
+- Бегунки (иконки Lucide слева, название и единица — в подсказке): Size 8–144 pt (18), Leading 80–300 % размера (140, шаг 5), Tracking −200…+800 тысячных em (0, шаг 10; добавляется к каждому глифу с шириной), First Line Indent 0–5 em (0), Space After 0–3 em (0,5). Интерлиньяж: половина лишнего места над строкой, как в CSS.
+- Кнопка текста: заголовок и шеврон; меню текстов открывается над кнопкой. Кнопка панели — Lucide panel-right-open / panel-right-close.
+- Панель OpenType Features справа (300 px, не больше 45 % окна): переключатель для каждой фичи GSUB/GPOS — тег и имя (у ssXX/cvXX — имя из шрифта, в подсказке — всё). Начальное положение — как у HarfBuzz по умолчанию (`shaping::ON_BY_DEFAULT`: kern, liga, calt, ccmp, locl, mark, формы арабского и индийских письменностей …); в шейпер уходят только фичи, положение которых отличается от умолчания (`feature_values`). У variable-шрифта сверху «Variable Axes» — бегунок для каждой оси. Положения переключателей и осей не сохраняются: новый шрифт или начертание — снова по умолчанию. Панель прокручивается колесом, справа тонкая полоса положения.
+- Колесо: Ctrl+колесо и Ctrl+плюс/минус/0 — размер текста; над бегунком — его значение; над панелью — прокрутка панели.
+- `[Cache]`: TesterAlign (left | center | right | justify), TesterSize, TesterLeading, TesterTracking, TesterIndent, TesterSpaceAfter (em, одна цифра после точки), TesterFeatures (панель открыта, 1).
+- Иконки Lucide (новые): text-align-start, -center, -end, -justify; a-large-small (Size), list-chevrons-up-down (Leading), move-horizontal (Tracking), list-indent-increase (First Line Indent), between-horizontal-end (Space After), panel-right-open, panel-right-close.
+
+Проверено: 81 тест (комментарии и заголовки .cfg, встроенные custom.cfg и tester.cfg, выключка, отступ, справа налево, ключи [Tester] и [Cache], фичи по умолчанию); check x86_64/i686 --locked без предупреждений; программная отрисовка Tester (Inter: панель с осями и cv-именами, по центру, трекинг; DejaVu Serif: политоника, по ширине, отступ 2 em; Elzevir Nova: .notdef шрифта) и Specimen (меню Custom Text, Off, VA-подписи и подсказки, ширина бегунков, NotDef=box); шейпинг с cv11 и без calt на Inter. Не проверено: в TC на Windows — всё новое; надпись `N UPM` (вкладку Glyphs программной отрисовкой не смотрел, расчёт базовой линии — как у сводки Coverage).

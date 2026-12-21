@@ -38,6 +38,8 @@ mod plugin;
 #[cfg(windows)]
 mod specimen_page;
 #[cfg(windows)]
+mod tester_page;
+#[cfg(windows)]
 mod viewer;
 #[cfg(windows)]
 mod wide;

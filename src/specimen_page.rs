@@ -2,20 +2,21 @@
 //! number of glyphs); the sections Character Map, Pangrams and Custom Text
 //! (H2) with sample text set in the font; a tool bar with the text sizes
 //! and, for a variable font, opsz and wght. Texts: config\*.cfg next to the
-//! plugin (`specimen.rs`); rows: [Specimen] CharMap, Pangrams. Text is shaped
+//! plugin (`specimen.rs`); rows: [Specimen] CharMap, Pangrams; the text of
+//! Custom Text: [Specimen] Custom (a heading of custom.cfg). Text is shaped
 //! by harfrust (OpenType fonts) and drawn by FreeType. Draws only through
 //! `gdi`, `widgets` and `Canvas`.
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-use crate::config::{CUSTOM_SIZE, HeadingStyle, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
+use crate::config::{CUSTOM_SIZE, HeadingStyle, NotDef, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
 use crate::gdi::{self, Canvas, Palette, draw_text, fill, in_rect, line_height, make_font, rect, scale, text_width, with_font};
 use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::render::Glyphs;
 use crate::shaping::FontShaper;
-use crate::specimen::{self, Line};
+use crate::specimen::{self, CfgText, Line};
 use crate::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +65,8 @@ pub enum Action {
     None,
     /// Lay out again (rows, sizes changed).
     Relayout,
-    /// Show the menu of a row under `at`: the lines of its .cfg file.
+    /// Show the menu of a row under `at`: the lines of its .cfg file (the
+    /// headings of custom.cfg for Custom Text).
     Menu { section: Section, row: usize, at: RECT },
 }
 
@@ -131,7 +133,9 @@ pub struct SpecimenView {
     axes: Vec<Axis>,
     charmap: Vec<String>,
     pangrams: Vec<String>,
-    custom: String,
+    custom: Vec<CfgText>,
+    /// The .notdef glyph of the font is not empty.
+    notdef_ok: bool,
     title: String,
     sub: String,
     fonts: Option<Fonts>,
@@ -162,7 +166,8 @@ impl Default for SpecimenView {
             axes: Vec::new(),
             charmap: Vec::new(),
             pangrams: Vec::new(),
-            custom: String::new(),
+            custom: Vec::new(),
+            notdef_ok: false,
             title: String::new(),
             sub: String::new(),
             fonts: None,
@@ -197,6 +202,8 @@ impl SpecimenView {
             .filter_map(|tag| axes.iter().find(|(t, ..)| t == tag).map(|(t, min, _, max)| Axis { tag: t.clone(), min: *min, max: *max }))
             .collect();
         self.shaper = glyphs.sfnt().and_then(|(d, i)| FontShaper::new(d.to_vec(), i));
+        let mut glyphs = glyphs;
+        self.notdef_ok = notdef_drawn(&mut glyphs);
         self.glyphs = Some(glyphs);
         self.face = Some(face);
         self.apply_coords();
@@ -211,16 +218,30 @@ impl SpecimenView {
     }
 
     /// The texts of the .cfg files, the font name and the line under it.
-    pub fn set_texts(&mut self, charmap: Vec<String>, pangrams: Vec<String>, custom: String, title: String, sub: String) {
+    pub fn set_texts(&mut self, charmap: Vec<String>, pangrams: Vec<String>, custom: Vec<CfgText>, title: String, sub: String) {
         (self.charmap, self.pangrams, self.custom, self.title, self.sub) = (charmap, pangrams, custom, title, sub);
     }
 
-    /// Lines of the .cfg file of a section, for the menu of a row.
-    pub fn menu_items(&self, section: Section) -> &[String] {
+    /// Lines of the .cfg file of a section, for the menu of a row; the
+    /// headings of custom.cfg for Custom Text.
+    pub fn menu_items(&self, section: Section) -> Vec<String> {
         match section {
-            Section::CharMap => &self.charmap,
-            _ => &self.pangrams,
+            Section::CharMap => self.charmap.clone(),
+            Section::Pangrams => self.pangrams.clone(),
+            Section::Custom => self.custom.iter().map(|t| t.title.clone()).collect(),
         }
+    }
+
+    /// The text of Custom Text: the chosen one of custom.cfg (the first when
+    /// the number is past the end); None when the section is off or empty.
+    fn custom_text(&self, st: &SpecimenSettings) -> Option<&str> {
+        let t = self.custom.get(st.custom).or(self.custom.first())?;
+        (st.custom_size > 0 && !t.text.trim().is_empty()).then_some(t.text.as_str())
+    }
+
+    /// custom.cfg has headings: Custom Text has a menu.
+    fn custom_menu(&self) -> bool {
+        self.custom.iter().any(|t| !t.title.is_empty())
     }
 
     fn rows<'a>(st: &'a mut SpecimenSettings, section: Section) -> &'a mut Vec<usize> {
@@ -230,8 +251,21 @@ impl SpecimenView {
         }
     }
 
-    /// The menu chose line `line` for a row.
+    /// The item chosen in the menu now.
+    pub fn menu_current(&self, st: &SpecimenSettings, section: Section, row: usize) -> Option<usize> {
+        match section {
+            Section::CharMap => st.charmap.get(row).copied(),
+            Section::Pangrams => st.pangrams.get(row).copied(),
+            Section::Custom => Some(st.custom.min(self.custom.len().saturating_sub(1))),
+        }
+    }
+
+    /// The menu chose line `line` for a row (Custom Text: heading `line`).
     pub fn set_row(&mut self, st: &mut SpecimenSettings, section: Section, row: usize, line: usize) {
+        if section == Section::Custom {
+            st.custom = line;
+            return;
+        }
         if let Some(r) = Self::rows(st, section).get_mut(row) {
             *r = line;
         }
@@ -290,7 +324,8 @@ impl SpecimenView {
         let toolbar = rect(0, client.bottom - tb_h, client.right, client.bottom);
         let gap = scale(28, dpi);
         let n = kinds.len() as i32;
-        let w = ((client.right - 2 * p - (n - 1) * gap) / n).clamp(scale(60, dpi), scale(200, dpi));
+        // Together as wide as the tool bar, each at most 600 px.
+        let w = ((client.right - 2 * p - (n - 1) * gap) / n).clamp(scale(60, dpi), scale(600, dpi));
         let sliders = kinds
             .into_iter()
             .enumerate()
@@ -332,9 +367,11 @@ impl SpecimenView {
             y += h;
         }
         let mut sections = vec![Section::CharMap, Section::Pangrams];
-        if !self.custom.trim().is_empty() {
+        if self.custom_text(st).is_some() {
             sections.push(Section::Custom);
         }
+        let custom_right = if self.custom_menu() { g.text_right } else { full_right };
+        let font_notdef = st.notdef == NotDef::Font && self.notdef_ok;
         let size_px = |pt: i32| (pt as f32 * dpi as f32 / 72.0).round() as i32;
         for sec in sections {
             y += scale(st.h2.margin.0, dpi);
@@ -342,14 +379,14 @@ impl SpecimenView {
             blocks.push(Block { y, h, kind: Kind::Heading(sec) });
             y += h + scale(st.h2.margin.1, dpi);
             let (texts, px, right): (Vec<(usize, Option<String>)>, i32, i32) = match sec {
-                Section::Custom => (vec![(0, Some(self.custom.clone()))], size_px(st.custom_size), full_right),
+                Section::Custom => (vec![(0, self.custom_text(st).map(str::to_string))], size_px(st.custom_size), custom_right),
                 Section::CharMap => (st.charmap.iter().map(|&r| (r, self.charmap.get(r).cloned())).collect(), size_px(st.size), g.text_right),
                 Section::Pangrams => (st.pangrams.iter().map(|&r| (r, self.pangrams.get(r).cloned())).collect(), size_px(st.size), g.text_right),
             };
             for (row, (line_no, text)) in texts.into_iter().enumerate() {
                 let file = if sec == Section::CharMap { "charmap.cfg" } else { "pangrams.cfg" };
                 let (lines, line_h, ascent) = match &text {
-                    Some(t) => self.lay_text(t, px, (right - g.left) as f32),
+                    Some(t) => self.lay_text(t, px, (right - g.left) as f32, font_notdef),
                     None => (Vec::new(), 0, 0),
                 };
                 let note = text.is_none().then(|| trf("RowMissing", &[&(line_no + 1).to_string(), file]));
@@ -363,7 +400,9 @@ impl SpecimenView {
     }
 
     /// Text in lines of `width` pixels: (lines, line height, ascent).
-    fn lay_text(&mut self, text: &str, px: i32, width: f32) -> (Vec<Line>, i32, i32) {
+    /// `font_notdef`: a missing character is the .notdef glyph of the font
+    /// (else a box at least 0.6 em wide).
+    fn lay_text(&mut self, text: &str, px: i32, width: f32, font_notdef: bool) -> (Vec<Line>, i32, i32) {
         let Some(g) = &mut self.glyphs else { return (Vec::new(), 0, 0) };
         let m = g.metrics;
         let bitmap = g.is_bitmap();
@@ -377,23 +416,24 @@ impl SpecimenView {
         let lines = match &self.shaper {
             Some(sh) => {
                 let ku = px as f32 / sh.units_per_em().max(1) as f32;
-                specimen::layout(text, width, &mut |word| {
-                    sh.shape_text(word, &coords)
+                specimen::layout(text, width, 0.0, &mut |word| {
+                    sh.shape_text(word, &coords, &[])
                         .into_iter()
                         .map(|p| {
                             let adv = p.advance as f32 * ku;
-                            specimen::Glyph { id: p.id, cluster: p.cluster as usize, advance: if p.id == 0 { adv.max(missing_w) } else { adv }, dx: p.dx as f32 * ku, dy: p.dy as f32 * ku }
+                            let adv = if p.id == 0 && !font_notdef { adv.max(missing_w) } else { adv };
+                            specimen::Glyph::new(p.id, p.cluster as usize, adv, p.dx as f32 * ku, p.dy as f32 * ku)
                         })
                         .collect()
                 })
             }
             // Type 1, FON …: a glyph per character, FreeType widths.
-            None => specimen::layout(text, width, &mut |word| {
+            None => specimen::layout(text, width, 0.0, &mut |word| {
                 word.char_indices()
                     .map(|(i, c)| {
                         let id = g.gid(c as u32).unwrap_or(0);
-                        let advance = if id == 0 { missing_w } else { g.render(id, if bitmap { 0 } else { px as u32 }).map_or(0, |b| b.advance) as f32 };
-                        specimen::Glyph { id, cluster: i, advance, dx: 0.0, dy: 0.0 }
+                        let advance = if id == 0 && !font_notdef { missing_w } else { g.render(id, if bitmap { 0 } else { px as u32 }).map_or(0, |b| b.advance) as f32 };
+                        specimen::Glyph::new(id, i, advance, 0.0, 0.0)
                     })
                     .collect()
             }),
@@ -406,7 +446,7 @@ impl SpecimenView {
     /// Buttons of a row, window coordinates.
     fn buttons(&self, g: &Geo, b: &Block, dpi: i32) -> Vec<(Button, RECT)> {
         let Kind::Row { section, row, line_h, .. } = &b.kind else { return Vec::new() };
-        if *section == Section::Custom {
+        if *section == Section::Custom && !self.custom_menu() {
             return Vec::new();
         }
         let bs = button_size(dpi);
@@ -418,6 +458,9 @@ impl SpecimenView {
         };
         let at = |slot: i32| rect(g.buttons + slot * bs, top, g.buttons + (slot + 1) * bs, top + bs);
         let mut v = vec![(Button::Menu, at(0))];
+        if *section == Section::Custom {
+            return v;
+        }
         if *row >= section.min() {
             v.push((Button::Delete, at(1)));
         }
@@ -453,12 +496,17 @@ impl SpecimenView {
         match self.hover {
             Hover::Button(s, r, k) => {
                 let key = match k {
+                    Button::Menu if s == Section::Custom => "CustomMenuTip",
                     Button::Menu => "RowMenuTip",
                     Button::Delete => "RowDeleteTip",
                     Button::Add => "RowAddTip",
                 };
                 Some((3 << 28 | (s as usize) << 20 | r << 4 | k as usize, tr(key)))
             }
+            Hover::Slider(i) => match self.slider_kind(i)? {
+                Slider::Axis(a) => axis_names(&self.axes.get(a)?.tag).map(|(_, tip)| (3 << 28 | 0xFF << 20 | i, tr(tip))),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -507,11 +555,12 @@ impl SpecimenView {
     }
 
     /// Value of slider `i`: (now, minimum, maximum, step of the wheel).
+    /// Custom Text size: one step below the smallest size is Off.
     fn slider_range(&self, st: &SpecimenSettings, i: usize) -> Option<(f32, f32, f32, f32)> {
         let (lo, hi) = (SPECIMEN_SIZE_MIN as f32, SPECIMEN_SIZE_MAX as f32);
         Some(match self.slider_kind(i)? {
             Slider::Size => (st.size as f32, lo, hi, 1.0),
-            Slider::Custom => (st.custom_size as f32, lo, hi, 1.0),
+            Slider::Custom => (if st.custom_size == 0 { lo - 1.0 } else { st.custom_size as f32 }, lo - 1.0, hi, 1.0),
             Slider::Axis(a) => {
                 let ax = self.axes.get(a)?;
                 let v = self.coords.iter().find(|(t, _)| *t == ax.tag).map_or(ax.min, |(_, v)| *v);
@@ -525,7 +574,7 @@ impl SpecimenView {
         let v = v.clamp(lo, hi);
         match self.slider_kind(i) {
             Some(Slider::Size) => st.size = v.round() as i32,
-            Some(Slider::Custom) => st.custom_size = v.round() as i32,
+            Some(Slider::Custom) => st.custom_size = if v.round() < lo + 1.0 { 0 } else { v.round() as i32 },
             Some(Slider::Axis(a)) => {
                 let ax = &self.axes[a];
                 let step = axis_step(ax);
@@ -619,7 +668,7 @@ impl SpecimenView {
                             draw_text(dc, n, &r, gdi::LINE);
                         });
                     }
-                    let right = if matches!(b.kind, Kind::Row { section: Section::Custom, .. }) { client.right - p } else { g.text_right };
+                    let right = if matches!(b.kind, Kind::Row { section: Section::Custom, .. }) && !self.custom_menu() { client.right - p } else { g.text_right };
                     for (li, line) in lines.iter().enumerate() {
                         let base = t + li as i32 * line_h + ascent;
                         let x0 = if line.rtl { right - line.width.round() as i32 } else { g.left };
@@ -647,6 +696,7 @@ impl SpecimenView {
             }
         }
         gdi::flush();
+        let font_notdef = st.notdef == NotDef::Font && self.notdef_ok;
         if let Some(gl) = &mut self.glyphs {
             gl.set_foreground(pal.text);
             let bitmap = gl.is_bitmap();
@@ -655,7 +705,7 @@ impl SpecimenView {
                 let k = if bitmap { 1.0 } else { px as f32 / m.upem.max(1) as f32 };
                 for (glyph, x) in &line.glyphs {
                     let pen = x0 as f32 + x + glyph.dx;
-                    if glyph.id == 0 {
+                    if glyph.id == 0 && !font_notdef {
                         // Not in the font: an empty box, as wide as most letters.
                         let cap = m.cap_height.map_or(px as f32 * 0.7, |c| c as f32 * k);
                         let w = glyph.advance * 0.7;
@@ -683,8 +733,12 @@ impl SpecimenView {
             let Some((v, lo, hi, _)) = self.slider_range(st, i) else { continue };
             let (label, value) = match kind {
                 Slider::Size => (tr("SpecimenSize"), format!("{} pt", v as i32)),
+                Slider::Custom if st.custom_size == 0 => (tr("CustomTextSize"), tr("SizeOff")),
                 Slider::Custom => (tr("CustomTextSize"), format!("{} pt", v as i32)),
-                Slider::Axis(a) => (self.axes[*a].tag.clone(), crate::font::labels::num(v as f64)),
+                Slider::Axis(a) => {
+                    let tag = &self.axes[*a].tag;
+                    (axis_names(tag).map_or_else(|| tag.clone(), |(k, _)| tr(k)), crate::font::labels::num(v as f64))
+                }
             };
             let hot = self.hover == Hover::Slider(i) || self.drag == Some(i);
             widgets::slider(dc, canvas, small, pal, dpi, r, &label, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
@@ -704,11 +758,26 @@ impl SpecimenView {
         };
         out += &rows(&tr("SecCharMap"), &st.charmap, &self.charmap);
         out += &rows(&tr("SecPangrams"), &st.pangrams, &self.pangrams);
-        if !self.custom.trim().is_empty() {
-            out += &format!("\n{}\n{}\n", tr("SecCustom"), self.custom);
+        if let Some(t) = self.custom_text(st) {
+            out += &format!("\n{}\n{}\n", tr("SecCustom"), t);
         }
         out
     }
+}
+
+/// Keys of the label and the tooltip of an axis slider.
+fn axis_names(tag: &str) -> Option<(&'static str, &'static str)> {
+    match tag {
+        "opsz" => Some(("AxisOpsz", "AxisOpszTip")),
+        "wght" => Some(("AxisWght", "AxisWghtTip")),
+        _ => None,
+    }
+}
+
+/// The .notdef glyph (glyph 0) of the font has ink.
+pub fn notdef_drawn(g: &mut Glyphs) -> bool {
+    let px = if g.is_bitmap() { 0 } else { 64 };
+    g.render(0, px).is_some_and(|b| b.alpha.iter().any(|&a| a > 0))
 }
 
 /// Step of an axis slider: 1 for wide ranges (wght 100–900), else 0.1.

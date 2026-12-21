@@ -6,6 +6,7 @@ pub const SEC_INFO: &str = "Info";
 pub const SEC_GLYPHS: &str = "Glyphs";
 pub const SEC_COVERAGE: &str = "Coverage";
 pub const SEC_SPECIMEN: &str = "Specimen";
+pub const SEC_TESTER: &str = "Tester";
 pub const KEY_TAB: &str = "Tab";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub const TAB_SPECIMEN: usize = 0;
 pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
+pub const TAB_TESTER: usize = 4;
 pub const TAB_ABOUT: usize = 6;
 
 /// Keys of the yes/no settings of the Coverage tab, in the order of
@@ -101,8 +103,17 @@ pub enum Variant {
 /// Text sizes of the Specimen tab, points.
 pub const SPECIMEN_SIZE_MIN: i32 = 8;
 pub const SPECIMEN_SIZE_MAX: i32 = 144;
-pub const SPECIMEN_SIZE: i32 = 32;
+pub const SPECIMEN_SIZE: i32 = 20;
 pub const CUSTOM_SIZE: i32 = 16;
+
+/// A character the font has no glyph for (glyph 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotDef {
+    /// The .notdef glyph of the font when it is not empty, else a box.
+    Font,
+    /// Always the box drawn by the plugin.
+    Box,
+}
 
 /// [Specimen] of the ini file and the text sizes ([Cache]).
 #[derive(Clone, Debug, PartialEq)]
@@ -119,9 +130,14 @@ pub struct SpecimenSettings {
     /// Rows: lines of charmap.cfg and pangrams.cfg, from 0.
     pub charmap: Vec<usize>,
     pub pangrams: Vec<usize>,
-    /// Specimen size (Character Map, Pangrams) and Custom Text size, points.
+    /// The text of custom.cfg shown: number of its heading, from 0.
+    pub custom: usize,
+    /// Specimen size (Character Map, Pangrams) and Custom Text size, points;
+    /// Custom Text size 0: the section is off.
     pub size: i32,
     pub custom_size: i32,
+    /// NotDef: how a missing glyph looks (Specimen and Tester).
+    pub notdef: NotDef,
 }
 
 impl Default for SpecimenSettings {
@@ -134,10 +150,56 @@ impl Default for SpecimenSettings {
             h2_border: true,
             charmap: vec![0, 1, 2],
             pangrams: vec![0],
+            custom: 0,
             size: SPECIMEN_SIZE,
             custom_size: CUSTOM_SIZE,
+            notdef: NotDef::Font,
         }
     }
+}
+
+/// Limits and defaults of the Tester tab: text size (points), leading
+/// (percent of the size), tracking (thousandths of an em), first line
+/// indent and space after a paragraph (ems).
+pub const TESTER_SIZE: (i32, i32, i32) = (8, 144, 18);
+pub const TESTER_LEADING: (i32, i32, i32) = (80, 300, 140);
+pub const TESTER_TRACKING: (i32, i32, i32) = (-200, 800, 0);
+pub const TESTER_INDENT: (f32, f32, f32) = (0.0, 5.0, 0.0);
+pub const TESTER_SPACE: (f32, f32, f32) = (0.0, 3.0, 0.5);
+
+/// [Tester] of the ini file and the state of the tab ([Cache]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TesterSettings {
+    /// The text of tester.cfg shown: number of its heading, from 0.
+    pub text: usize,
+    pub align: crate::specimen::Align,
+    pub size: i32,
+    pub leading: i32,
+    pub tracking: i32,
+    pub indent: f32,
+    pub space: f32,
+    /// The OpenType Features panel is open.
+    pub features: bool,
+}
+
+impl Default for TesterSettings {
+    fn default() -> TesterSettings {
+        TesterSettings {
+            text: 0,
+            align: crate::specimen::Align::Left,
+            size: TESTER_SIZE.2,
+            leading: TESTER_LEADING.2,
+            tracking: TESTER_TRACKING.2,
+            indent: TESTER_INDENT.2,
+            space: TESTER_SPACE.2,
+            features: true,
+        }
+    }
+}
+
+/// A number of ems with one decimal: "1.5".
+pub fn ems_text(v: f32) -> String {
+    format!("{:.1}", v)
 }
 
 /// Style of a heading of the Info tab (H1 title, H2 section, H3 subsection).
@@ -283,6 +345,7 @@ pub struct Settings {
     pub glyph_metrics: bool,
     /// Specimen tab: headings, rows of the sample texts, text sizes.
     pub specimen: SpecimenSettings,
+    pub tester: TesterSettings,
     /// Coverage bars, 0xRRGGBB: [Coverage] BaseSetLightColor, BaseSetDarkColor
     /// (characters of the script itself), AllSetsLightColor, AllSetsDarkColor
     /// (characters shared with other scripts).
@@ -327,6 +390,7 @@ impl Default for Settings {
             glyph_cell: 36,
             glyph_metrics: true,
             specimen: SpecimenSettings::default(),
+            tester: TesterSettings::default(),
             bar_colors: BAR_COLORS,
             info_checks: true,
             info_tech: true,
@@ -403,8 +467,38 @@ impl Settings {
             if let Some(v) = int(SEC_CACHE, "SpecimenSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
                 sp.size = v;
             }
-            if let Some(v) = int(SEC_CACHE, "CustomTextSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
+            if let Some(v) = int(SEC_CACHE, "CustomTextSize", 0, SPECIMEN_SIZE_MAX).filter(|&v| v == 0 || v >= SPECIMEN_SIZE_MIN) {
                 sp.custom_size = v;
+            }
+            if let Some(v) = int(SEC_SPECIMEN, "Custom", 1, 9999) {
+                sp.custom = v as usize - 1;
+            }
+            match get(SEC_SPECIMEN, "NotDef").map(|v| v.to_ascii_lowercase()).as_deref() {
+                Some("font") => sp.notdef = NotDef::Font,
+                Some("box") => sp.notdef = NotDef::Box,
+                _ => {}
+            }
+        }
+        {
+            let t = &mut s.tester;
+            if let Some(v) = int(SEC_TESTER, "Text", 1, 9999) {
+                t.text = v as usize - 1;
+            }
+            if let Some(v) = get(SEC_CACHE, "TesterAlign").and_then(|v| crate::specimen::Align::parse(&v)) {
+                t.align = v;
+            }
+            for (key, v, (lo, hi, _)) in [("TesterSize", &mut t.size, TESTER_SIZE), ("TesterLeading", &mut t.leading, TESTER_LEADING), ("TesterTracking", &mut t.tracking, TESTER_TRACKING)] {
+                if let Some(n) = int(SEC_CACHE, key, lo, hi) {
+                    *v = n;
+                }
+            }
+            for (key, v, (lo, hi, _)) in [("TesterIndent", &mut t.indent, TESTER_INDENT), ("TesterSpaceAfter", &mut t.space, TESTER_SPACE)] {
+                if let Some(n) = get(SEC_CACHE, key).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).filter(|n| (lo..=hi).contains(n)) {
+                    *v = (n * 10.0).round() / 10.0;
+                }
+            }
+            if let Some(v) = int(SEC_CACHE, "TesterFeatures", 0, 1) {
+                t.features = v == 1;
             }
         }
         let flag = |k: &str| int(SEC_CACHE, k, 0, 1).map(|v| v == 1);
@@ -500,9 +594,14 @@ mod tests {
         assert!(c.options.historical && c.options.all_sets && !c.options.secondary && c.unsupported_langs && !c.unsupported_scripts);
         assert!(!c.options.draft && c.options.preliminary && c.options.verified);
         assert_eq!(c.source, crate::coverage::Source::Unicode);
-        let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\n[Cache]\nSpecimenSize=48\n");
+        let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\nCustom=3\nNotDef=Box\n[Cache]\nSpecimenSize=48\nCustomTextSize=0\n");
         let sp = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
-        assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size), (vec![3, 4, 2], vec![0], 48, CUSTOM_SIZE));
+        assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size, sp.custom, sp.notdef), (vec![3, 4, 2], vec![0], 48, 0, 2, NotDef::Box));
+        let ini = IniFile::parse("[Cache]\nCustomTextSize=5\nTesterAlign=justify\nTesterSize=30\nTesterLeading=999\nTesterIndent=1,46\nTesterSpaceAfter=x\nTesterFeatures=0\n[Tester]\nText=2\n");
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!(s.specimen.custom_size, CUSTOM_SIZE, "5: out of range");
+        let t = s.tester;
+        assert_eq!((t.text, t.align, t.size, t.leading, t.indent, t.space, t.features), (1, crate::specimen::Align::Justify, 30, 140, 1.5, 0.5, false));
         assert_eq!((sp.h2.face.as_str(), sp.h2.size, sp.h2_back, sp.h2_border), ("Georgia", 14.0, [None, Some(0x202830)], false));
         let ini = IniFile::parse("[Coverage]\nAllSetsDarkColor=#123456\nBaseSetLightColor=bad\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
@@ -527,6 +626,7 @@ mod tests {
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");
         assert_eq!(s.specimen, SpecimenSettings::default(), "sample = defaults");
+        assert_eq!(s.tester, TesterSettings::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

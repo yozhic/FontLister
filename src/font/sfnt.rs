@@ -147,6 +147,23 @@ pub fn feature_tags(font: &FontRef) -> Vec<String> {
     tags
 }
 
+/// Layout features of a face for the Tester tab: (tag, what it does, the
+/// name of a stylistic set or character variant in the font), by tag.
+pub fn feature_list(data: &[u8], index: u32) -> Vec<(String, String, Option<String>)> {
+    let Ok(font) = FontRef::from_index(data, index) else { return Vec::new() };
+    let (names, _) = names(&font);
+    let ui = feature_ui_names(&font, &names);
+    feature_tags(&font)
+        .into_iter()
+        .filter(|t| t.len() == 4 && t.is_ascii())
+        .map(|t| {
+            let name = ui.get(&t).cloned();
+            (features::functionality(&t), t, name)
+        })
+        .map(|(f, t, n)| (t, f, n))
+        .collect()
+}
+
 /// FeatureList of a GSUB/GPOS table: (tag, number of lookups).
 fn layout_features(t: Be) -> Vec<(String, u16)> {
     let Some(off) = t.u16(6).filter(|&o| o != 0) else { return Vec::new() };

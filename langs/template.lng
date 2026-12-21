@@ -107,8 +107,8 @@ Kerning=Kerning
 Hinting=Hinting
 ; PANOSE
 Panose=PANOSE
-; Units per EM
-UnitsPerEm=Units per EM
+; Units per eM
+UnitsPerEm=Units per eM
 ; Yes
 Yes=Yes
 ; No
@@ -391,6 +391,52 @@ RowDeleteTip=Delete the row
 RowAddTip=Add a row
 ; Line %1 is not in config\%2
 RowMissing=Line %1 is not in config\%2
+; Choose the text
+CustomMenuTip=Choose the text
+; Off
+SizeOff=Off
+; VA: Optical size
+AxisOpsz=VA: Optical size
+; Variable Axis: Optical size
+AxisOpszTip=Variable Axis: Optical size
+; VA: Weight
+AxisWght=VA: Weight
+; Variable Axis: Weight
+AxisWghtTip=Variable Axis: Weight
+
+; --- Tester ---
+; Align left
+AlignLeft=Align left
+; Align center
+AlignCenter=Align center
+; Align right
+AlignRight=Align right
+; Justify
+AlignJustify=Justify
+; Size
+TesterSize=Size
+; Leading, % of the size
+TesterLeading=Leading, % of the size
+; Tracking, 1/1000 em
+TesterTracking=Tracking, 1/1000 em
+; First Line Indent, em
+TesterIndent=First Line Indent, em
+; Space After, em
+TesterSpaceAfter=Space After, em
+; Choose the text
+TesterTextTip=Choose the text
+; Show OpenType Features
+ShowFeatures=Show OpenType Features
+; Hide OpenType Features
+HideFeatures=Hide OpenType Features
+; OpenType Features
+FeaturesTitle=OpenType Features
+; Variable Axes
+AxesTitle=Variable Axes
+; The font has no OpenType Features.
+NoFeatures=The font has no OpenType Features.
+; No texts: config\tester.cfg is empty.
+NoTexts=No texts: config\tester.cfg is empty.
 
 ; --- Context menu ---
 ; Copy Value

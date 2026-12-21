@@ -1,5 +1,7 @@
-//! Text shaping for the Coverage checks: harfrust (MIT, a Rust port of
-//! HarfBuzz) with the features Hyperglot shapes with. Platform independent.
+//! Text shaping: harfrust (MIT, a Rust port of HarfBuzz). The Coverage
+//! checks shape with the features Hyperglot shapes with; the Specimen and
+//! Tester tabs as applications do, the Tester with the features the user
+//! turns on and off. Platform independent.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,6 +28,26 @@ const FEATURES: [(&[u8; 4], u32); 12] = [
     (b"calt", 0),
     (b"salt", 0),
 ];
+
+/// Features HarfBuzz applies without being asked (horizontal text): the
+/// required ones, kerning, standard and contextual ligatures and
+/// alternates, the forms of Arabic, Indic, Hangul … scripts. A Tester switch
+/// of such a feature starts on; of every other one, off.
+const ON_BY_DEFAULT: &[&str] = &[
+    "abvf", "abvm", "abvs", "akhn", "blwf", "blwm", "blws", "calt", "ccmp", "cfar", "cjct", "clig", "curs", "dist", "fin2", "fin3", "fina", "half", "haln",
+    "init", "isol", "kern", "liga", "ljmo", "locl", "ltra", "ltrm", "mark", "med2", "medi", "mkmk", "mset", "nukt", "pref", "pres", "pstf", "psts", "rclt",
+    "rkrf", "rlig", "rphf", "rtla", "rtlm", "rvrn", "stch", "tjmo", "vatu", "vjmo",
+];
+
+pub fn on_by_default(tag: &str) -> bool {
+    ON_BY_DEFAULT.contains(&tag)
+}
+
+/// What to ask of the shaper for switches (tag, on): only the features
+/// whose switch differs from what HarfBuzz does by default.
+pub fn feature_values(switches: &[(String, bool)]) -> Vec<(String, u32)> {
+    switches.iter().filter(|(t, on)| *on != on_by_default(t)).map(|(t, on)| (t.clone(), *on as u32)).collect()
+}
 
 pub struct FontShaper {
     font: Font,
@@ -60,9 +82,10 @@ impl FontShaper {
     }
 
     /// Text shaped as an application shapes it (the default features of
-    /// HarfBuzz: kerning, ligatures …), at these axis values of a variable
-    /// font. Glyphs in visual order (right-to-left text reversed).
-    pub fn shape_text(&self, text: &str, axes: &[(String, f32)]) -> Vec<Placed> {
+    /// HarfBuzz: kerning, ligatures …) with `features` turned on (1) or off
+    /// (0), at these axis values of a variable font. Glyphs in visual order
+    /// (right-to-left text reversed).
+    pub fn shape_text(&self, text: &str, axes: &[(String, f32)], features: &[(String, u32)]) -> Vec<Placed> {
         let mut varied = self.varied.borrow_mut();
         if axes.is_empty() {
             *varied = None;
@@ -75,7 +98,15 @@ impl FontShaper {
         let mut b = Buffer::new();
         b.push_str(text);
         b.guess_segment_properties();
-        if harfrust::shape(&sf, &mut b, ShapeOptions::new()).is_err() {
+        let tag = |t: &str| {
+            let mut b = [b' '; 4];
+            for (d, c) in b.iter_mut().zip(t.bytes()) {
+                *d = c;
+            }
+            Tag::new(&b)
+        };
+        let features: Vec<Feature> = features.iter().map(|(t, v)| Feature::new(tag(t), *v, ..)).collect();
+        if harfrust::shape(&sf, &mut b, ShapeOptions::new().features(&features)).is_err() {
             return Vec::new();
         }
         b.glyph_infos()
@@ -83,6 +114,18 @@ impl FontShaper {
             .zip(b.glyph_positions())
             .map(|(i, p)| Placed { id: i.glyph_id, cluster: i.cluster, advance: p.x_advance, dx: p.x_offset, dy: p.y_offset })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches() {
+        assert!(ON_BY_DEFAULT.windows(2).all(|w| w[0] < w[1]), "sorted");
+        let sw = [("liga".to_string(), true), ("kern".into(), false), ("ss01".into(), true), ("smcp".into(), false)];
+        assert_eq!(feature_values(&sw), [("kern".to_string(), 0), ("ss01".into(), 1)]);
     }
 }
 

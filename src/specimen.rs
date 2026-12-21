@@ -1,7 +1,8 @@
-//! The Specimen tab, platform independent part: the sample texts
-//! (config\charmap.cfg, pangrams.cfg, custom.cfg next to the plugin), the
-//! rows chosen in [Specimen] CharMap and Pangrams, and lines of shaped text
-//! broken to a width. Covered by tests.
+//! The Specimen and Tester tabs, platform independent part: the sample
+//! texts (config\charmap.cfg, pangrams.cfg, custom.cfg, tester.cfg next to
+//! the plugin), the rows chosen in [Specimen] CharMap and Pangrams, lines of
+//! shaped text broken to a width and set in a paragraph (alignment, first
+//! line indent). Covered by tests.
 
 /// Built-in charmap.cfg (when the file is missing).
 pub const CHARMAP_DEFAULT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ
@@ -17,19 +18,59 @@ pub const PANGRAMS_DEFAULT: &str = "The quick brown fox jumps over the lazy dog
 Ξεσκεπάζω την ψυχοφθόρα σας βδελυγμία
 ";
 
+/// Built-in custom.cfg and tester.cfg: the files shipped in config.
+pub const CUSTOM_DEFAULT: &str = include_str!("../config/custom.cfg");
+pub const TESTER_DEFAULT: &str = include_str!("../config/tester.cfg");
+
 /// Rows of the Character Map that cannot be deleted; of Pangrams.
 pub const CHARMAP_MIN: usize = 3;
 pub const PANGRAMS_MIN: usize = 1;
 
-/// Items of a .cfg file: one per line (UTF-8, a BOM allowed); empty lines
-/// at the end do not count.
+/// Items of a .cfg file: one per line (UTF-8, a BOM allowed); lines that
+/// start with `;` are comments; empty lines at the end do not count.
 pub fn cfg_lines(text: &str) -> Vec<String> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut v: Vec<String> = text.lines().map(|l| l.trim_end_matches('\r').to_string()).collect();
+    let mut v: Vec<String> = text.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.starts_with(';')).map(str::to_string).collect();
     while v.last().is_some_and(|l| l.trim().is_empty()) {
         v.pop();
     }
     v
+}
+
+/// A text of custom.cfg or tester.cfg: the heading (`;# Heading`, without
+/// `;#`; empty for the lines before the first heading) and its lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CfgText {
+    pub title: String,
+    pub text: String,
+}
+
+/// Texts of a file with headings: each runs from its `;#` line to the
+/// next one or to the end of the file; comments (`;`) are left out, and so
+/// are empty lines at the start and the end of a text. Lines before the
+/// first heading make a text without a title (when they are not empty).
+pub fn cfg_texts(text: &str) -> Vec<CfgText> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut out: Vec<(String, Vec<&str>)> = vec![(String::new(), Vec::new())];
+    for line in text.lines().map(|l| l.trim_end_matches('\r')) {
+        if let Some(title) = line.strip_prefix(";#") {
+            out.push((title.trim().to_string(), Vec::new()));
+        } else if !line.starts_with(';') {
+            out.last_mut().unwrap().1.push(line);
+        }
+    }
+    let mut texts: Vec<CfgText> = out
+        .into_iter()
+        .map(|(title, lines)| {
+            let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(lines.len());
+            let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |e| e + 1);
+            CfgText { title, text: lines[start..end.max(start)].join("\n") }
+        })
+        .collect();
+    if texts[0].text.is_empty() {
+        texts.remove(0);
+    }
+    texts
 }
 
 /// "1,2,3" → rows 0, 1, 2 (numbers of lines of the file, from 1).
@@ -56,7 +97,8 @@ pub fn next_row(rows: &[usize], lines: usize) -> usize {
 
 /// A glyph of shaped text, pixels: its number (0 = the font has no glyph
 /// for the character), the cluster (byte offset in the shaped text), the
-/// advance and the offsets (dy up).
+/// advance and the offsets (dy up). `space`: set by `layout` for the glyphs
+/// of spaces (justified lines widen them).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u32,
@@ -64,6 +106,13 @@ pub struct Glyph {
     pub advance: f32,
     pub dx: f32,
     pub dy: f32,
+    pub space: bool,
+}
+
+impl Glyph {
+    pub fn new(id: u32, cluster: usize, advance: f32, dx: f32, dy: f32) -> Glyph {
+        Glyph { id, cluster, advance, dx, dy, space: false }
+    }
 }
 
 /// A line of text: glyphs with their pen position from the left edge.
@@ -73,6 +122,9 @@ pub struct Line {
     pub width: f32,
     /// Right-to-left: the line stands at the right edge.
     pub rtl: bool,
+    /// The first and the last line of its paragraph.
+    pub first: bool,
+    pub last: bool,
 }
 
 /// Right-to-left: the first letter with a direction is Hebrew, Arabic,
@@ -92,23 +144,30 @@ pub fn is_rtl(text: &str) -> bool {
 
 /// Text broken into lines of at most `width` pixels: by paragraphs (line
 /// breaks), then by words (each word shaped with the spaces after it); a
-/// word wider than the line breaks between its clusters. A right-to-left
-/// paragraph puts its words from the right.
-pub fn layout(text: &str, width: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>) -> Vec<Line> {
+/// word wider than the line breaks between its clusters. The first line of
+/// a paragraph is `indent` pixels shorter. A right-to-left paragraph puts
+/// its words from the right.
+pub fn layout(text: &str, width: f32, indent: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>) -> Vec<Line> {
     let mut out = Vec::new();
     for para in text.split('\n') {
         let para = para.trim_end_matches('\r');
         let rtl = is_rtl(para);
         let mut lines: Vec<Vec<Vec<Glyph>>> = vec![Vec::new()];
         let mut line_w = 0.0f32;
+        let room = |lines: &Vec<Vec<Vec<Glyph>>>| if lines.len() == 1 { (width - indent).max(width * 0.25) } else { width };
         for word in words(para) {
-            let glyphs = shape(word);
+            let mut glyphs = shape(word);
+            for g in &mut glyphs {
+                g.space = word.get(g.cluster..).and_then(|t| t.chars().next()).is_some_and(is_space);
+            }
             let w: f32 = glyphs.iter().map(|g| g.advance).sum();
-            if line_w > 0.0 && line_w + w > width {
+            // Spaces at the end of a line may stick out.
+            let ink: f32 = w - glyphs.iter().rev().take_while(|g| g.space).map(|g| g.advance).sum::<f32>();
+            if line_w > 0.0 && line_w + ink > room(&lines) {
                 lines.push(Vec::new());
                 line_w = 0.0;
             }
-            if w <= width || glyphs.len() < 2 {
+            if ink <= room(&lines) || glyphs.len() < 2 {
                 lines.last_mut().unwrap().push(glyphs);
                 line_w += w;
                 continue;
@@ -118,7 +177,7 @@ pub fn layout(text: &str, width: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>)
             let mut piece_w = 0.0;
             for (i, g) in glyphs.iter().enumerate() {
                 let boundary = i > 0 && g.cluster != glyphs[i - 1].cluster;
-                if boundary && piece_w + g.advance > width && !piece.is_empty() {
+                if boundary && !g.space && piece_w + g.advance > room(&lines) && !piece.is_empty() {
                     lines.last_mut().unwrap().push(std::mem::take(&mut piece));
                     lines.push(Vec::new());
                     piece_w = 0.0;
@@ -129,11 +188,12 @@ pub fn layout(text: &str, width: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>)
             lines.last_mut().unwrap().push(piece);
             line_w = piece_w;
         }
-        for mut words in lines {
+        let n = lines.len();
+        for (i, mut words) in lines.into_iter().enumerate() {
             if rtl {
                 words.reverse();
             }
-            let mut line = Line { rtl, ..Line::default() };
+            let mut line = Line { rtl, first: i == 0, last: i + 1 == n, ..Line::default() };
             let mut x = 0.0;
             for g in words.into_iter().flatten() {
                 line.glyphs.push((g, x));
@@ -146,13 +206,86 @@ pub fn layout(text: &str, width: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>)
     out
 }
 
+/// Alignment of the lines of a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl Align {
+    pub const ALL: [Align; 4] = [Align::Left, Align::Center, Align::Right, Align::Justify];
+
+    pub fn parse(s: &str) -> Option<Align> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(Align::Left),
+            "center" | "centre" => Some(Align::Center),
+            "right" => Some(Align::Right),
+            "justify" => Some(Align::Justify),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+            Align::Justify => "justify",
+        }
+    }
+}
+
+/// Pen positions of the glyphs of a line set in `width` pixels: aligned,
+/// the first line of a paragraph indented at its start (the left edge, the
+/// right one for right-to-left text). Spaces at the ends of the line take
+/// no room; a justified line (not the last of its paragraph) widens its
+/// spaces to fill the width.
+pub fn place(line: &Line, width: f32, indent: f32, align: Align) -> Vec<f32> {
+    let g = &line.glyphs;
+    let lead: f32 = g.iter().take_while(|(x, _)| x.space).map(|(x, _)| x.advance).sum();
+    let trail: f32 = if lead >= line.width { 0.0 } else { g.iter().rev().take_while(|(x, _)| x.space).map(|(x, _)| x.advance).sum() };
+    let ink = (line.width - lead - trail).max(0.0);
+    let indent = if line.first { indent.min(width) } else { 0.0 };
+    // The room of the line: [from, to].
+    let (from, to) = if line.rtl { (0.0, width - indent) } else { (indent, width) };
+    let start = if line.rtl { to - ink } else { from };
+    let (x0, extra) = match align {
+        Align::Left => (from, 0.0),
+        Align::Right => (to - ink, 0.0),
+        Align::Center => (from + (to - from - ink) / 2.0, 0.0),
+        Align::Justify if line.last => (start, 0.0),
+        Align::Justify => {
+            // Spaces inside the line, between its first and last letters.
+            let inner = g.iter().filter(|(x, pos)| x.space && *pos >= lead && *pos < line.width - trail).count();
+            if inner == 0 { (start, 0.0) } else { (from, ((to - from - ink) / inner as f32).max(0.0)) }
+        }
+    };
+    let mut add = 0.0;
+    g.iter()
+        .map(|(x, pos)| {
+            let at = x0 - lead + pos + add;
+            if extra > 0.0 && x.space && *pos >= lead && *pos < line.width - trail {
+                add += extra;
+            }
+            at
+        })
+        .collect()
+}
+
+fn is_space(c: char) -> bool {
+    c == ' ' || c == '\t' || c == '\u{3000}'
+}
+
 /// Words with the spaces after them.
 fn words(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut in_space = false;
     for (i, c) in s.char_indices() {
-        let space = c == ' ' || c == '\t' || c == '\u{3000}';
+        let space = is_space(c);
         if !space && in_space {
             out.push(&s[start..i]);
             start = i;
@@ -171,7 +304,7 @@ mod tests {
 
     /// Every character 10 px wide; its code as the glyph.
     fn fake(s: &str) -> Vec<Glyph> {
-        s.char_indices().map(|(i, c)| Glyph { id: c as u32, cluster: i, advance: 10.0, dx: 0.0, dy: 0.0 }).collect()
+        s.char_indices().map(|(i, c)| Glyph::new(c as u32, i, 10.0, 0.0, 0.0)).collect()
     }
 
     fn text(l: &Line) -> String {
@@ -193,16 +326,54 @@ mod tests {
 
     #[test]
     fn breaks_lines() {
-        let lines = layout("ab cd ef", 60.0, &mut fake);
+        let lines = layout("ab cd ef", 60.0, 0.0, &mut fake);
         assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), ["ab cd ", "ef"]);
         // A long word breaks; a line break starts a paragraph.
-        let lines = layout("abcdefgh\nxy", 30.0, &mut fake);
+        let lines = layout("abcdefgh\nxy", 30.0, 0.0, &mut fake);
         assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), ["abc", "def", "gh", "xy"]);
         assert_eq!(lines[1].glyphs[0].1, 0.0);
-        assert_eq!(layout("", 30.0, &mut fake).len(), 1);
+        assert_eq!(layout("", 30.0, 0.0, &mut fake).len(), 1);
         // Right to left: the words from the right.
         assert!(is_rtl("  שלום") && !is_rtl("abc שלום") && is_rtl("مرحبا"));
-        let l = &layout("אב גד", 100.0, &mut fake)[0];
+        let l = &layout("אב גד", 100.0, 0.0, &mut fake)[0];
         assert_eq!(text(l), "גדאב ");
+    }
+
+    #[test]
+    fn texts_with_headings() {
+        assert_eq!(cfg_lines("; note\na\n;# b\nc"), ["a", "c"]);
+        let t = cfg_texts("\u{FEFF}; comment\n;# One\nx\ny\n\n; skip\n;#Two \r\n\nz\n");
+        assert_eq!(t, [CfgText { title: "One".into(), text: "x\ny".into() }, CfgText { title: "Two".into(), text: "z".into() }]);
+        // Lines before the first heading: a text without a title.
+        let t = cfg_texts("a\nb\n;# H\nc");
+        assert_eq!((t.len(), t[0].title.as_str(), t[0].text.as_str()), (2, "", "a\nb"));
+        assert!(cfg_texts("").is_empty() && cfg_texts("; only\n").is_empty());
+        let custom = cfg_texts(CUSTOM_DEFAULT);
+        assert_eq!(custom.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Shakespeare, Sonnet 130", "Пушкин, О сколько", "Σεφέρης, Ελένη"]);
+        assert!(custom[0].text.starts_with("I grant") && custom[0].text.ends_with("false compare.") && custom[0].text.lines().count() == 4);
+        let tester = cfg_texts(TESTER_DEFAULT);
+        assert_eq!(tester.len(), 5);
+        assert!(tester.iter().all(|t| !t.title.is_empty() && !t.text.contains("\n;")));
+        assert_eq!(tester[3].title, "Κωνσταντίνου Τσάτσου, Γλώσσα και έθνος");
+    }
+
+    #[test]
+    fn paragraphs() {
+        let xs = |l: &Line, w: f32, ind: f32, a: Align| place(l, w, ind, a);
+        // First line indented by 20: shorter.
+        let lines = layout("ab cd ef gh", 60.0, 20.0, &mut fake);
+        assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), ["ab ", "cd ef ", "gh"]);
+        assert!(lines[0].first && !lines[0].last && lines[2].last);
+        assert_eq!(xs(&lines[0], 60.0, 20.0, Align::Left)[0], 20.0);
+        // Right: the trailing space takes no room.
+        assert_eq!(xs(&lines[1], 60.0, 20.0, Align::Right), [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]);
+        assert_eq!(xs(&lines[1], 60.0, 20.0, Align::Center)[0], 5.0);
+        // Justify: the inner space widens by 10; the last line stays left.
+        assert_eq!(xs(&lines[1], 60.0, 0.0, Align::Justify), [0.0, 10.0, 20.0, 40.0, 50.0, 60.0]);
+        assert_eq!(xs(&lines[2], 60.0, 0.0, Align::Justify), [0.0, 10.0]);
+        // Right to left: the indent at the right edge.
+        let l = &layout("אב גד", 100.0, 10.0, &mut fake)[0];
+        assert_eq!(xs(l, 100.0, 10.0, Align::Justify)[0], 50.0);
+        assert_eq!(Align::parse("Justify"), Some(Align::Justify));
     }
 }

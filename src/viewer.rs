@@ -13,8 +13,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TESTER, TABS, UiTheme};
 use crate::specimen_page::{self, SpecimenView};
+use crate::tester_page::{self, TesterView};
 use crate::coverage_page::{self, Action, CoverageView, PageFonts};
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
@@ -38,8 +39,9 @@ const CMD_COPY_ALL: usize = 4;
 const CMD_OPEN_LINK: usize = 5;
 const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
-/// Lines of the menu of a Specimen row.
+/// Lines of the menu of a Specimen row; texts of the Tester.
 const CMD_ROW_BASE: usize = 20000;
+const CMD_TEXT_BASE: usize = 30000;
 /// The EDIT control of the TOC filter (Glyphs tab).
 const ID_TOC_FILTER: usize = 100;
 /// The EDIT control of the filter on the Coverage tab.
@@ -107,6 +109,7 @@ struct Viewer {
     /// Coverage tab state.
     cv: CoverageView,
     sv: SpecimenView,
+    tv: TesterView,
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
@@ -361,6 +364,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         gv: GlyphsView::new(0),
         cv: CoverageView::default(),
         sv: SpecimenView::default(),
+        tv: TesterView::default(),
         ui_face: String::new(),
         ui_h: 0,
     });
@@ -380,6 +384,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     }
     if v.tab == TAB_SPECIMEN {
         v.ensure_specimen();
+    }
+    if v.tab == TAB_TESTER {
+        v.ensure_tester();
     }
     Some(hwnd)
 }
@@ -459,6 +466,16 @@ pub fn hook_key(vk: u16) -> bool {
                 ScreenToClient(v.hwnd, &mut pt);
             }
             v.specimen_zoom(by, pt.y);
+            true
+        }
+        // Tester: the same keys, the size of the text.
+        0xBB | 0xBD | 0x6B | 0x6D | 0x30 | 0x60 if v.tab == TAB_TESTER => {
+            let by = match vk {
+                0xBB | 0x6B => Some(2),
+                0xBD | 0x6D => Some(-2),
+                _ => None,
+            };
+            v.tester_zoom(by);
             true
         }
         VK_NEXT | VK_PRIOR if v.file.face_count() > 1 => {
@@ -557,6 +574,7 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
             let text = match v.tab {
                 TAB_COVERAGE => v.cv.to_text(&v.doc.title),
                 TAB_SPECIMEN => v.sv.to_text(&v.settings.specimen),
+                TAB_TESTER => v.tv.to_text(&v.settings.tester),
                 _ => v.info_text(),
             };
             gdi::set_clipboard(v.hwnd, &text);
@@ -609,6 +627,7 @@ impl Viewer {
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
         self.cv.make_fonts(&face, h, self.dpi);
         self.sv.make_fonts(&self.settings.specimen, &face, h, self.dpi);
+        self.tv.make_fonts(&face, h);
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -665,6 +684,7 @@ impl Viewer {
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
+            TAB_TESTER => self.tv.page_rect().map(|r| (r, self.tv.height(), self.tv.top)),
             _ => None,
         }
     }
@@ -755,6 +775,9 @@ impl Viewer {
         if self.tab == TAB_SPECIMEN {
             self.layout_specimen();
         }
+        if self.tab == TAB_TESTER {
+            self.layout_tester();
+        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -782,6 +805,7 @@ impl Viewer {
             TAB_GLYPHS => self.gv.top = top,
             TAB_COVERAGE => self.cv.set_top(top),
             TAB_SPECIMEN => self.sv.top = top,
+            TAB_TESTER => self.tv.top = top,
             _ => self.top = top,
         }
     }
@@ -1033,6 +1057,7 @@ impl Viewer {
         self.gv.toc_height = 0;
         self.cv.reset();
         self.sv.reset();
+        self.tv.reset();
         if self.tab == TAB_GLYPHS {
             self.ensure_glyphs();
         }
@@ -1041,6 +1066,9 @@ impl Viewer {
         }
         if self.tab == TAB_SPECIMEN {
             self.ensure_specimen();
+        }
+        if self.tab == TAB_TESTER {
+            self.ensure_tester();
         }
     }
 
@@ -1099,7 +1127,7 @@ impl Viewer {
         let read = |name: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok());
         let charmap = crate::specimen::cfg_lines(&read("charmap.cfg").unwrap_or_else(|| crate::specimen::CHARMAP_DEFAULT.into()));
         let pangrams = crate::specimen::cfg_lines(&read("pangrams.cfg").unwrap_or_else(|| crate::specimen::PANGRAMS_DEFAULT.into()));
-        let custom = read("custom.cfg").map(|t| t.trim_start_matches('\u{FEFF}').replace("\r\n", "\n").trim_end().to_string()).unwrap_or_default();
+        let custom = crate::specimen::cfg_texts(&read("custom.cfg").unwrap_or_else(|| crate::specimen::CUSTOM_DEFAULT.into()));
         let field = |key: &str| {
             let label = tr(key);
             self.doc.sections.first().and_then(|s| {
@@ -1164,16 +1192,17 @@ impl Viewer {
             }
             specimen_page::Action::Menu { section, row, at } => {
                 self.hide_tip();
-                let items: Vec<String> = self.sv.menu_items(section).to_vec();
-                let rows = if section == specimen_page::Section::CharMap { &self.settings.specimen.charmap } else { &self.settings.specimen.pangrams };
-                let current = rows.get(row).copied();
+                let items: Vec<String> = self.sv.menu_items(section);
+                let current = self.sv.menu_current(&self.settings.specimen, section, row);
+                let custom = section == specimen_page::Section::Custom;
                 let chosen = unsafe {
                     let menu = CreatePopupMenu();
                     for (i, line) in items.iter().enumerate() {
                         if line.trim().is_empty() {
                             continue;
                         }
-                        let label = wide(&specimen_page::menu_text(i, line));
+                        // Custom Text: the headings alone.
+                        let label = wide(&if custom { line.replace('&', "&&") } else { specimen_page::menu_text(i, line) });
                         let flags = MF_STRING | if Some(i) == current { MF_CHECKED } else { 0 };
                         AppendMenuW(menu, flags, CMD_ROW_BASE + i, label.as_ptr());
                     }
@@ -1186,6 +1215,79 @@ impl Viewer {
                 if let Some(line) = chosen {
                     self.sv.set_row(&mut self.settings.specimen, section, row, line);
                     self.layout_specimen();
+                }
+            }
+        }
+    }
+
+    // -- Tester tab --
+
+    fn ensure_tester(&mut self) {
+        let dir = ini::plugin_dir().map(|d| d.join("config"));
+        let text = dir.and_then(|d| std::fs::read_to_string(d.join("tester.cfg")).ok()).unwrap_or_else(|| crate::specimen::TESTER_DEFAULT.into());
+        self.tv.set_texts(crate::specimen::cfg_texts(&text));
+        if self.tv.face != Some(self.face) {
+            let g = crate::render::Glyphs::of(&self.file, self.face);
+            let inst = self.file.slot(self.face).and_then(|s| s.inst.as_ref()).map(|i| i.coords.clone());
+            self.tv.set_font(g, self.face, inst.as_deref());
+        }
+        self.layout_tester();
+    }
+
+    fn layout_tester(&mut self) {
+        let (c, sb) = (self.client(), self.sb_width());
+        self.tv.font_notdef = self.settings.specimen.notdef == crate::config::NotDef::Font;
+        let dc = unsafe { GetDC(self.hwnd) };
+        let st = self.settings.tester.clone();
+        self.tv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    /// Ctrl+wheel, Ctrl+plus/minus (`by` points) and Ctrl+0 (None): the size
+    /// of the Tester text.
+    fn tester_zoom(&mut self, by: Option<i32>) {
+        let v = &mut self.settings.tester.size;
+        let new = by.map_or(crate::config::TESTER_SIZE.2, |b| tester_page::sized(*v, b));
+        if new != *v {
+            *v = new;
+            self.layout_tester();
+        }
+    }
+
+    fn tester_click(&mut self, x: i32, y: i32) {
+        match self.tv.click(&mut self.settings.tester, self.dpi, x, y) {
+            tester_page::Action::None => {}
+            tester_page::Action::Relayout => {
+                if self.tv.drag.is_some() {
+                    unsafe { SetCapture(self.hwnd) };
+                }
+                self.hide_tip();
+                self.layout_tester();
+            }
+            tester_page::Action::TextMenu { at } => {
+                self.hide_tip();
+                let titles = self.tv.titles();
+                let current = self.tv.current(&self.settings.tester);
+                let chosen = unsafe {
+                    let menu = CreatePopupMenu();
+                    for (i, t) in titles.iter().enumerate() {
+                        let label = wide(&if t.is_empty() { (i + 1).to_string() } else { t.replace('&', "&&") });
+                        let flags = MF_STRING | if i == current { MF_CHECKED } else { 0 };
+                        AppendMenuW(menu, flags, CMD_TEXT_BASE + i, label.as_ptr());
+                    }
+                    // Above the button: the tool bar is at the bottom.
+                    let mut pt = POINT { x: at.left, y: at.top };
+                    ClientToScreen(self.hwnd, &mut pt);
+                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+                    DestroyMenu(menu);
+                    (cmd as usize).checked_sub(CMD_TEXT_BASE)
+                };
+                if let Some(i) = chosen.filter(|&i| i != current) {
+                    self.settings.tester.text = i;
+                    self.tv.top = 0;
+                    self.layout_tester();
                 }
             }
         }
@@ -1340,6 +1442,9 @@ impl Viewer {
             if tab == TAB_SPECIMEN {
                 self.ensure_specimen();
             }
+            if tab == TAB_TESTER {
+                self.ensure_tester();
+            }
             self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
@@ -1420,11 +1525,32 @@ impl Viewer {
         if sp.pangrams != osp.pangrams {
             self.store.set(SEC_SPECIMEN, "Pangrams", &crate::specimen::rows_text(&sp.pangrams));
         }
+        if sp.custom != osp.custom {
+            self.store.set(SEC_SPECIMEN, "Custom", &(sp.custom + 1).to_string());
+        }
         if sp.size != osp.size {
             self.store.set(SEC_CACHE, "SpecimenSize", &sp.size.to_string());
         }
         if sp.custom_size != osp.custom_size {
             self.store.set(SEC_CACHE, "CustomTextSize", &sp.custom_size.to_string());
+        }
+        let (t, ot) = (&self.settings.tester, &old.tester);
+        if t.text != ot.text {
+            self.store.set(SEC_TESTER, "Text", &(t.text + 1).to_string());
+        }
+        let tester = [
+            ("TesterAlign", t.align != ot.align, t.align.name().to_string()),
+            ("TesterSize", t.size != ot.size, t.size.to_string()),
+            ("TesterLeading", t.leading != ot.leading, t.leading.to_string()),
+            ("TesterTracking", t.tracking != ot.tracking, t.tracking.to_string()),
+            ("TesterIndent", t.indent != ot.indent, crate::config::ems_text(t.indent)),
+            ("TesterSpaceAfter", t.space != ot.space, crate::config::ems_text(t.space)),
+            ("TesterFeatures", t.features != ot.features, b(t.features).to_string()),
+        ];
+        for (k, changed, v) in tester {
+            if changed {
+                self.store.set(SEC_CACHE, k, &v);
+            }
         }
         if c.source != o.source {
             self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
@@ -1492,6 +1618,10 @@ impl Viewer {
                 TAB_SPECIMEN => {
                     let st = self.settings.specimen.clone();
                     self.sv.paint(mem, canvas, &self.pal, self.dark, self.dpi, &st, &c);
+                }
+                TAB_TESTER => {
+                    let st = self.settings.tester.clone();
+                    self.tv.paint(mem, canvas, &self.pal, self.dpi, &st);
                 }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
@@ -1708,6 +1838,20 @@ impl Viewer {
             }
             self.show_tip(self.sv.tip());
         }
+        if self.tab == TAB_TESTER {
+            if self.tv.drag.is_some() {
+                if self.tv.drag_to(&mut self.settings.tester, self.dpi, x) {
+                    self.layout_tester();
+                }
+                return;
+            }
+            let h = self.tv.hover_at(x, y);
+            if h != self.tv.hover {
+                self.tv.hover = h;
+                self.invalidate();
+            }
+            self.show_tip(self.tv.tip(&self.settings.tester));
+        }
         if self.tab == TAB_COVERAGE {
             let h = self.cv.hover_at(self.dpi, x, y);
             if h != self.cv.hover {
@@ -1792,6 +1936,10 @@ impl Viewer {
         }
         if self.tab == TAB_SPECIMEN && y >= self.bar_h {
             self.specimen_click(x, y);
+            return;
+        }
+        if self.tab == TAB_TESTER && y >= self.bar_h {
+            self.tester_click(x, y);
             return;
         }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
@@ -1927,16 +2075,17 @@ impl Viewer {
             }
             return;
         }
-        if self.tab != TAB_INFO {
+        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TESTER) {
             return;
         }
-        let page_h = self.page().bottom - self.page().top;
+        let page_h = self.view_h();
         let step = self.line_step();
+        let top = self.scroll_view().map_or(0, |v| v.2);
         match vk {
-            VK_UP => self.scroll_to(self.top - step),
-            VK_DOWN => self.scroll_to(self.top + step),
-            VK_PRIOR => self.scroll_to(self.top - page_h + step),
-            VK_NEXT => self.scroll_to(self.top + page_h - step),
+            VK_UP => self.scroll_to(top - step),
+            VK_DOWN => self.scroll_to(top + step),
+            VK_PRIOR => self.scroll_to(top - page_h + step),
+            VK_NEXT => self.scroll_to(top + page_h - step),
             VK_HOME => self.scroll_to(0),
             VK_END => self.scroll_to(i32::MAX / 2),
             _ => {}
@@ -2005,10 +2154,10 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN) {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TESTER) {
             return;
         }
-        if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN) {
+        if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN | TAB_TESTER) {
             return;
         }
         self.wheel_rest += delta;
@@ -2032,6 +2181,25 @@ impl Viewer {
                         self.layout_specimen();
                     }
                     return;
+                }
+            }
+            if self.tab == TAB_TESTER {
+                // Ctrl+wheel: the text size; the wheel over a slider: its
+                // value; over the panel: the panel scrolls.
+                if ctrl {
+                    self.tester_zoom(Some(notches * 2));
+                    return;
+                }
+                match self.tv.wheel(&mut self.settings.tester, pt.x, pt.y, notches, self.dpi) {
+                    Some(true) => {
+                        self.layout_tester();
+                        return;
+                    }
+                    Some(false) => {
+                        self.invalidate();
+                        return;
+                    }
+                    None => {}
                 }
             }
             if self.tab == TAB_GLYPHS {
@@ -2063,6 +2231,7 @@ impl Drop for Viewer {
         self.gv.delete_fonts();
         self.cv.delete_fonts();
         self.sv.delete_fonts();
+        self.tv.delete_fonts();
         if !self.edit_brush.is_null() {
             unsafe { DeleteObject(self.edit_brush) };
         }
@@ -2243,6 +2412,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 v.cv.hover = coverage_page::Hover::None;
                 dirty = true;
             }
+            if v.sv.hover != specimen_page::Hover::None && v.sv.drag.is_none() {
+                v.sv.hover = specimen_page::Hover::None;
+                dirty = true;
+            }
+            if v.tv.hover != tester_page::Hover::None && v.tv.drag.is_none() {
+                v.tv.hover = tester_page::Hover::None;
+                dirty = true;
+            }
             v.hide_tip();
             if dirty {
                 v.invalidate();
@@ -2263,6 +2440,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let hand = v.is_link(h)
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
                 || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
+                || (v.tab == TAB_TESTER && pt.y >= v.bar_h && v.tv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
@@ -2282,6 +2460,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 v.invalidate();
             }
             if v.sv.drag.take().is_some() {
+                unsafe { ReleaseCapture() };
+                v.invalidate();
+            }
+            if v.tv.drag.take().is_some() {
                 unsafe { ReleaseCapture() };
                 v.invalidate();
             }

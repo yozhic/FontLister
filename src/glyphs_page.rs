@@ -710,6 +710,20 @@ impl GlyphsView {
 
         // Show Metrics at the top of the panel, above the preview box.
         self.switch(dc, canvas, pal, dpi, &geo.metrics_switch, st.glyph_metrics, true, &tr("ShowMetrics"), self.hover == GHover::Metrics);
+        // "2048 UPM": on the baseline of the switch label, its right edge on
+        // that of the metric numbers.
+        if let (true, Some(f), Some(g)) = (st.glyph_metrics, &self.fonts, &self.glyphs) {
+            if !g.is_bitmap() && g.metrics.upem > 0 {
+                let ms = geo.metrics_switch;
+                let base = with_font(dc, f.ui, || ms.top + (ms.bottom - ms.top - gdi::line_height(dc)) / 2 + ascent(dc));
+                with_font(dc, f.small, || {
+                    unsafe { SetTextColor(dc, pal.dim) };
+                    let top = base - ascent(dc);
+                    let r = rect(pv.left + pad / 2, top, pv.right - pad / 2, top + gdi::line_height(dc));
+                    draw_text(dc, &format!("{} UPM", g.metrics.upem), &r, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+                });
+            }
+        }
 
         // Big glyph and metric lines.
         if let Some(sel) = self.sel {

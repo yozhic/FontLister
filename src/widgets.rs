@@ -282,6 +282,22 @@ pub fn slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: 
     canvas.circle(knob, ty, kr - 1.5, pal.back, r);
 }
 
+/// A slider with a Lucide icon on its left instead of a label (the label
+/// goes to its tooltip): the value on the right above the rail.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: &RECT, shape: icons::Icon, value: &str, t: f32, hot: bool) {
+    let size = scale(18, dpi);
+    let rail = rect(r.left + size + scale(8, dpi), r.top, r.right, r.bottom);
+    gdi::flush();
+    icon(canvas, shape, &rect(r.left, r.top, r.left + size, r.bottom), size, if hot { pal.text } else { pal.dim }, r);
+    slider(dc, canvas, font, pal, dpi, &rail, "", value, t, hot);
+}
+
+/// The rail of an icon slider: mouse x to 0–1 as `slider_t`.
+pub fn icon_slider_t(r: &RECT, dpi: i32, x: i32) -> f32 {
+    slider_t(&rect(r.left + scale(18, dpi) + scale(8, dpi), r.top, r.right, r.bottom), dpi, x)
+}
+
 /// Ends of the rail: the knob stays inside the slider.
 fn slider_rail(r: &RECT, dpi: i32) -> (i32, i32) {
     let k = scale(7, dpi) + 1;
