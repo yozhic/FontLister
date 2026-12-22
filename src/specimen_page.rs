@@ -10,7 +10,7 @@
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-use crate::config::{CUSTOM_SIZE, HeadingStyle, NotDef, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
+use crate::config::{HeadingStyle, NotDef, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
 use crate::gdi::{self, Canvas, Palette, draw_text, fill, in_rect, line_height, make_font, rect, scale, text_width, with_font};
 use crate::i18n::{tr, trf};
 use crate::icons;
@@ -127,8 +127,10 @@ pub struct SpecimenView {
     shaper: Option<FontShaper>,
     /// The face shown (entry of the face menu).
     pub face: Option<usize>,
-    /// Every axis of a variable face and its value (user units).
+    /// Every axis of a variable face and its value (user units); the values
+    /// the face opened with (Alt+click on an axis slider goes back to them).
     coords: Vec<(String, f32)>,
+    start: Vec<(String, f32)>,
     /// Axes with a slider: opsz, wght.
     axes: Vec<Axis>,
     charmap: Vec<String>,
@@ -163,6 +165,7 @@ impl Default for SpecimenView {
             shaper: None,
             face: None,
             coords: Vec::new(),
+            start: Vec::new(),
             axes: Vec::new(),
             charmap: Vec::new(),
             pangrams: Vec::new(),
@@ -197,6 +200,7 @@ impl SpecimenView {
     pub fn set_font(&mut self, glyphs: Glyphs, face: usize, inst: Option<&[(String, f32)]>) {
         let axes = glyphs.axes();
         self.coords = axes.iter().map(|(t, _, def, _)| (t.clone(), inst.and_then(|i| i.iter().find(|(it, _)| it == t)).map_or(*def, |(_, v)| *v))).collect();
+        self.start = self.coords.clone();
         self.axes = ["opsz", "wght"]
             .iter()
             .filter_map(|tag| axes.iter().find(|(t, ..)| t == tag).map(|(t, min, _, max)| Axis { tag: t.clone(), min: *min, max: *max }))
@@ -511,8 +515,13 @@ impl SpecimenView {
         }
     }
 
-    pub fn click(&mut self, st: &mut SpecimenSettings, dpi: i32, x: i32, y: i32) -> Action {
+    /// A click; `alt`: Alt+click, a slider goes back to its factory value.
+    pub fn click(&mut self, st: &mut SpecimenSettings, dpi: i32, x: i32, y: i32, alt: bool) -> Action {
         match self.hover_at(dpi, x, y) {
+            Hover::Slider(i) if alt => {
+                self.reset_slider(st, i);
+                Action::Relayout
+            }
             Hover::Slider(i) => {
                 self.drag = Some(i);
                 self.drag_to(st, dpi, x);
@@ -587,6 +596,24 @@ impl SpecimenView {
             None => return false,
         }
         self.slider_range(st, i).is_some_and(|(now, ..)| now != cur)
+    }
+
+    /// Slider `i` at its factory value: the size of [Specimen], the axis
+    /// value the face opened with.
+    fn reset_slider(&mut self, st: &mut SpecimenSettings, i: usize) {
+        match self.slider_kind(i) {
+            Some(Slider::Size) => st.size = st.size_default,
+            Some(Slider::Custom) => st.custom_size = st.custom_default,
+            Some(Slider::Axis(a)) => {
+                let tag = self.axes[a].tag.clone();
+                let v = self.start.iter().find(|(t, _)| *t == tag).map(|(_, v)| *v);
+                if let (Some(v), Some(c)) = (v, self.coords.iter_mut().find(|(t, _)| *t == tag)) {
+                    c.1 = v;
+                }
+                self.apply_coords();
+            }
+            None => {}
+        }
     }
 
     /// Dragging slider `drag` to mouse x. True: the value changed.
@@ -783,11 +810,6 @@ pub fn notdef_drawn(g: &mut Glyphs) -> bool {
 /// Step of an axis slider: 1 for wide ranges (wght 100–900), else 0.1.
 fn axis_step(a: &Axis) -> f32 {
     if a.max - a.min >= 50.0 { 1.0 } else { 0.1 }
-}
-
-/// Default sizes for Ctrl+0.
-pub fn default_size(custom: bool) -> i32 {
-    if custom { CUSTOM_SIZE } else { SPECIMEN_SIZE }
 }
 
 /// A text size changed by `by` points, within the limits.

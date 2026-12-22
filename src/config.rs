@@ -136,6 +136,10 @@ pub struct SpecimenSettings {
     /// Custom Text size 0: the section is off.
     pub size: i32,
     pub custom_size: i32,
+    /// Their factory values ([Specimen] SpecimenSize, CustomTextSize): when
+    /// [Cache] has none, Ctrl+0, Alt+click on the slider.
+    pub size_default: i32,
+    pub custom_default: i32,
     /// NotDef: how a missing glyph looks (Specimen and Tester).
     pub notdef: NotDef,
 }
@@ -153,6 +157,8 @@ impl Default for SpecimenSettings {
             custom: 0,
             size: SPECIMEN_SIZE,
             custom_size: CUSTOM_SIZE,
+            size_default: SPECIMEN_SIZE,
+            custom_default: CUSTOM_SIZE,
             notdef: NotDef::Font,
         }
     }
@@ -167,33 +173,46 @@ pub const TESTER_TRACKING: (i32, i32, i32) = (-200, 800, 0);
 pub const TESTER_INDENT: (f32, f32, f32) = (0.0, 5.0, 0.0);
 pub const TESTER_SPACE: (f32, f32, f32) = (0.0, 3.0, 0.5);
 
-/// [Tester] of the ini file and the state of the tab ([Cache]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct TesterSettings {
-    /// The text of tester.cfg shown: number of its heading, from 0.
-    pub text: usize,
+/// How the Tester sets its text: alignment, size, leading, tracking, first
+/// line indent, space after.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TesterLook {
     pub align: crate::specimen::Align,
     pub size: i32,
     pub leading: i32,
     pub tracking: i32,
     pub indent: f32,
     pub space: f32,
-    /// The OpenType Features panel is open.
-    pub features: bool,
 }
 
-impl Default for TesterSettings {
-    fn default() -> TesterSettings {
-        TesterSettings {
-            text: 0,
+impl Default for TesterLook {
+    fn default() -> TesterLook {
+        TesterLook {
             align: crate::specimen::Align::Left,
             size: TESTER_SIZE.2,
             leading: TESTER_LEADING.2,
             tracking: TESTER_TRACKING.2,
             indent: TESTER_INDENT.2,
             space: TESTER_SPACE.2,
-            features: true,
         }
+    }
+}
+
+/// [Tester] of the ini file and the state of the tab ([Cache]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TesterSettings {
+    /// The text of tester.cfg shown: number of its heading, from 0.
+    pub text: usize,
+    /// Now ([Cache] Tester…) and the factory values ([Tester] Align, Size …).
+    pub look: TesterLook,
+    pub default: TesterLook,
+    /// The OpenType Features panel is open.
+    pub features: bool,
+}
+
+impl Default for TesterSettings {
+    fn default() -> TesterSettings {
+        TesterSettings { text: 0, look: TesterLook::default(), default: TesterLook::default(), features: true }
     }
 }
 
@@ -467,7 +486,17 @@ impl Settings {
             if let Some(v) = int(SEC_CACHE, "SpecimenSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
                 sp.size = v;
             }
-            if let Some(v) = int(SEC_CACHE, "CustomTextSize", 0, SPECIMEN_SIZE_MAX).filter(|&v| v == 0 || v >= SPECIMEN_SIZE_MIN) {
+            let custom_ok = |v: &i32| *v == 0 || *v >= SPECIMEN_SIZE_MIN;
+            if let Some(v) = int(SEC_SPECIMEN, "SpecimenSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
+                (sp.size, sp.size_default) = (v, v);
+            }
+            if let Some(v) = int(SEC_SPECIMEN, "CustomTextSize", 0, SPECIMEN_SIZE_MAX).filter(custom_ok) {
+                (sp.custom_size, sp.custom_default) = (v, v);
+            }
+            if let Some(v) = int(SEC_CACHE, "SpecimenSize", SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) {
+                sp.size = v;
+            }
+            if let Some(v) = int(SEC_CACHE, "CustomTextSize", 0, SPECIMEN_SIZE_MAX).filter(custom_ok) {
                 sp.custom_size = v;
             }
             if let Some(v) = int(SEC_SPECIMEN, "Custom", 1, 9999) {
@@ -484,19 +513,25 @@ impl Settings {
             if let Some(v) = int(SEC_TESTER, "Text", 1, 9999) {
                 t.text = v as usize - 1;
             }
-            if let Some(v) = get(SEC_CACHE, "TesterAlign").and_then(|v| crate::specimen::Align::parse(&v)) {
-                t.align = v;
-            }
-            for (key, v, (lo, hi, _)) in [("TesterSize", &mut t.size, TESTER_SIZE), ("TesterLeading", &mut t.leading, TESTER_LEADING), ("TesterTracking", &mut t.tracking, TESTER_TRACKING)] {
-                if let Some(n) = int(SEC_CACHE, key, lo, hi) {
-                    *v = n;
+            // Factory values ([Tester]), then the values of now ([Cache]).
+            let read_look = |look: &mut TesterLook, sec: &str, prefix: &str| {
+                if let Some(v) = get(sec, &format!("{prefix}Align")).and_then(|v| crate::specimen::Align::parse(&v)) {
+                    look.align = v;
                 }
-            }
-            for (key, v, (lo, hi, _)) in [("TesterIndent", &mut t.indent, TESTER_INDENT), ("TesterSpaceAfter", &mut t.space, TESTER_SPACE)] {
-                if let Some(n) = get(SEC_CACHE, key).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).filter(|n| (lo..=hi).contains(n)) {
-                    *v = (n * 10.0).round() / 10.0;
+                for (key, v, (lo, hi, _)) in [("Size", &mut look.size, TESTER_SIZE), ("Leading", &mut look.leading, TESTER_LEADING), ("Tracking", &mut look.tracking, TESTER_TRACKING)] {
+                    if let Some(n) = int(sec, &format!("{prefix}{key}"), lo, hi) {
+                        *v = n;
+                    }
                 }
-            }
+                for (key, v, (lo, hi, _)) in [("Indent", &mut look.indent, TESTER_INDENT), ("SpaceAfter", &mut look.space, TESTER_SPACE)] {
+                    if let Some(n) = get(sec, &format!("{prefix}{key}")).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).filter(|n| (lo..=hi).contains(n)) {
+                        *v = (n * 10.0).round() / 10.0;
+                    }
+                }
+            };
+            read_look(&mut t.default, SEC_TESTER, "");
+            t.look = t.default;
+            read_look(&mut t.look, SEC_CACHE, "Tester");
             if let Some(v) = int(SEC_CACHE, "TesterFeatures", 0, 1) {
                 t.features = v == 1;
             }
@@ -597,11 +632,14 @@ mod tests {
         let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\nCustom=3\nNotDef=Box\n[Cache]\nSpecimenSize=48\nCustomTextSize=0\n");
         let sp = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
         assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size, sp.custom, sp.notdef), (vec![3, 4, 2], vec![0], 48, 0, 2, NotDef::Box));
-        let ini = IniFile::parse("[Cache]\nCustomTextSize=5\nTesterAlign=justify\nTesterSize=30\nTesterLeading=999\nTesterIndent=1,46\nTesterSpaceAfter=x\nTesterFeatures=0\n[Tester]\nText=2\n");
+        let ini = IniFile::parse(
+            "[Cache]\nCustomTextSize=5\nTesterAlign=justify\nTesterSize=30\nTesterLeading=999\nTesterIndent=1,46\nTesterSpaceAfter=x\nTesterFeatures=0\n[Tester]\nText=2\nLeading=120\nAlign=right\nSpaceAfter=1\n[Specimen]\nSpecimenSize=24\nCustomTextSize=0\n",
+        );
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
-        assert_eq!(s.specimen.custom_size, CUSTOM_SIZE, "5: out of range");
-        let t = s.tester;
-        assert_eq!((t.text, t.align, t.size, t.leading, t.indent, t.space, t.features), (1, crate::specimen::Align::Justify, 30, 140, 1.5, 0.5, false));
+        assert_eq!((s.specimen.size, s.specimen.size_default, s.specimen.custom_size, s.specimen.custom_default), (24, 24, 0, 0), "5: out of range");
+        let (t, l) = (&s.tester, &s.tester.look);
+        assert_eq!((t.text, l.align, l.size, l.leading, l.indent, l.space, t.features), (1, crate::specimen::Align::Justify, 30, 120, 1.5, 1.0, false));
+        assert_eq!((t.default.align, t.default.leading, t.default.size), (crate::specimen::Align::Right, 120, TESTER_SIZE.2));
         assert_eq!((sp.h2.face.as_str(), sp.h2.size, sp.h2_back, sp.h2_border), ("Georgia", 14.0, [None, Some(0x202830)], false));
         let ini = IniFile::parse("[Coverage]\nAllSetsDarkColor=#123456\nBaseSetLightColor=bad\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));

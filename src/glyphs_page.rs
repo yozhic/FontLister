@@ -100,6 +100,9 @@ pub struct GlyphsView {
     toc_row: i32,
     pub hover: GHover,
     pub slider_drag: bool,
+    /// Width of the Show Metrics switch with its label (set when drawn):
+    /// only that part of its row is a button.
+    metrics_w: i32,
     pub fonts: Option<GFonts>,
     /// Built for this face index of the file.
     pub face: usize,
@@ -210,6 +213,7 @@ impl GlyphsView {
             toc_row: 0,
             hover: GHover::None,
             slider_drag: false,
+            metrics_w: 0,
             fonts: None,
             face,
         }
@@ -710,6 +714,9 @@ impl GlyphsView {
 
         // Show Metrics at the top of the panel, above the preview box.
         self.switch(dc, canvas, pal, dpi, &geo.metrics_switch, st.glyph_metrics, true, &tr("ShowMetrics"), self.hover == GHover::Metrics);
+        if let Some(f) = &self.fonts {
+            self.metrics_w = crate::widgets::switch_width(dc, f.ui, dpi, &tr("ShowMetrics"));
+        }
         // "2048 UPM": on the baseline of the switch label, its right edge on
         // that of the metric numbers.
         if let (true, Some(f), Some(g)) = (st.glyph_metrics, &self.fonts, &self.glyphs) {
@@ -1075,7 +1082,9 @@ pub fn hover_at(v: &GlyphsView, st: &Settings, dpi: i32, plaque: i32, toc_row_h:
     if in_rect(&geo.slider, x, y) {
         return GHover::Slider;
     }
-    if in_rect(&geo.metrics_switch, x, y) {
+    let ms = geo.metrics_switch;
+    let ms = if v.metrics_w > 0 { rect(ms.left, ms.top, (ms.left + v.metrics_w).min(ms.right), ms.bottom) } else { ms };
+    if in_rect(&ms, x, y) {
         return GHover::Metrics;
     }
     if st.glyph_ranges {

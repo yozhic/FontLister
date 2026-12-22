@@ -1172,8 +1172,9 @@ impl Viewer {
     fn specimen_zoom(&mut self, by: Option<i32>, y: i32) {
         let custom = self.sv.over_custom(y);
         let st = &mut self.settings.specimen;
+        let default = if custom { st.custom_default } else { st.size_default };
         let v = if custom { &mut st.custom_size } else { &mut st.size };
-        let new = by.map_or(specimen_page::default_size(custom), |b| specimen_page::sized(*v, b));
+        let new = by.map_or(default, |b| specimen_page::sized(*v, b));
         if new != *v {
             *v = new;
             self.layout_specimen();
@@ -1181,7 +1182,7 @@ impl Viewer {
     }
 
     fn specimen_click(&mut self, x: i32, y: i32) {
-        match self.sv.click(&mut self.settings.specimen, self.dpi, x, y) {
+        match self.sv.click(&mut self.settings.specimen, self.dpi, x, y, alt_down()) {
             specimen_page::Action::None => {}
             specimen_page::Action::Relayout => {
                 if self.sv.drag.is_some() {
@@ -1248,8 +1249,10 @@ impl Viewer {
     /// Ctrl+wheel, Ctrl+plus/minus (`by` points) and Ctrl+0 (None): the size
     /// of the Tester text.
     fn tester_zoom(&mut self, by: Option<i32>) {
-        let v = &mut self.settings.tester.size;
-        let new = by.map_or(crate::config::TESTER_SIZE.2, |b| tester_page::sized(*v, b));
+        let t = &mut self.settings.tester;
+        let default = t.default.size;
+        let v = &mut t.look.size;
+        let new = by.map_or(default, |b| tester_page::sized(*v, b));
         if new != *v {
             *v = new;
             self.layout_tester();
@@ -1257,7 +1260,7 @@ impl Viewer {
     }
 
     fn tester_click(&mut self, x: i32, y: i32) {
-        match self.tv.click(&mut self.settings.tester, self.dpi, x, y) {
+        match self.tv.click(&mut self.settings.tester, self.dpi, x, y, alt_down()) {
             tester_page::Action::None => {}
             tester_page::Action::Relayout => {
                 if self.tv.drag.is_some() {
@@ -1538,6 +1541,8 @@ impl Viewer {
         if t.text != ot.text {
             self.store.set(SEC_TESTER, "Text", &(t.text + 1).to_string());
         }
+        let (features, features_was) = (t.features, ot.features);
+        let (t, ot) = (&t.look, &ot.look);
         let tester = [
             ("TesterAlign", t.align != ot.align, t.align.name().to_string()),
             ("TesterSize", t.size != ot.size, t.size.to_string()),
@@ -1545,7 +1550,7 @@ impl Viewer {
             ("TesterTracking", t.tracking != ot.tracking, t.tracking.to_string()),
             ("TesterIndent", t.indent != ot.indent, crate::config::ems_text(t.indent)),
             ("TesterSpaceAfter", t.space != ot.space, crate::config::ems_text(t.space)),
-            ("TesterFeatures", t.features != ot.features, b(t.features).to_string()),
+            ("TesterFeatures", features != features_was, b(features).to_string()),
         ];
         for (k, changed, v) in tester {
             if changed {
@@ -2302,6 +2307,11 @@ fn open_url(hwnd: HWND, url: &str) {
     let op = wide("open");
     let u = wide(url);
     unsafe { ShellExecuteW(hwnd, op.as_ptr(), u.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
+/// Alt is held (Alt+click: a slider back to its factory value).
+fn alt_down() -> bool {
+    unsafe { GetKeyState(VK_MENU as i32) < 0 }
 }
 
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
