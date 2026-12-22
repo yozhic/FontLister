@@ -1,5 +1,5 @@
-//! The Specimen and Tester tabs, platform independent part: the sample
-//! texts (config\charmap.cfg, pangrams.cfg, custom.cfg, tester.cfg next to
+//! The Specimen and Typetester tabs, platform independent part: the sample
+//! texts (config\charmap.cfg, pangrams.cfg, custom.cfg, typetester.cfg next to
 //! the plugin), the rows chosen in [Specimen] CharMap and Pangrams, lines of
 //! shaped text broken to a width and set in a paragraph (alignment, first
 //! line indent). Covered by tests.
@@ -18,9 +18,9 @@ pub const PANGRAMS_DEFAULT: &str = "The quick brown fox jumps over the lazy dog
 Ξεσκεπάζω την ψυχοφθόρα σας βδελυγμία
 ";
 
-/// Built-in custom.cfg and tester.cfg: the files shipped in config.
+/// Built-in custom.cfg and typetester.cfg: the files shipped in config.
 pub const CUSTOM_DEFAULT: &str = include_str!("../config/custom.cfg");
-pub const TESTER_DEFAULT: &str = include_str!("../config/tester.cfg");
+pub const TYPETESTER_DEFAULT: &str = include_str!("../config/typetester.cfg");
 
 /// Rows of the Character Map that cannot be deleted; of Pangrams.
 pub const CHARMAP_MIN: usize = 3;
@@ -37,7 +37,7 @@ pub fn cfg_lines(text: &str) -> Vec<String> {
     v
 }
 
-/// A text of custom.cfg or tester.cfg: the heading (`;# Heading`, without
+/// A text of custom.cfg or typetester.cfg: the heading (`;# Heading`, without
 /// `;#`; empty for the lines before the first heading) and its lines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CfgText {
@@ -275,6 +275,47 @@ pub fn place(line: &Line, width: f32, indent: f32, align: Align) -> Vec<f32> {
         .collect()
 }
 
+/// Sliders of a tool bar in rows: how many in each row. `preferred` is kept
+/// when every row of it fits `width` at the smallest slider width `min`;
+/// else as many rows as needed (at least `rows_min`), filled evenly, the
+/// longer rows first.
+pub fn slider_rows(n: usize, preferred: &[usize], rows_min: usize, width: i32, gap: i32, min: i32) -> Vec<usize> {
+    let fit = (((width + gap) / (min + gap).max(1)).max(1)) as usize;
+    if preferred.iter().sum::<usize>() == n && preferred.iter().all(|&c| c <= fit) {
+        return preferred.to_vec();
+    }
+    let rows = n.div_ceil(fit).max(rows_min).max(1);
+    (0..rows).map(|r| n / rows + usize::from(r < n % rows)).filter(|&c| c > 0).collect()
+}
+
+/// Label of a variable axis slider, `VA: …`: the name of an axis
+/// registered by OpenType, else the tag (YTUC).
+pub fn axis_label(tag: &str) -> String {
+    crate::i18n::trf("AxisLabel", &[&registered_axis(tag).map_or_else(|| tag.to_string(), crate::i18n::tr)])
+}
+
+/// Tooltip of a variable axis slider: `Variable Axes: Weight (wght)`; the
+/// name: registered by OpenType, else the one in the font (fvar), else none.
+pub fn axis_tip(tag: &str, font_name: Option<&str>) -> String {
+    let name = registered_axis(tag).map(crate::i18n::tr).or_else(|| font_name.map(str::to_string)).filter(|n| !n.trim().is_empty());
+    match name {
+        Some(n) => crate::i18n::trf("AxisTip", &[&n, tag]),
+        None => crate::i18n::trf("AxisTipTag", &[tag]),
+    }
+}
+
+/// Translation key of the name of an axis registered by OpenType.
+fn registered_axis(tag: &str) -> Option<&'static str> {
+    match tag {
+        "wght" => Some("AxisWght"),
+        "wdth" => Some("AxisWdth"),
+        "opsz" => Some("AxisOpsz"),
+        "slnt" => Some("AxisSlnt"),
+        "ital" => Some("AxisItal"),
+        _ => None,
+    }
+}
+
 fn is_space(c: char) -> bool {
     c == ' ' || c == '\t' || c == '\u{3000}'
 }
@@ -349,12 +390,29 @@ mod tests {
         assert_eq!((t.len(), t[0].title.as_str(), t[0].text.as_str()), (2, "", "a\nb"));
         assert!(cfg_texts("").is_empty() && cfg_texts("; only\n").is_empty());
         let custom = cfg_texts(CUSTOM_DEFAULT);
-        assert_eq!(custom.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Shakespeare, Sonnet 130", "Пушкин, О сколько", "Σεφέρης, Ελένη"]);
+        assert_eq!(custom.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Shakespeare, Sonnet 130", "Пушкин, О сколько", "Панграмма Александра Колесникова", "Σεφέρης, Ελένη"]);
         assert!(custom[0].text.starts_with("I grant") && custom[0].text.ends_with("false compare.") && custom[0].text.lines().count() == 4);
-        let tester = cfg_texts(TESTER_DEFAULT);
-        assert_eq!(tester.len(), 5);
-        assert!(tester.iter().all(|t| !t.title.is_empty() && !t.text.contains("\n;")));
-        assert_eq!(tester[3].title, "Κωνσταντίνου Τσάτσου, Γλώσσα και έθνος");
+        let typetester = cfg_texts(TYPETESTER_DEFAULT);
+        assert_eq!(typetester.len(), 5);
+        assert!(typetester.iter().all(|t| !t.title.is_empty() && !t.text.contains("\n;")));
+        assert_eq!(typetester[3].title, "Κωνσταντίνου Τσάτσου, Γλώσσα και έθνος");
+    }
+
+    #[test]
+    fn rows_of_sliders() {
+        // Room for 5 at 100 px: the preferred rows stay.
+        assert_eq!(slider_rows(5, &[2, 3], 2, 600, 24, 100), [2, 3]);
+        // 18 sliders (Roboto Flex), room for 6: three rows of 6.
+        assert_eq!(slider_rows(18, &[], 2, 760, 24, 100), [6, 6, 6]);
+        // A narrow window: 4 do not fit a row of room for 3.
+        assert_eq!(slider_rows(7, &[3, 4], 2, 360, 24, 100), [3, 2, 2]);
+        assert_eq!(slider_rows(4, &[4], 1, 1300, 28, 100), [4]);
+        assert_eq!(slider_rows(15, &[15], 1, 1260, 28, 100), [8, 7]);
+        assert_eq!(axis_label("YTUC"), "VA: YTUC");
+        assert_eq!(axis_label("wght"), "VA: Weight");
+        assert_eq!(axis_tip("YTUC", Some("Parametric Uppercase Height")), "Variable Axes: Parametric Uppercase Height (YTUC)");
+        assert_eq!(axis_tip("opsz", Some("Optical Size")), "Variable Axes: Optical size (opsz)");
+        assert_eq!(axis_tip("ABCD", None), "Variable Axes: ABCD");
     }
 
     #[test]

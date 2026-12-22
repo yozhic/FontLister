@@ -1,6 +1,6 @@
 //! Text shaping: harfrust (MIT, a Rust port of HarfBuzz). The Coverage
 //! checks shape with the features Hyperglot shapes with; the Specimen and
-//! Tester tabs as applications do, the Tester with the features the user
+//! Typetester tabs as applications do, the Typetester with the features the user
 //! turns on and off. Platform independent.
 
 use std::cell::RefCell;
@@ -31,7 +31,7 @@ const FEATURES: [(&[u8; 4], u32); 12] = [
 
 /// Features HarfBuzz applies without being asked (horizontal text): the
 /// required ones, kerning, standard and contextual ligatures and
-/// alternates, the forms of Arabic, Indic, Hangul … scripts. A Tester switch
+/// alternates, the forms of Arabic, Indic, Hangul … scripts. A Typetester switch
 /// of such a feature starts on; of every other one, off.
 const ON_BY_DEFAULT: &[&str] = &[
     "abvf", "abvm", "abvs", "akhn", "blwf", "blwm", "blws", "calt", "ccmp", "cfar", "cjct", "clig", "curs", "dist", "fin2", "fin3", "fina", "half", "haln",

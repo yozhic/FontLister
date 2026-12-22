@@ -6,7 +6,7 @@ pub const SEC_INFO: &str = "Info";
 pub const SEC_GLYPHS: &str = "Glyphs";
 pub const SEC_COVERAGE: &str = "Coverage";
 pub const SEC_SPECIMEN: &str = "Specimen";
-pub const SEC_TESTER: &str = "Tester";
+pub const SEC_TYPETESTER: &str = "Typetester";
 pub const KEY_TAB: &str = "Tab";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,7 @@ pub const TABS: &[(&str, &str)] = &[
     ("coverage", "TabCoverage"),
     ("glyphs", "TabGlyphs"),
     ("info", "TabInfo"),
-    ("tester", "TabTester"),
+    ("typetester", "TabTypetester"),
     ("settings", "TabSettings"),
     ("about", "TabAbout"),
 ];
@@ -43,7 +43,7 @@ pub const TAB_SPECIMEN: usize = 0;
 pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
-pub const TAB_TESTER: usize = 4;
+pub const TAB_TYPETESTER: usize = 4;
 pub const TAB_ABOUT: usize = 6;
 
 /// Keys of the yes/no settings of the Coverage tab, in the order of
@@ -64,6 +64,8 @@ pub const COVERAGE_KEYS: [(&str, &str); crate::coverage::FLAGS] = [
 
 pub fn tab_index(name: &str) -> Option<usize> {
     let n = name.trim().to_ascii_lowercase();
+    // "tester": the name of the Typetester tab in 0.5.
+    let n = if n == "tester" { "typetester".to_string() } else { n };
     TABS.iter().position(|(k, _)| *k == n)
 }
 
@@ -137,10 +139,10 @@ pub struct SpecimenSettings {
     pub size: i32,
     pub custom_size: i32,
     /// Their factory values ([Specimen] SpecimenSize, CustomTextSize): when
-    /// [Cache] has none, Ctrl+0, Alt+click on the slider.
+    /// [Cache] has none, Ctrl+0, Ctrl+click on the slider.
     pub size_default: i32,
     pub custom_default: i32,
-    /// NotDef: how a missing glyph looks (Specimen and Tester).
+    /// NotDef: how a missing glyph looks (Specimen and Typetester).
     pub notdef: NotDef,
 }
 
@@ -164,19 +166,19 @@ impl Default for SpecimenSettings {
     }
 }
 
-/// Limits and defaults of the Tester tab: text size (points), leading
+/// Limits and defaults of the Typetester tab: text size (points), leading
 /// (percent of the size), tracking (thousandths of an em), first line
 /// indent and space after a paragraph (ems).
-pub const TESTER_SIZE: (i32, i32, i32) = (8, 144, 18);
-pub const TESTER_LEADING: (i32, i32, i32) = (80, 300, 140);
-pub const TESTER_TRACKING: (i32, i32, i32) = (-200, 800, 0);
-pub const TESTER_INDENT: (f32, f32, f32) = (0.0, 5.0, 0.0);
-pub const TESTER_SPACE: (f32, f32, f32) = (0.0, 3.0, 0.5);
+pub const TYPETESTER_SIZE: (i32, i32, i32) = (8, 144, 18);
+pub const TYPETESTER_LEADING: (i32, i32, i32) = (80, 300, 140);
+pub const TYPETESTER_TRACKING: (i32, i32, i32) = (-200, 800, 0);
+pub const TYPETESTER_INDENT: (f32, f32, f32) = (0.0, 5.0, 0.0);
+pub const TYPETESTER_SPACE: (f32, f32, f32) = (0.0, 3.0, 0.5);
 
-/// How the Tester sets its text: alignment, size, leading, tracking, first
+/// How the Typetester sets its text: alignment, size, leading, tracking, first
 /// line indent, space after.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TesterLook {
+pub struct TypetesterLook {
     pub align: crate::specimen::Align,
     pub size: i32,
     pub leading: i32,
@@ -185,34 +187,34 @@ pub struct TesterLook {
     pub space: f32,
 }
 
-impl Default for TesterLook {
-    fn default() -> TesterLook {
-        TesterLook {
+impl Default for TypetesterLook {
+    fn default() -> TypetesterLook {
+        TypetesterLook {
             align: crate::specimen::Align::Left,
-            size: TESTER_SIZE.2,
-            leading: TESTER_LEADING.2,
-            tracking: TESTER_TRACKING.2,
-            indent: TESTER_INDENT.2,
-            space: TESTER_SPACE.2,
+            size: TYPETESTER_SIZE.2,
+            leading: TYPETESTER_LEADING.2,
+            tracking: TYPETESTER_TRACKING.2,
+            indent: TYPETESTER_INDENT.2,
+            space: TYPETESTER_SPACE.2,
         }
     }
 }
 
-/// [Tester] of the ini file and the state of the tab ([Cache]).
+/// [Typetester] of the ini file and the state of the tab ([Cache]).
 #[derive(Clone, Debug, PartialEq)]
-pub struct TesterSettings {
-    /// The text of tester.cfg shown: number of its heading, from 0.
+pub struct TypetesterSettings {
+    /// The text of typetester.cfg shown: number of its heading, from 0.
     pub text: usize,
-    /// Now ([Cache] Tester…) and the factory values ([Tester] Align, Size …).
-    pub look: TesterLook,
-    pub default: TesterLook,
+    /// Now ([Cache] Typetester…) and the factory values ([Typetester] Align, Size …).
+    pub look: TypetesterLook,
+    pub default: TypetesterLook,
     /// The OpenType Features panel is open.
     pub features: bool,
 }
 
-impl Default for TesterSettings {
-    fn default() -> TesterSettings {
-        TesterSettings { text: 0, look: TesterLook::default(), default: TesterLook::default(), features: true }
+impl Default for TypetesterSettings {
+    fn default() -> TypetesterSettings {
+        TypetesterSettings { text: 0, look: TypetesterLook::default(), default: TypetesterLook::default(), features: true }
     }
 }
 
@@ -364,7 +366,7 @@ pub struct Settings {
     pub glyph_metrics: bool,
     /// Specimen tab: headings, rows of the sample texts, text sizes.
     pub specimen: SpecimenSettings,
-    pub tester: TesterSettings,
+    pub typetester: TypetesterSettings,
     /// Coverage bars, 0xRRGGBB: [Coverage] BaseSetLightColor, BaseSetDarkColor
     /// (characters of the script itself), AllSetsLightColor, AllSetsDarkColor
     /// (characters shared with other scripts).
@@ -409,7 +411,7 @@ impl Default for Settings {
             glyph_cell: 36,
             glyph_metrics: true,
             specimen: SpecimenSettings::default(),
-            tester: TesterSettings::default(),
+            typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
             info_checks: true,
             info_tech: true,
@@ -509,30 +511,30 @@ impl Settings {
             }
         }
         {
-            let t = &mut s.tester;
-            if let Some(v) = int(SEC_TESTER, "Text", 1, 9999) {
+            let t = &mut s.typetester;
+            if let Some(v) = int(SEC_TYPETESTER, "Text", 1, 9999) {
                 t.text = v as usize - 1;
             }
-            // Factory values ([Tester]), then the values of now ([Cache]).
-            let read_look = |look: &mut TesterLook, sec: &str, prefix: &str| {
+            // Factory values ([Typetester]), then the values of now ([Cache]).
+            let read_look = |look: &mut TypetesterLook, sec: &str, prefix: &str| {
                 if let Some(v) = get(sec, &format!("{prefix}Align")).and_then(|v| crate::specimen::Align::parse(&v)) {
                     look.align = v;
                 }
-                for (key, v, (lo, hi, _)) in [("Size", &mut look.size, TESTER_SIZE), ("Leading", &mut look.leading, TESTER_LEADING), ("Tracking", &mut look.tracking, TESTER_TRACKING)] {
+                for (key, v, (lo, hi, _)) in [("Size", &mut look.size, TYPETESTER_SIZE), ("Leading", &mut look.leading, TYPETESTER_LEADING), ("Tracking", &mut look.tracking, TYPETESTER_TRACKING)] {
                     if let Some(n) = int(sec, &format!("{prefix}{key}"), lo, hi) {
                         *v = n;
                     }
                 }
-                for (key, v, (lo, hi, _)) in [("Indent", &mut look.indent, TESTER_INDENT), ("SpaceAfter", &mut look.space, TESTER_SPACE)] {
+                for (key, v, (lo, hi, _)) in [("Indent", &mut look.indent, TYPETESTER_INDENT), ("SpaceAfter", &mut look.space, TYPETESTER_SPACE)] {
                     if let Some(n) = get(sec, &format!("{prefix}{key}")).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).filter(|n| (lo..=hi).contains(n)) {
                         *v = (n * 10.0).round() / 10.0;
                     }
                 }
             };
-            read_look(&mut t.default, SEC_TESTER, "");
+            read_look(&mut t.default, SEC_TYPETESTER, "");
             t.look = t.default;
-            read_look(&mut t.look, SEC_CACHE, "Tester");
-            if let Some(v) = int(SEC_CACHE, "TesterFeatures", 0, 1) {
+            read_look(&mut t.look, SEC_CACHE, "Typetester");
+            if let Some(v) = int(SEC_CACHE, "TypetesterFeatures", 0, 1) {
                 t.features = v == 1;
             }
         }
@@ -633,13 +635,13 @@ mod tests {
         let sp = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
         assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size, sp.custom, sp.notdef), (vec![3, 4, 2], vec![0], 48, 0, 2, NotDef::Box));
         let ini = IniFile::parse(
-            "[Cache]\nCustomTextSize=5\nTesterAlign=justify\nTesterSize=30\nTesterLeading=999\nTesterIndent=1,46\nTesterSpaceAfter=x\nTesterFeatures=0\n[Tester]\nText=2\nLeading=120\nAlign=right\nSpaceAfter=1\n[Specimen]\nSpecimenSize=24\nCustomTextSize=0\n",
+            "[Cache]\nCustomTextSize=5\nTypetesterAlign=justify\nTypetesterSize=30\nTypetesterLeading=999\nTypetesterIndent=1,46\nTypetesterSpaceAfter=x\nTypetesterFeatures=0\n[Typetester]\nText=2\nLeading=120\nAlign=right\nSpaceAfter=1\n[Specimen]\nSpecimenSize=24\nCustomTextSize=0\n",
         );
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!((s.specimen.size, s.specimen.size_default, s.specimen.custom_size, s.specimen.custom_default), (24, 24, 0, 0), "5: out of range");
-        let (t, l) = (&s.tester, &s.tester.look);
+        let (t, l) = (&s.typetester, &s.typetester.look);
         assert_eq!((t.text, l.align, l.size, l.leading, l.indent, l.space, t.features), (1, crate::specimen::Align::Justify, 30, 120, 1.5, 1.0, false));
-        assert_eq!((t.default.align, t.default.leading, t.default.size), (crate::specimen::Align::Right, 120, TESTER_SIZE.2));
+        assert_eq!((t.default.align, t.default.leading, t.default.size), (crate::specimen::Align::Right, 120, TYPETESTER_SIZE.2));
         assert_eq!((sp.h2.face.as_str(), sp.h2.size, sp.h2_back, sp.h2_border), ("Georgia", 14.0, [None, Some(0x202830)], false));
         let ini = IniFile::parse("[Coverage]\nAllSetsDarkColor=#123456\nBaseSetLightColor=bad\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
@@ -664,7 +666,7 @@ mod tests {
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");
         assert_eq!(s.specimen, SpecimenSettings::default(), "sample = defaults");
-        assert_eq!(s.tester, TesterSettings::default(), "sample = defaults");
+        assert_eq!(s.typetester, TypetesterSettings::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
         for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");

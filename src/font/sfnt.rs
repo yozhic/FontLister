@@ -147,7 +147,7 @@ pub fn feature_tags(font: &FontRef) -> Vec<String> {
     tags
 }
 
-/// Layout features of a face for the Tester tab: (tag, what it does, the
+/// Layout features of a face for the Typetester tab: (tag, what it does, the
 /// name of a stylistic set or character variant in the font), by tag.
 pub fn feature_list(data: &[u8], index: u32) -> Vec<(String, String, Option<String>)> {
     let Ok(font) = FontRef::from_index(data, index) else { return Vec::new() };
@@ -161,6 +161,20 @@ pub fn feature_list(data: &[u8], index: u32) -> Vec<(String, String, Option<Stri
             (features::functionality(&t), t, name)
         })
         .map(|(f, t, n)| (t, f, n))
+        .collect()
+}
+
+/// Names of the variation axes in the font (fvar axisNameID): (tag, name).
+pub fn axis_names(data: &[u8], index: u32) -> Vec<(String, String)> {
+    let Ok(font) = FontRef::from_index(data, index) else { return Vec::new() };
+    let Ok(fvar) = font.fvar() else { return Vec::new() };
+    let Ok(axes) = fvar.axes() else { return Vec::new() };
+    let (names, _) = names(&font);
+    axes.iter()
+        .filter_map(|a| {
+            let name = best_name(&names, a.axis_name_id().to_u16())?;
+            Some((a.axis_tag().to_string().trim().to_string(), name.trim().to_string()))
+        })
         .collect()
 }
 

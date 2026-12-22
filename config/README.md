@@ -16,11 +16,11 @@ Specimen tab (one item per line):
 Texts with headings:
 
 - `custom.cfg` — the Custom Text section of the Specimen tab.
-- `tester.cfg` — the text of the Tester tab.
+- `typetester.cfg` — the text of the Typetester tab.
 
 A line that starts with `;#` is a heading: `;# Shakespeare, Sonnet 130`.
 A text runs from its heading to the next heading or to the end of the file,
 with its line breaks; comments are left out. The menu of Custom Text and the
-text button of the Tester list the headings (without `;#`); the number of
-the heading chosen is in `[Specimen] Custom` and `[Tester] Text`. In
-`tester.cfg` every line is a paragraph.
+text button of the Typetester list the headings (without `;#`); the number of
+the heading chosen is in `[Specimen] Custom` and `[Typetester] Text`. In
+`typetester.cfg` every line is a paragraph.

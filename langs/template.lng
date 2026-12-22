@@ -17,8 +17,8 @@ TabCoverage=Coverage
 TabGlyphs=Glyphs
 ; Info
 TabInfo=Info
-; Tester
-TabTester=Tester
+; Typetester
+TabTypetester=Typetester
 ; Settings
 TabSettings=Settings
 ; About
@@ -395,16 +395,32 @@ RowMissing=Line %1 is not in config\%2
 CustomMenuTip=Choose the text
 ; Off
 SizeOff=Off
-; VA: Optical size
-AxisOpsz=VA: Optical size
-; Variable Axes: Optical size (opsz)
-AxisOpszTip=Variable Axes: Optical size (opsz)
-; VA: Weight
-AxisWght=VA: Weight
-; Variable Axes: Weight (wght)
-AxisWghtTip=Variable Axes: Weight (wght)
 
-; --- Tester ---
+; --- Variable axes ---
+; VA: %1
+AxisLabel=VA: %1
+; Variable Axes: %1 (%2)
+AxisTip=Variable Axes: %1 (%2)
+; Variable Axes: %1
+AxisTipTag=Variable Axes: %1
+; Weight
+AxisWght=Weight
+; Width
+AxisWdth=Width
+; Optical size
+AxisOpsz=Optical size
+; Slant
+AxisSlnt=Slant
+; Italic
+AxisItal=Italic
+
+; --- Specimen ---
+; Show two rows of sliders
+CollapseBar=Show two rows of sliders
+; Show every slider
+ExpandBar=Show every slider
+
+; --- Typetester ---
 ; Align left
 AlignLeft=Align left
 ; Align center
@@ -414,29 +430,43 @@ AlignRight=Align right
 ; Justify
 AlignJustify=Justify
 ; Size
-TesterSize=Size
+TypetesterSize=Size
 ; Leading, % of the size
-TesterLeading=Leading, % of the size
+TypetesterLeading=Leading, % of the size
 ; Tracking, 1/1000 em
-TesterTracking=Tracking, 1/1000 em
+TypetesterTracking=Tracking, 1/1000 em
 ; First Line Indent, em
-TesterIndent=First Line Indent, em
+TypetesterIndent=First Line Indent, em
 ; Space After, em
-TesterSpaceAfter=Space After, em
+TypetesterSpaceAfter=Space After, em
 ; Choose the text
-TesterTextTip=Choose the text
+TypetesterTextTip=Choose the text
 ; Show OpenType Features
 ShowFeatures=Show OpenType Features
 ; Hide OpenType Features
 HideFeatures=Hide OpenType Features
-; Reset to factory settings
-TesterReset=Reset to factory settings
+; Reset to Defaults
+TypetesterReset=Reset to Defaults
 ; OpenType Features
 FeaturesTitle=OpenType Features
 ; The font has no OpenType Features.
 NoFeatures=The font has no OpenType Features.
-; No texts: config\tester.cfg is empty.
-NoTexts=No texts: config\tester.cfg is empty.
+; No texts: config\typetester.cfg is empty.
+NoTexts=No texts: config\typetester.cfg is empty.
+
+; --- Outline ---
+; The font has no glyph for this character.
+OutlineNoGlyph=The font has no glyph for this character.
+; This glyph has no outline (a bitmap font or a bitmap glyph).
+OutlineBitmap=This glyph has no outline (a bitmap font or a bitmap glyph).
+; LSB
+DimLsb=LSB
+; box
+DimBounds=box
+; RSB
+DimRsb=RSB
+; advance
+DimAdvance=advance
 
 ; --- Context menu ---
 ; Copy Value

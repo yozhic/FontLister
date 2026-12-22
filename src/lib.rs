@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod icons;
 pub mod inifile;
 pub mod langs;
+pub mod outline;
 pub mod pack;
 pub mod paths;
 pub mod render;
@@ -34,11 +35,13 @@ mod ini;
 #[cfg(windows)]
 mod keyhook;
 #[cfg(windows)]
+mod outline_panel;
+#[cfg(windows)]
 mod plugin;
 #[cfg(windows)]
 mod specimen_page;
 #[cfg(windows)]
-mod tester_page;
+mod typetester_page;
 #[cfg(windows)]
 mod viewer;
 #[cfg(windows)]

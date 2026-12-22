@@ -57,6 +57,8 @@ pub enum Hover {
     None,
     Button(Section, usize, Button),
     Slider(usize),
+    /// The button that folds the tool bar to two rows and unfolds it.
+    Fold,
 }
 
 /// What the viewer does after a click.
@@ -75,17 +77,24 @@ pub enum Action {
 enum Slider {
     Size,
     Custom,
-    /// An axis shown (opsz, wght): number in `axes`.
+    /// A variable axis: number in `axes`.
     Axis(usize),
 }
 
-/// An axis with a slider.
+/// An axis with a slider: its tag, range and name in the font (fvar).
 #[derive(Clone, Debug)]
 pub struct Axis {
     pub tag: String,
     pub min: f32,
     pub max: f32,
+    pub name: Option<String>,
 }
+
+/// Smallest and largest width of a slider (100 % scale); height of a row
+/// of the tool bar.
+pub const SLIDER_MIN: i32 = 100;
+pub const SLIDER_MAX: i32 = 600;
+pub const ROW_H: i32 = 44;
 
 struct Fonts {
     h1: HFONT,
@@ -116,6 +125,8 @@ struct Geo {
     page: RECT,
     toolbar: RECT,
     sliders: Vec<(Slider, RECT)>,
+    /// The fold button: when the sliders take more than two rows.
+    fold: Option<RECT>,
     /// Left edge of the text, right edge of the row text, left edge of the buttons.
     left: i32,
     text_right: i32,
@@ -128,7 +139,7 @@ pub struct SpecimenView {
     /// The face shown (entry of the face menu).
     pub face: Option<usize>,
     /// Every axis of a variable face and its value (user units); the values
-    /// the face opened with (Alt+click on an axis slider goes back to them).
+    /// the face opened with (Ctrl+click on an axis slider goes back to them).
     coords: Vec<(String, f32)>,
     start: Vec<(String, f32)>,
     /// Axes with a slider: opsz, wght.
@@ -148,6 +159,9 @@ pub struct SpecimenView {
     pub hover: Hover,
     /// The slider being dragged.
     pub drag: Option<usize>,
+    /// The tool bar shows two rows of sliders (more rows than two: the fold
+    /// button). A font opens unfolded.
+    folded: bool,
 }
 
 fn pad(dpi: i32) -> i32 {
@@ -180,6 +194,7 @@ impl Default for SpecimenView {
             geo: None,
             hover: Hover::None,
             drag: None,
+            folded: false,
         }
     }
 }
@@ -201,10 +216,12 @@ impl SpecimenView {
         let axes = glyphs.axes();
         self.coords = axes.iter().map(|(t, _, def, _)| (t.clone(), inst.and_then(|i| i.iter().find(|(it, _)| it == t)).map_or(*def, |(_, v)| *v))).collect();
         self.start = self.coords.clone();
-        self.axes = ["opsz", "wght"]
+        let names = glyphs.sfnt().map(|(d, i)| crate::font::sfnt::axis_names(&d, i)).unwrap_or_default();
+        self.axes = axes
             .iter()
-            .filter_map(|tag| axes.iter().find(|(t, ..)| t == tag).map(|(t, min, _, max)| Axis { tag: t.clone(), min: *min, max: *max }))
+            .map(|(t, min, _, max)| Axis { tag: t.clone(), min: *min, max: *max, name: names.iter().find(|(nt, _)| nt == t).map(|(_, n)| n.clone()) })
             .collect();
+        self.folded = false;
         self.shaper = glyphs.sfnt().and_then(|(d, i)| FontShaper::new(d.to_vec(), i));
         let mut glyphs = glyphs;
         self.notdef_ok = notdef_drawn(&mut glyphs);
@@ -321,23 +338,37 @@ impl SpecimenView {
         let Some(f) = &self.fonts else { return };
         let (h1, sh, h2, small) = (f.h1, f.sh, f.h2, f.small);
         let p = pad(dpi);
-        // The tool bar: the sliders side by side.
+        // The tool bar: the sliders in a row, as many rows as they need at
+        // their smallest width; more than two rows: the fold button.
         let mut kinds = vec![Slider::Size, Slider::Custom];
         kinds.extend((0..self.axes.len()).map(Slider::Axis));
-        let tb_h = scale(52, dpi);
-        let toolbar = rect(0, client.bottom - tb_h, client.right, client.bottom);
         let gap = scale(28, dpi);
-        let n = kinds.len() as i32;
-        // Together as wide as the tool bar, each at most 600 px.
-        let w = ((client.right - 2 * p - (n - 1) * gap) / n).clamp(scale(60, dpi), scale(600, dpi));
-        let sliders = kinds
-            .into_iter()
-            .enumerate()
-            .map(|(i, k)| {
-                let x = p + i as i32 * (w + gap);
-                (k, rect(x, toolbar.top + scale(8, dpi), x + w, toolbar.bottom - scale(8, dpi)))
-            })
-            .collect();
+        let (min, max, bs) = (scale(SLIDER_MIN, dpi), scale(SLIDER_MAX, dpi), button_size(dpi));
+        let n = kinds.len();
+        let mut width = client.right - 2 * p;
+        let mut rows = specimen::slider_rows(n, &[n], 1, width, gap, min);
+        if rows.len() > 2 {
+            width -= bs + gap;
+            rows = specimen::slider_rows(n, &[n], 1, width, gap, min);
+        }
+        let shown = if self.folded && rows.len() > 2 { 2 } else { rows.len() };
+        let rh = scale(ROW_H, dpi);
+        let toolbar = rect(0, client.bottom - shown as i32 * rh - scale(8, dpi), client.right, client.bottom);
+        let mut sliders = Vec::new();
+        let mut kinds = kinds.into_iter();
+        for (r, &count) in rows.iter().enumerate().take(shown) {
+            let w = ((width - (count as i32 - 1) * gap) / count as i32).clamp(min, max);
+            let top = toolbar.top + scale(4, dpi) + r as i32 * rh;
+            for i in 0..count as i32 {
+                let x = p + i * (w + gap);
+                sliders.extend(kinds.next().map(|k| (k, rect(x, top + scale(4, dpi), x + w, top + rh - scale(4, dpi)))));
+            }
+        }
+        // At the bottom right, so that it stays under the mouse.
+        let fold = (rows.len() > 2).then(|| {
+            let (r, b) = (client.right - p, toolbar.bottom - scale(4, dpi) - (rh - bs) / 2);
+            rect(r - bs, b - bs, r, b)
+        });
         let page = rect(0, bar_h, client.right, toolbar.top.max(bar_h));
         let view_h = page.bottom - page.top;
         let _ = small;
@@ -345,7 +376,7 @@ impl SpecimenView {
             let right = client.right - bar - p;
             let bs = button_size(dpi);
             let buttons = right - 3 * bs;
-            let geo = Geo { page, toolbar, sliders: Vec::new(), left: p, text_right: buttons - scale(12, dpi), buttons };
+            let geo = Geo { page, toolbar, sliders: Vec::new(), fold, left: p, text_right: buttons - scale(12, dpi), buttons };
             self.build(dc, &geo, h1, sh, h2, dpi, st, client.right - bar - p);
             self.geo = Some(geo);
             if self.height <= view_h {
@@ -479,6 +510,9 @@ impl SpecimenView {
         if let Some(i) = g.sliders.iter().position(|(_, r)| in_rect(r, x, y)) {
             return Hover::Slider(i);
         }
+        if g.fold.is_some_and(|r| in_rect(&r, x, y)) {
+            return Hover::Fold;
+        }
         if !in_rect(&g.page, x, y) {
             return Hover::None;
         }
@@ -508,17 +542,25 @@ impl SpecimenView {
                 Some((3 << 28 | (s as usize) << 20 | r << 4 | k as usize, tr(key)))
             }
             Hover::Slider(i) => match self.slider_kind(i)? {
-                Slider::Axis(a) => axis_names(&self.axes.get(a)?.tag).map(|(_, tip)| (3 << 28 | 0xFF << 20 | i, tr(tip))),
+                Slider::Axis(a) => {
+                    let ax = self.axes.get(a)?;
+                    Some((3 << 28 | 0xFF << 20 | i, specimen::axis_tip(&ax.tag, ax.name.as_deref())))
+                }
                 _ => None,
             },
+            Hover::Fold => Some((3 << 28 | 0xFE << 20 | self.folded as usize, tr(if self.folded { "ExpandBar" } else { "CollapseBar" }))),
             _ => None,
         }
     }
 
-    /// A click; `alt`: Alt+click, a slider goes back to its factory value.
-    pub fn click(&mut self, st: &mut SpecimenSettings, dpi: i32, x: i32, y: i32, alt: bool) -> Action {
+    /// A click; `ctrl`: Ctrl+click, a slider goes back to its factory value.
+    pub fn click(&mut self, st: &mut SpecimenSettings, dpi: i32, x: i32, y: i32, ctrl: bool) -> Action {
         match self.hover_at(dpi, x, y) {
-            Hover::Slider(i) if alt => {
+            Hover::Fold => {
+                self.folded = !self.folded;
+                Action::Relayout
+            }
+            Hover::Slider(i) if ctrl => {
                 self.reset_slider(st, i);
                 Action::Relayout
             }
@@ -762,13 +804,18 @@ impl SpecimenView {
                 Slider::Size => (tr("SpecimenSize"), format!("{} pt", v as i32)),
                 Slider::Custom if st.custom_size == 0 => (tr("CustomTextSize"), tr("SizeOff")),
                 Slider::Custom => (tr("CustomTextSize"), format!("{} pt", v as i32)),
-                Slider::Axis(a) => {
-                    let tag = &self.axes[*a].tag;
-                    (axis_names(tag).map_or_else(|| tag.clone(), |(k, _)| tr(k)), crate::font::labels::num(v as f64))
-                }
+                Slider::Axis(a) => (specimen::axis_label(&self.axes[*a].tag), crate::font::labels::num(v as f64)),
             };
             let hot = self.hover == Hover::Slider(i) || self.drag == Some(i);
             widgets::slider(dc, canvas, small, pal, dpi, r, &label, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
+        }
+        if let Some(r) = g.fold {
+            let hot = self.hover == Hover::Fold;
+            if hot {
+                fill(dc, &r, pal.hover);
+            }
+            gdi::flush();
+            widgets::icon(canvas, if self.folded { icons::SQUARE_CHEVRON_UP } else { icons::SQUARE_CHEVRON_DOWN }, &r, scale(18, dpi), if hot { pal.text } else { pal.dim }, &g.toolbar);
         }
     }
 
@@ -789,15 +836,6 @@ impl SpecimenView {
             out += &format!("\n{}\n{}\n", tr("SecCustom"), t);
         }
         out
-    }
-}
-
-/// Keys of the label and the tooltip of an axis slider.
-fn axis_names(tag: &str) -> Option<(&'static str, &'static str)> {
-    match tag {
-        "opsz" => Some(("AxisOpsz", "AxisOpszTip")),
-        "wght" => Some(("AxisWght", "AxisWghtTip")),
-        _ => None,
     }
 }
 

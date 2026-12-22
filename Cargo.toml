@@ -1,6 +1,6 @@
 [package]
 name = "fontlister"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 description = "FontLister: Total Commander Lister plugin (WLX) to view font files."
 publish = false
@@ -29,6 +29,11 @@ resvg = { version = "0.51", default-features = false }
 eot-parse = "1.0"
 # Text shaping (Rust port of HarfBuzz) for the shaping checks of the Coverage tab.
 harfrust = "0.16"
+# The outline panel of the Glyphs tab: curves and their exact bounds
+# (kurbo), anti-aliased drawing (tiny-skia). Both are in the plugin anyway
+# (resvg uses them).
+kurbo = "0.13"
+tiny-skia = "0.12"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

@@ -240,15 +240,17 @@ dependencies = [
 
 [[package]]
 name = "fontlister"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "embed-resource",
  "eot-parse",
  "freetype-rs",
  "harfrust",
+ "kurbo",
  "miniz_oxide 0.9.1",
  "read-fonts",
  "resvg",
+ "tiny-skia",
  "windows-sys 0.59.0",
  "wuff",
 ]

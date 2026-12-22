@@ -47,8 +47,10 @@ pub fn remove() {
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // Bit 31 of lParam: 0 = key pressed, 1 = key released.
-    if code == HC_ACTION as i32 && (lparam as u32) & 0x8000_0000 == 0 {
-        let used = std::panic::catch_unwind(|| viewer::hook_key(wparam as u16)).unwrap_or(false);
+    if code == HC_ACTION as i32 {
+        let up = (lparam as u32) & 0x8000_0000 != 0;
+        let key = wparam as u16;
+        let used = std::panic::catch_unwind(|| if up { viewer::hook_key_up(key) } else { viewer::hook_key(key) }).unwrap_or(false);
         if used {
             return 1;
         }

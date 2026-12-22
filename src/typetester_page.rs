@@ -1,6 +1,6 @@
-//! The Tester tab: a long text of several paragraphs set in the font, with
+//! The Typetester tab: a long text of several paragraphs set in the font, with
 //! every feature of the font at hand. The text: a heading of
-//! config\tester.cfg next to the plugin ([Tester] Text). On the right the
+//! config\typetester.cfg next to the plugin ([Typetester] Text). On the right the
 //! OpenType Features panel: a switch for every GSUB/GPOS feature. At the
 //! bottom the tool bar in two rows: the text button and the alignment on
 //! the left; the sliders Size, Leading, Tracking, First Line Indent, Space
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-use crate::config::{TESTER_INDENT, TESTER_LEADING, TESTER_SIZE, TESTER_SPACE, TESTER_TRACKING, TesterSettings};
+use crate::config::{TYPETESTER_INDENT, TYPETESTER_LEADING, TYPETESTER_SIZE, TYPETESTER_SPACE, TYPETESTER_TRACKING, TypetesterSettings};
 use crate::gdi::{self, Canvas, Palette, draw_text, fill, in_rect, line_height, make_font, rect, scale, text_width, with_font};
 use crate::i18n::tr;
 use crate::icons;
@@ -32,12 +32,9 @@ enum Knob {
     Tracking,
     Indent,
     Space,
-    /// An axis with a slider (opsz, wght): number in `axes`.
+    /// A variable axis: number in `axes`.
     Axis(usize),
 }
-
-/// The axes with a slider, in this order.
-const AXES: [&str; 2] = ["opsz", "wght"];
 
 /// A control of the tool bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +45,8 @@ pub enum Tool {
     Slider(usize),
     Panel,
     Reset,
+    /// Folds the tool bar to two rows, unfolds it.
+    Fold,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,12 +73,14 @@ struct Feature {
     on: bool,
 }
 
-/// An axis of a variable font: tag, minimum, default, maximum.
+/// An axis of a variable font: tag, minimum, default, maximum, the name in
+/// the font (fvar).
 struct Axis {
     tag: String,
     min: f32,
     def: f32,
     max: f32,
+    name: Option<String>,
 }
 
 /// A line set on the page: its baseline (page y) and its glyphs: number,
@@ -100,6 +101,7 @@ struct Geo {
     sliders: Vec<(Knob, RECT)>,
     panel_btn: RECT,
     reset_btn: RECT,
+    fold_btn: Option<RECT>,
     /// Left edge of the text and its width.
     left: i32,
     width: i32,
@@ -115,14 +117,14 @@ struct Fonts {
     small: HFONT,
 }
 
-pub struct TesterView {
+pub struct TypetesterView {
     glyphs: Option<Glyphs>,
     shaper: Option<FontShaper>,
     /// The face shown (entry of the face menu).
     pub face: Option<usize>,
     axes: Vec<Axis>,
     /// Every axis and its value (user units); the values the face opened
-    /// with (Alt+click and the reset button go back to them).
+    /// with (Ctrl+click and the reset button go back to them).
     coords: Vec<(String, f32)>,
     start: Vec<(String, f32)>,
     features: Vec<Feature>,
@@ -145,11 +147,14 @@ pub struct TesterView {
     pub hover: Hover,
     /// The slider being dragged (number in `Geo::sliders`).
     pub drag: Option<usize>,
+    /// The tool bar shows two rows (more rows: the fold button). A font
+    /// opens unfolded.
+    folded: bool,
 }
 
-impl Default for TesterView {
-    fn default() -> TesterView {
-        TesterView {
+impl Default for TypetesterView {
+    fn default() -> TypetesterView {
+        TypetesterView {
             glyphs: None,
             shaper: None,
             face: None,
@@ -171,6 +176,7 @@ impl Default for TesterView {
             geo: None,
             hover: Hover::None,
             drag: None,
+            folded: false,
         }
     }
 }
@@ -197,7 +203,7 @@ fn switch_h(dpi: i32) -> i32 {
     scale(28, dpi)
 }
 
-impl TesterView {
+impl TypetesterView {
     // -- data --
 
     /// Another font or face: set it again from the start.
@@ -213,7 +219,16 @@ impl TesterView {
     /// The glyphs of face `face`; `inst`: the axis values of a named
     /// instance (else the defaults).
     pub fn set_font(&mut self, mut glyphs: Glyphs, face: usize, inst: Option<&[(String, f32)]>) {
-        self.axes = glyphs.axes().into_iter().map(|(tag, min, def, max)| Axis { tag, min, def, max }).collect();
+        let names = glyphs.sfnt().map(|(d, i)| crate::font::sfnt::axis_names(&d, i)).unwrap_or_default();
+        self.axes = glyphs
+            .axes()
+            .into_iter()
+            .map(|(tag, min, def, max)| {
+                let name = names.iter().find(|(t, _)| *t == tag).map(|(_, n)| n.clone());
+                Axis { tag, min, def, max, name }
+            })
+            .collect();
+        self.folded = false;
         self.coords = self.axes.iter().map(|a| (a.tag.clone(), inst.and_then(|i| i.iter().find(|(t, _)| *t == a.tag)).map_or(a.def, |(_, v)| *v))).collect();
         self.start = self.coords.clone();
         let sfnt = glyphs.sfnt();
@@ -240,23 +255,18 @@ impl TesterView {
         }
     }
 
-    /// Headings of tester.cfg, for the menu of the text button.
+    /// Headings of typetester.cfg, for the menu of the text button.
     pub fn titles(&self) -> Vec<String> {
         self.texts.iter().map(|t| t.title.clone()).collect()
     }
 
-    fn text<'a>(&'a self, st: &TesterSettings) -> Option<&'a CfgText> {
+    fn text<'a>(&'a self, st: &TypetesterSettings) -> Option<&'a CfgText> {
         self.texts.get(st.text).or(self.texts.first())
     }
 
     /// The text chosen: its number (the first when the number is past the end).
-    pub fn current(&self, st: &TesterSettings) -> usize {
+    pub fn current(&self, st: &TypetesterSettings) -> usize {
         if st.text < self.texts.len() { st.text } else { 0 }
-    }
-
-    /// Axes with a slider: numbers in `axes`.
-    fn slider_axes(&self) -> Vec<usize> {
-        AXES.iter().filter_map(|t| self.axes.iter().position(|a| a.tag == *t)).collect()
     }
 
     // -- scrolling --
@@ -290,47 +300,53 @@ impl TesterView {
 
     /// Places for the window; `sb` = width of the scroll bar.
     #[allow(clippy::too_many_arguments)]
-    pub fn layout(&mut self, dc: HDC, client: &RECT, bar_h: i32, dpi: i32, sb: i32, st: &TesterSettings) {
+    pub fn layout(&mut self, dc: HDC, client: &RECT, bar_h: i32, dpi: i32, sb: i32, st: &TypetesterSettings) {
         let Some(f) = &self.fonts else { return };
         let (ui, small) = (f.ui, f.small);
         let p = scale(20, dpi);
         let bs = button(dpi);
         let rh = row_h(dpi);
-        // The tool bar: two rows.
-        let toolbar = rect(0, client.bottom - 2 * rh - scale(8, dpi), client.right, client.bottom);
-        let rows = [toolbar.top + scale(4, dpi), toolbar.top + scale(4, dpi) + rh];
-        let button_at = |row: usize, l: i32, r: i32| {
-            let mid = rows[row] + rh / 2;
-            rect(l, mid - bs / 2, r, mid - bs / 2 + bs)
-        };
-        // Left: the text button above the alignment.
+        let gap = scale(24, dpi);
+        let (min, max) = (scale(crate::specimen_page::SLIDER_MIN, dpi), scale(crate::specimen_page::SLIDER_MAX, dpi));
+        // Left: the text button; under it the reset button at its left
+        // edge and the alignment at its right edge.
         let title = self.text(st).map(|t| t.title.clone()).unwrap_or_default();
         let tw = with_font(dc, ui, || text_width(dc, &title)) + scale(12 + 28, dpi);
-        let text_btn = button_at(0, p, p + tw.clamp(4 * bs, scale(200, dpi)));
-        let aligns = std::array::from_fn(|i| button_at(1, p + i as i32 * bs, p + (i as i32 + 1) * bs));
-        // Right: the panel button above the reset button.
-        let panel_btn = button_at(0, client.right - p - bs, client.right - p);
-        let reset_btn = button_at(1, client.right - p - bs, client.right - p);
-        // The sliders share the room between: 2 above, 3 below; with axes
-        // Tracking goes up and the axes join the row below.
-        let axes = self.slider_axes();
-        let mut top_row = vec![Knob::Size, Knob::Leading];
-        let mut bottom_row = vec![Knob::Indent, Knob::Space];
-        if axes.is_empty() {
-            bottom_row.insert(0, Knob::Tracking);
-        } else {
-            top_row.push(Knob::Tracking);
-            bottom_row.extend(axes.iter().map(|&a| Knob::Axis(a)));
-        }
-        let gap = scale(24, dpi);
-        let (from, to) = (text_btn.right.max(aligns[3].right) + gap, panel_btn.left - gap);
+        let left_w = tw.clamp(5 * bs + scale(16, dpi), scale(200, dpi));
+        // The sliders between the left and the right buttons: 2 above, 3
+        // below; with one or two axes Tracking goes up and the axes join the
+        // row below; with more axes (or a narrow window) as many rows as
+        // they need at their smallest width.
+        let mut knobs = vec![Knob::Size, Knob::Leading, Knob::Tracking, Knob::Indent, Knob::Space];
+        knobs.extend((0..self.axes.len()).map(Knob::Axis));
+        let preferred: &[usize] = match self.axes.len() {
+            0 => &[2, 3],
+            1 => &[3, 3],
+            2 => &[3, 4],
+            _ => &[],
+        };
+        let (from, to) = (p + left_w + gap, client.right - p - bs - gap);
+        let rows = specimen::slider_rows(knobs.len(), preferred, 2, to - from, gap, min);
+        let shown = if self.folded && rows.len() > 2 { 2 } else { rows.len() };
+        let toolbar = rect(0, client.bottom - shown as i32 * rh - scale(8, dpi), client.right, client.bottom);
+        let row_top = |r: usize| toolbar.top + scale(4, dpi) + r as i32 * rh;
+        let button_at = |r: usize, l: i32| {
+            let mid = row_top(r) + rh / 2;
+            rect(l, mid - bs / 2, l + bs, mid - bs / 2 + bs)
+        };
+        let text_btn = { let b = button_at(0, p); rect(p, b.top, p + left_w, b.bottom) };
+        let reset_btn = button_at(1, p);
+        let aligns = std::array::from_fn(|i| button_at(1, p + left_w - (4 - i as i32) * bs));
+        let panel_btn = button_at(0, client.right - p - bs);
+        // At the bottom right, so that it stays under the mouse.
+        let fold_btn = (rows.len() > 2).then(|| button_at(shown - 1, client.right - p - bs));
         let mut sliders = Vec::new();
-        for (row, knobs) in [top_row, bottom_row].into_iter().enumerate() {
-            let n = knobs.len() as i32;
-            let w = ((to - from - (n - 1) * gap) / n).max(scale(60, dpi));
-            for (i, k) in knobs.into_iter().enumerate() {
-                let x = from + i as i32 * (w + gap);
-                sliders.push((k, rect(x, rows[row] + scale(4, dpi), x + w, rows[row] + rh - scale(4, dpi))));
+        let mut knobs = knobs.into_iter();
+        for (r, &count) in rows.iter().enumerate().take(shown) {
+            let w = ((to - from - (count as i32 - 1) * gap) / count as i32).clamp(min, max);
+            for i in 0..count as i32 {
+                let x = from + i * (w + gap);
+                sliders.extend(knobs.next().map(|k| (k, rect(x, row_top(r) + scale(4, dpi), x + w, row_top(r) + rh - scale(4, dpi)))));
             }
         }
         // The panel on the right.
@@ -338,7 +354,7 @@ impl TesterView {
         let panel = st.features.then(|| rect(client.right - panel_w, bar_h, client.right, toolbar.top.max(bar_h)));
         let page = rect(0, bar_h, panel.map_or(client.right, |r| r.left), toolbar.top.max(bar_h));
         let view_h = page.bottom - page.top;
-        let mut geo = Geo { page, panel, toolbar, text_btn, aligns, sliders, panel_btn, reset_btn, left: 0, width: 0, head: 0, feature_rows: Vec::new() };
+        let mut geo = Geo { page, panel, toolbar, text_btn, aligns, sliders, panel_btn, reset_btn, fold_btn, left: 0, width: 0, head: 0, feature_rows: Vec::new() };
         let pp = pad(dpi);
         for bar in [0, sb] {
             geo.left = pp;
@@ -367,7 +383,7 @@ impl TesterView {
     }
 
     /// Lines of the text for the width of `g`.
-    fn build(&mut self, dpi: i32, g: &Geo, st: &TesterSettings) {
+    fn build(&mut self, dpi: i32, g: &Geo, st: &TypetesterSettings) {
         let text = self.text(st).map(|t| t.text.clone()).unwrap_or_default();
         let font_notdef = self.font_notdef && self.notdef_ok;
         let Some(gl) = &mut self.glyphs else {
@@ -383,11 +399,13 @@ impl TesterView {
         self.px = px;
         let track = st.look.tracking as f32 / 1000.0 * px as f32;
         let indent = st.look.indent * px as f32;
-        let space = (st.look.space * px as f32).round() as i32;
-        let line_h = ((px as f32 * st.look.leading as f32 / 100.0).round() as i32).max(1);
-        let (asc, desc) = ((m.ascender as f32 * k).round() as i32, (m.descender as f32 * k).round() as i32);
+        // Line height and spaces stay fractional: rounded per line they
+        // would change only every few percent (1 % of 18 pt is 0.24 px).
+        let space = st.look.space * px as f32;
+        let line_h = (px as f32 * st.look.leading as f32 / 100.0).max(1.0);
+        let (asc, desc) = (m.ascender as f32 * k, m.descender as f32 * k);
         // Half the extra leading above the ascender, as CSS does.
-        let ascent = asc + (line_h - (asc - desc)) / 2;
+        let ascent = asc + (line_h - (asc - desc)) / 2.0;
         let missing_w = px as f32 * 0.6;
         let width = g.width as f32;
         let coords = self.coords.clone();
@@ -420,12 +438,12 @@ impl TesterView {
                     .collect()
             }),
         };
-        let mut y = scale(20, dpi);
+        let mut y = scale(20, dpi) as f32;
         self.lines = lines
             .iter()
             .map(|l| {
                 let xs = specimen::place(l, width, indent, st.look.align);
-                let set = SetLine { base: y + ascent, glyphs: l.glyphs.iter().zip(xs).map(|((gl, _), x)| (gl.id, x + gl.dx, gl.dy, gl.advance)).collect() };
+                let set = SetLine { base: (y + ascent).round() as i32, glyphs: l.glyphs.iter().zip(xs).map(|((gl, _), x)| (gl.id, x + gl.dx, gl.dy, gl.advance)).collect() };
                 y += line_h;
                 if l.last {
                     y += space;
@@ -433,7 +451,7 @@ impl TesterView {
                 set
             })
             .collect();
-        self.height = y + scale(24, dpi);
+        self.height = y.ceil() as i32 + scale(24, dpi);
     }
 
     // -- mouse --
@@ -463,6 +481,9 @@ impl TesterView {
             if in_rect(&g.reset_btn, x, y) {
                 return Hover::Tool(Tool::Reset);
             }
+            if g.fold_btn.is_some_and(|r| in_rect(&r, x, y)) {
+                return Hover::Tool(Tool::Fold);
+            }
             return Hover::None;
         }
         if !g.panel.is_some_and(|r| in_rect(&r, x, y)) {
@@ -484,28 +505,31 @@ impl TesterView {
         self.geo.as_ref()?.sliders.get(i).map(|s| s.0)
     }
 
-    pub fn tip(&self, st: &TesterSettings) -> Option<(usize, String)> {
+    pub fn tip(&self, st: &TypetesterSettings) -> Option<(usize, String)> {
         let id = |n: usize| 5 << 28 | n;
         match self.hover {
             Hover::Tool(Tool::Text) => {
                 let title = self.text(st).map(|t| t.title.clone()).unwrap_or_default();
-                Some((id(1), if title.is_empty() { tr("TesterTextTip") } else { format!("{}\n{title}", tr("TesterTextTip")) }))
+                Some((id(1), if title.is_empty() { tr("TypetesterTextTip") } else { format!("{}\n{title}", tr("TypetesterTextTip")) }))
             }
             Hover::Tool(Tool::Align(i)) => Some((id(2 + i), tr(["AlignLeft", "AlignCenter", "AlignRight", "AlignJustify"][i.min(3)]))),
             Hover::Tool(Tool::Slider(i)) => {
                 let key = match self.knob(i)? {
-                    Knob::Size => "TesterSize",
-                    Knob::Leading => "TesterLeading",
-                    Knob::Tracking => "TesterTracking",
-                    Knob::Indent => "TesterIndent",
-                    Knob::Space => "TesterSpaceAfter",
-                    Knob::Axis(a) if self.axes.get(a)?.tag == "opsz" => "AxisOpszTip",
-                    Knob::Axis(_) => "AxisWghtTip",
+                    Knob::Size => "TypetesterSize",
+                    Knob::Leading => "TypetesterLeading",
+                    Knob::Tracking => "TypetesterTracking",
+                    Knob::Indent => "TypetesterIndent",
+                    Knob::Space => "TypetesterSpaceAfter",
+                    Knob::Axis(a) => {
+                        let ax = self.axes.get(a)?;
+                        return Some((id(100 + i), specimen::axis_tip(&ax.tag, ax.name.as_deref())));
+                    }
                 };
                 Some((id(8 + i), tr(key)))
             }
             Hover::Tool(Tool::Panel) => Some((id(20 + st.features as usize), tr(if st.features { "HideFeatures" } else { "ShowFeatures" }))),
-            Hover::Tool(Tool::Reset) => Some((id(22), tr("TesterReset"))),
+            Hover::Tool(Tool::Reset) => Some((id(22), tr("TypetesterReset"))),
+            Hover::Tool(Tool::Fold) => Some((id(24 + self.folded as usize), tr(if self.folded { "ExpandBar" } else { "CollapseBar" }))),
             Hover::Feature(i) => self.features.get(i).map(|f| {
                 let mut t = f.tag.clone();
                 for part in [Some(&f.what).filter(|w| !w.is_empty()), f.name.as_ref()].into_iter().flatten() {
@@ -517,8 +541,8 @@ impl TesterView {
         }
     }
 
-    /// A click; `alt`: Alt+click, a slider goes back to its factory value.
-    pub fn click(&mut self, st: &mut TesterSettings, dpi: i32, x: i32, y: i32, alt: bool) -> Action {
+    /// A click; `ctrl`: Ctrl+click, a slider goes back to its factory value.
+    pub fn click(&mut self, st: &mut TypetesterSettings, dpi: i32, x: i32, y: i32, ctrl: bool) -> Action {
         match self.hover_at(x, y) {
             Hover::Tool(Tool::Text) => match &self.geo {
                 Some(g) => Action::TextMenu { at: g.text_btn },
@@ -528,7 +552,7 @@ impl TesterView {
                 st.look.align = Align::ALL[i.min(3)];
                 Action::Relayout
             }
-            Hover::Tool(Tool::Slider(i)) if alt => {
+            Hover::Tool(Tool::Slider(i)) if ctrl => {
                 if let Some(k) = self.knob(i) {
                     self.reset_knob(st, k);
                 }
@@ -547,6 +571,10 @@ impl TesterView {
                 self.reset_all(st);
                 Action::Relayout
             }
+            Hover::Tool(Tool::Fold) => {
+                self.folded = !self.folded;
+                Action::Relayout
+            }
             Hover::Feature(i) => {
                 if let Some(f) = self.features.get_mut(i) {
                     f.on = !f.on;
@@ -558,9 +586,9 @@ impl TesterView {
         }
     }
 
-    /// A slider at its factory value: [Tester] of the ini file; an axis at
+    /// A slider at its factory value: [Typetester] of the ini file; an axis at
     /// the value the face opened with.
-    fn reset_knob(&mut self, st: &mut TesterSettings, k: Knob) {
+    fn reset_knob(&mut self, st: &mut TypetesterSettings, k: Knob) {
         let (l, d) = (&mut st.look, st.default);
         match k {
             Knob::Size => l.size = d.size,
@@ -579,7 +607,7 @@ impl TesterView {
 
     /// The reset button: the alignment and every slider at their factory
     /// values, the features as HarfBuzz sets them by default.
-    fn reset_all(&mut self, st: &mut TesterSettings) {
+    fn reset_all(&mut self, st: &mut TypetesterSettings) {
         st.look = st.default;
         for f in &mut self.features {
             f.on = crate::shaping::on_by_default(&f.tag);
@@ -594,16 +622,16 @@ impl TesterView {
     }
 
     /// Value of a slider: (now, minimum, maximum, step).
-    fn knob_range(&self, st: &TesterSettings, k: Knob) -> Option<(f32, f32, f32, f32)> {
+    fn knob_range(&self, st: &TypetesterSettings, k: Knob) -> Option<(f32, f32, f32, f32)> {
         let l = &st.look;
         let int = |v: i32, (lo, hi, _): (i32, i32, i32), step: f32| (v as f32, lo as f32, hi as f32, step);
         let em = |v: f32, (lo, hi, _): (f32, f32, f32)| (v, lo, hi, 0.1);
         Some(match k {
-            Knob::Size => int(l.size, TESTER_SIZE, 1.0),
-            Knob::Leading => int(l.leading, TESTER_LEADING, 1.0),
-            Knob::Tracking => int(l.tracking, TESTER_TRACKING, 1.0),
-            Knob::Indent => em(l.indent, TESTER_INDENT),
-            Knob::Space => em(l.space, TESTER_SPACE),
+            Knob::Size => int(l.size, TYPETESTER_SIZE, 1.0),
+            Knob::Leading => int(l.leading, TYPETESTER_LEADING, 1.0),
+            Knob::Tracking => int(l.tracking, TYPETESTER_TRACKING, 1.0),
+            Knob::Indent => em(l.indent, TYPETESTER_INDENT),
+            Knob::Space => em(l.space, TYPETESTER_SPACE),
             Knob::Axis(a) => {
                 let ax = self.axes.get(a)?;
                 (self.axis_value(a), ax.min, ax.max, Self::axis_step(ax))
@@ -611,7 +639,7 @@ impl TesterView {
         })
     }
 
-    fn set_knob(&mut self, st: &mut TesterSettings, k: Knob, v: f32) -> bool {
+    fn set_knob(&mut self, st: &mut TypetesterSettings, k: Knob, v: f32) -> bool {
         if let Knob::Axis(a) = k {
             return self.set_axis(a, v);
         }
@@ -656,16 +684,17 @@ impl TesterView {
     }
 
     /// Dragging to mouse x. True: a value changed.
-    pub fn drag_to(&mut self, st: &mut TesterSettings, dpi: i32, x: i32) -> bool {
+    pub fn drag_to(&mut self, st: &mut TypetesterSettings, dpi: i32, x: i32) -> bool {
         let Some(i) = self.drag else { return false };
         let Some((k, r)) = self.geo.as_ref().and_then(|g| g.sliders.get(i)).copied() else { return false };
         let Some((_, lo, hi, _)) = self.knob_range(st, k) else { return false };
-        self.set_knob(st, k, lo + widgets::icon_slider_t(&r, dpi, x) * (hi - lo))
+        let t = if matches!(k, Knob::Axis(_)) { widgets::slider_t(&r, dpi, x) } else { widgets::icon_slider_t(&r, dpi, x) };
+        self.set_knob(st, k, lo + t * (hi - lo))
     }
 
     /// The wheel at (x, y): Some(true) a value changed (lay out again),
     /// Some(false) the panel scrolled (draw again), None: scroll the page.
-    pub fn wheel(&mut self, st: &mut TesterSettings, x: i32, y: i32, notches: i32, dpi: i32) -> Option<bool> {
+    pub fn wheel(&mut self, st: &mut TypetesterSettings, x: i32, y: i32, notches: i32, dpi: i32) -> Option<bool> {
         let g = self.geo.clone()?;
         if let Some((k, _)) = g.sliders.iter().find(|(_, r)| in_rect(r, x, y)) {
             let (v, _, _, step) = self.knob_range(st, *k)?;
@@ -679,7 +708,7 @@ impl TesterView {
 
     // -- drawing --
 
-    pub fn paint(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, st: &TesterSettings) {
+    pub fn paint(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, st: &TypetesterSettings) {
         let (Some(g), Some(f)) = (self.geo.clone(), &self.fonts) else { return };
         let (ui, bold, small) = (f.ui, f.bold, f.small);
         // The text.
@@ -808,17 +837,33 @@ impl TesterView {
             fill(dc, &g.panel_btn, pal.hover);
         }
         icons_to_draw.push((if st.features { icons::PANEL_RIGHT_CLOSE } else { icons::PANEL_RIGHT_OPEN }, g.panel_btn, if hot || st.features { pal.text } else { pal.dim }));
+        // Reset: red under the mouse, it cannot be undone.
         let hot = self.hover == Hover::Tool(Tool::Reset);
         if hot {
             fill(dc, &g.reset_btn, pal.hover);
         }
-        icons_to_draw.push((icons::RESTART, g.reset_btn, if hot { pal.text } else { pal.dim }));
+        icons_to_draw.push((icons::RESTART, g.reset_btn, if hot { pal.danger } else { pal.dim }));
+        if let Some(r) = g.fold_btn {
+            let hot = self.hover == Hover::Tool(Tool::Fold);
+            if hot {
+                fill(dc, &r, pal.hover);
+            }
+            icons_to_draw.push((if self.folded { icons::SQUARE_CHEVRON_UP } else { icons::SQUARE_CHEVRON_DOWN }, r, if hot { pal.text } else { pal.dim }));
+        }
         gdi::flush();
         for (shape, r, c) in icons_to_draw {
             widgets::icon(canvas, shape, &r, scale(18, dpi), c, &tb);
         }
         for (i, (k, r)) in g.sliders.iter().enumerate() {
             let Some((v, lo, hi, _)) = self.knob_range(st, *k) else { continue };
+            let hot = self.hover == Hover::Tool(Tool::Slider(i)) || self.drag == Some(i);
+            let t = (v - lo) / (hi - lo).max(f32::EPSILON);
+            // Variable axes: a label, not an icon (fonts have up to a dozen).
+            if let Knob::Axis(a) = k {
+                let ax = &self.axes[*a];
+                widgets::slider(dc, canvas, small, pal, dpi, r, &specimen::axis_label(&ax.tag), &crate::font::labels::num(v as f64), t, hot);
+                continue;
+            }
             let (shape, value) = match k {
                 Knob::Size => (icons::SIZE, format!("{} pt", v as i32)),
                 Knob::Leading => (icons::LINE_HEIGHT, format!("{} %", v as i32)),
@@ -826,20 +871,19 @@ impl TesterView {
                 Knob::Tracking => (icons::LETTER_SPACING, format!("{}", v as i32).replace('-', "\u{2212}")),
                 Knob::Indent => (icons::INDENT, format!("{} em", crate::config::ems_text(v))),
                 Knob::Space => (icons::SPACE_AFTER, format!("{} em", crate::config::ems_text(v))),
-                Knob::Axis(a) => (if self.axes[*a].tag == "opsz" { icons::OPTICAL_SIZE } else { icons::WEIGHT }, crate::font::labels::num(v as f64)),
+                Knob::Axis(_) => continue,
             };
-            let hot = self.hover == Hover::Tool(Tool::Slider(i)) || self.drag == Some(i);
-            widgets::icon_slider(dc, canvas, small, pal, dpi, r, shape, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
+            widgets::icon_slider(dc, canvas, small, pal, dpi, r, shape, &value, t, hot);
         }
     }
 
     /// The tab as text: for Copy.
-    pub fn to_text(&self, st: &TesterSettings) -> String {
+    pub fn to_text(&self, st: &TypetesterSettings) -> String {
         self.text(st).map(|t| format!("{}\n\n{}\n", t.title, t.text)).unwrap_or_default()
     }
 }
 
 /// A text size changed by `by` points, within the limits.
 pub fn sized(v: i32, by: i32) -> i32 {
-    (v + by).clamp(TESTER_SIZE.0, TESTER_SIZE.1)
+    (v + by).clamp(TYPETESTER_SIZE.0, TYPETESTER_SIZE.1)
 }

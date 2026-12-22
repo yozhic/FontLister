@@ -1,10 +1,10 @@
 //! Icons from Lucide (https://lucide.dev): chevron-down, chevron-up,
 //! chevron-right, x, funnel, panel-top, check, circle-check, triangle-alert,
 //! plus, trash-2, text-align-start, text-align-center, text-align-end,
-//! text-align-justify, a-large-small, list-chevrons-up-down,
-//! move-horizontal, list-indent-increase, between-horizontal-end,
-//! panel-right-open, panel-right-close, line-height, letter-spacing,
-//! chevrons-left-right-ellipsis, weight-tilde, list-restart.
+//! text-align-justify, a-large-small, list-indent-increase,
+//! between-horizontal-end, panel-right-open, panel-right-close,
+//! line-height, letter-spacing, list-restart, square-chevron-down,
+//! square-chevron-up.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -170,17 +170,6 @@ pub const SIZE: Icon = &[
     &[(2.0, 16.0), (6.039, 6.31), (6.5, 5.95), (6.962, 6.31), (11.0, 16.0)],
     &[(3.304, 13.0), (9.696, 13.0)],
 ];
-/// list-chevrons-up-down: `<path d="M3 5h8"/><path d="M3 12h8"/><path d="M3
-/// 19h8"/><path d="m15 8 3-3 3 3"/><path d="m15 16 3 3 3-3"/>`
-pub const LEADING: Icon = &[
-    &[(3.0, 5.0), (11.0, 5.0)],
-    &[(3.0, 12.0), (11.0, 12.0)],
-    &[(3.0, 19.0), (11.0, 19.0)],
-    &[(15.0, 8.0), (18.0, 5.0), (21.0, 8.0)],
-    &[(15.0, 16.0), (18.0, 19.0), (21.0, 16.0)],
-];
-/// move-horizontal: `<path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/>`
-pub const TRACKING: Icon = &[&[(18.0, 8.0), (22.0, 12.0), (18.0, 16.0)], &[(2.0, 12.0), (22.0, 12.0)], &[(6.0, 8.0), (2.0, 12.0), (6.0, 16.0)]];
 /// list-indent-increase: `<path d="M21 5H11"/><path d="M21 12H11"/><path
 /// d="M21 19H11"/><path d="m3 8 4 4-4 4"/>`
 pub const INDENT: Icon = &[&[(21.0, 5.0), (11.0, 5.0)], &[(21.0, 12.0), (11.0, 12.0)], &[(21.0, 19.0), (11.0, 19.0)], &[(3.0, 8.0), (7.0, 12.0), (3.0, 16.0)]];
@@ -196,6 +185,10 @@ pub const SPACE_AFTER: Icon = &[
 /// rx="2"/><path d="M15 3v18"/>`; the corners (radius 2) as two segments.
 const PANEL_FRAME: &[(f32, f32)] =
     &[(5.0, 3.0), (19.0, 3.0), (20.41, 3.59), (21.0, 5.0), (21.0, 19.0), (20.41, 20.41), (19.0, 21.0), (5.0, 21.0), (3.59, 20.41), (3.0, 19.0), (3.0, 5.0), (3.59, 3.59), (5.0, 3.0)];
+/// square-chevron-down: the frame (as panel-right) and `<path d="m16 10-4 4-4-4"/>`
+pub const SQUARE_CHEVRON_DOWN: Icon = &[PANEL_FRAME, &[(16.0, 10.0), (12.0, 14.0), (8.0, 10.0)]];
+/// square-chevron-up: the frame and `<path d="m8 14 4-4 4 4"/>`
+pub const SQUARE_CHEVRON_UP: Icon = &[PANEL_FRAME, &[(8.0, 14.0), (12.0, 10.0), (16.0, 14.0)]];
 /// panel-right-open: the frame and `<path d="m10 15-3-3 3-3"/>`
 pub const PANEL_RIGHT_OPEN: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(10.0, 15.0), (7.0, 12.0), (10.0, 9.0)]];
 /// panel-right-close: the frame and `<path d="m8 9 3 3-3 3"/>`
@@ -216,23 +209,6 @@ pub const LETTER_SPACING: Icon = &[
     &[(21.0, 3.0), (21.0, 21.0)],
     &[(3.0, 3.0), (3.0, 21.0)],
     &[(8.0, 16.0), (11.45, 8.35), (12.0, 8.0), (12.55, 8.35), (16.0, 16.0)],
-];
-/// chevrons-left-right-ellipsis: `<path d="M12 12h.01"/><path d="M16 12h.01"/>
-/// <path d="m17 7 5 5-5 5"/><path d="m7 7-5 5 5 5"/><path d="M8 12h.01"/>`
-pub const OPTICAL_SIZE: Icon = &[
-    &[(12.0, 12.0), (12.01, 12.0)],
-    &[(16.0, 12.0), (16.01, 12.0)],
-    &[(17.0, 7.0), (22.0, 12.0), (17.0, 17.0)],
-    &[(7.0, 7.0), (2.0, 12.0), (7.0, 17.0)],
-    &[(8.0, 12.0), (8.01, 12.0)],
-];
-/// weight-tilde: `<path d="M6.5 8a2 2 0 0 0-1.906 1.46L2.1 18.5A2 2 0 0 0 4 21h16a2
-/// 2 0 0 0 1.925-2.54L19.4 9.5A2 2 0 0 0 17.48 8z"/><path d="M7.999 15a2.5 2.5 0
-/// 0 1 4 0 2.5 2.5 0 0 0 4 0"/><circle cx="12" cy="5" r="3"/>`; arcs as segments.
-pub const WEIGHT: Icon = &[
-    &[(6.5, 8.0), (6.18, 8.03), (5.87, 8.11), (5.57, 8.24), (5.3, 8.41), (5.06, 8.63), (4.86, 8.88), (4.71, 9.16), (4.59, 9.46), (2.1, 18.5), (2.04, 18.95), (2.08, 19.39), (2.21, 19.82), (2.44, 20.21), (2.76, 20.54), (3.13, 20.78), (3.55, 20.94), (4.0, 21.0), (20.0, 21.0), (20.46, 20.95), (20.89, 20.79), (21.28, 20.54), (21.59, 20.21), (21.83, 19.81), (21.96, 19.37), (22.0, 18.91), (21.93, 18.46), (19.4, 9.5), (19.29, 9.19), (19.14, 8.9), (18.94, 8.65), (18.69, 8.42), (18.42, 8.24), (18.12, 8.11), (17.81, 8.03), (17.48, 8.0), (6.5, 8.0)],
-    &[(8.0, 15.0), (8.31, 14.66), (8.68, 14.38), (9.09, 14.17), (9.54, 14.04), (10.0, 14.0), (10.46, 14.04), (10.91, 14.17), (11.32, 14.38), (11.69, 14.66), (12.0, 15.0), (12.31, 15.34), (12.68, 15.62), (13.09, 15.83), (13.54, 15.96), (14.0, 16.0), (14.46, 15.96), (14.91, 15.83), (15.32, 15.62), (15.69, 15.34), (16.0, 15.0)],
-    &[(15.0, 5.0), (14.9, 5.78), (14.6, 6.5), (14.12, 7.12), (13.5, 7.6), (12.78, 7.9), (12.0, 8.0), (11.22, 7.9), (10.5, 7.6), (9.88, 7.12), (9.4, 6.5), (9.1, 5.78), (9.0, 5.0), (9.1, 4.22), (9.4, 3.5), (9.88, 2.88), (10.5, 2.4), (11.22, 2.1), (12.0, 2.0), (12.78, 2.1), (13.5, 2.4), (14.12, 2.88), (14.6, 3.5), (14.9, 4.22), (15.0, 5.0)],
 ];
 /// list-restart: `<path d="M21 5H3"/><path d="M7 12H3"/><path d="M7 19H3"/><path
 /// d="M12 18a5 5 0 0 0 9-3 4.5 4.5 0 0 0-4.5-4.5c-1.33 0-2.54.54-3.41 1.41L11

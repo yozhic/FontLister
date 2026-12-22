@@ -13,14 +13,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TESTER, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TYPETESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TYPETESTER, TABS, UiTheme};
 use crate::specimen_page::{self, SpecimenView};
-use crate::tester_page::{self, TesterView};
+use crate::typetester_page::{self, TypetesterView};
 use crate::coverage_page::{self, Action, CoverageView, PageFonts};
 use crate::font::{self, FontFile, model::InfoDoc};
 use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
 use crate::i18n::{tr, trf};
 use crate::glyphs_page::{self, GHover, GlyphsView};
+use crate::outline_panel::{OutlinePanel, Shown};
 use crate::info_page::{self, Ctx, FoldKey, Fonts, HoverAt, Layout};
 use std::collections::HashSet;
 use crate::ini::{self, Store};
@@ -39,7 +40,7 @@ const CMD_COPY_ALL: usize = 4;
 const CMD_OPEN_LINK: usize = 5;
 const CMD_COPY_SUBSECTION: usize = 6;
 const CMD_FACE_BASE: usize = 1000;
-/// Lines of the menu of a Specimen row; texts of the Tester.
+/// Lines of the menu of a Specimen row; texts of the Typetester.
 const CMD_ROW_BASE: usize = 20000;
 const CMD_TEXT_BASE: usize = 30000;
 /// The EDIT control of the TOC filter (Glyphs tab).
@@ -109,7 +110,9 @@ struct Viewer {
     /// Coverage tab state.
     cv: CoverageView,
     sv: SpecimenView,
-    tv: TesterView,
+    tv: TypetesterView,
+    /// The outline panel of the Glyphs tab.
+    op: OutlinePanel,
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
@@ -364,7 +367,8 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         gv: GlyphsView::new(0),
         cv: CoverageView::default(),
         sv: SpecimenView::default(),
-        tv: TesterView::default(),
+        tv: TypetesterView::default(),
+        op: OutlinePanel::default(),
         ui_face: String::new(),
         ui_h: 0,
     });
@@ -372,6 +376,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     unsafe { set_ptr(hwnd, p) };
     let v = unsafe { &mut *p };
     v.cv.animate = gdi::animations_on();
+    v.op.animate = v.cv.animate;
     v.face_names = v.file.face_names();
     v.make_fonts();
     v.apply_scrollbar_theme();
@@ -385,8 +390,8 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     if v.tab == TAB_SPECIMEN {
         v.ensure_specimen();
     }
-    if v.tab == TAB_TESTER {
-        v.ensure_tester();
+    if v.tab == TAB_TYPETESTER {
+        v.ensure_typetester();
     }
     Some(hwnd)
 }
@@ -444,6 +449,20 @@ pub fn hook_key(vk: u16) -> bool {
     if vk == VK_ESCAPE && !ctrl && !alt && !shift {
         return v.on_escape(focus);
     }
+    // Glyphs: Enter opens the outline panel; Space held fills the glyph.
+    if v.tab == TAB_GLYPHS && focus == v.hwnd && !ctrl && !alt {
+        if vk == VK_RETURN && !shift && !v.op.is_open() && v.gv.sel.is_some() {
+            v.open_outline();
+            return true;
+        }
+        if vk == VK_SPACE && v.op.is_open() {
+            if !v.op.solid {
+                v.op.solid = true;
+                v.invalidate();
+            }
+            return true;
+        }
+    }
     if !ctrl || alt {
         return false;
     }
@@ -468,14 +487,27 @@ pub fn hook_key(vk: u16) -> bool {
             v.specimen_zoom(by, pt.y);
             true
         }
-        // Tester: the same keys, the size of the text.
-        0xBB | 0xBD | 0x6B | 0x6D | 0x30 | 0x60 if v.tab == TAB_TESTER => {
+        // The outline panel: zoom.
+        0xBB | 0xBD | 0x6B | 0x6D | 0x30 | 0x60 if v.tab == TAB_GLYPHS && v.op.is_open() => {
+            v.op.zoom(
+                match vk {
+                    0xBB | 0x6B => Some(1),
+                    0xBD | 0x6D => Some(-1),
+                    _ => None,
+                },
+                None,
+            );
+            v.invalidate();
+            true
+        }
+        // Typetester: the same keys, the size of the text.
+        0xBB | 0xBD | 0x6B | 0x6D | 0x30 | 0x60 if v.tab == TAB_TYPETESTER => {
             let by = match vk {
                 0xBB | 0x6B => Some(2),
                 0xBD | 0x6D => Some(-2),
                 _ => None,
             };
-            v.tester_zoom(by);
+            v.typetester_zoom(by);
             true
         }
         VK_NEXT | VK_PRIOR if v.file.face_count() > 1 => {
@@ -486,6 +518,21 @@ pub fn hook_key(vk: u16) -> bool {
         }
         _ => false,
     }
+}
+
+/// Keyboard hook, a key released: Space ends the solid fill of the outline panel.
+pub fn hook_key_up(vk: u16) -> bool {
+    if vk != VK_SPACE {
+        return false;
+    }
+    let focus = unsafe { GetFocus() };
+    let Some(v) = viewer_of(focus) else { return false };
+    if v.op.solid {
+        v.op.solid = false;
+        v.invalidate();
+        return true;
+    }
+    false
 }
 
 pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
@@ -574,7 +621,7 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
             let text = match v.tab {
                 TAB_COVERAGE => v.cv.to_text(&v.doc.title),
                 TAB_SPECIMEN => v.sv.to_text(&v.settings.specimen),
-                TAB_TESTER => v.tv.to_text(&v.settings.tester),
+                TAB_TYPETESTER => v.tv.to_text(&v.settings.typetester),
                 _ => v.info_text(),
             };
             gdi::set_clipboard(v.hwnd, &text);
@@ -628,6 +675,7 @@ impl Viewer {
         self.cv.make_fonts(&face, h, self.dpi);
         self.sv.make_fonts(&self.settings.specimen, &face, h, self.dpi);
         self.tv.make_fonts(&face, h);
+        self.op.make_fonts(&face, h);
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -684,7 +732,7 @@ impl Viewer {
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
-            TAB_TESTER => self.tv.page_rect().map(|r| (r, self.tv.height(), self.tv.top)),
+            TAB_TYPETESTER => self.tv.page_rect().map(|r| (r, self.tv.height(), self.tv.top)),
             _ => None,
         }
     }
@@ -775,8 +823,8 @@ impl Viewer {
         if self.tab == TAB_SPECIMEN {
             self.layout_specimen();
         }
-        if self.tab == TAB_TESTER {
-            self.layout_tester();
+        if self.tab == TAB_TYPETESTER {
+            self.layout_typetester();
         }
         self.update_scrollbar();
         self.invalidate();
@@ -805,7 +853,7 @@ impl Viewer {
             TAB_GLYPHS => self.gv.top = top,
             TAB_COVERAGE => self.cv.set_top(top),
             TAB_SPECIMEN => self.sv.top = top,
-            TAB_TESTER => self.tv.top = top,
+            TAB_TYPETESTER => self.tv.top = top,
             _ => self.top = top,
         }
     }
@@ -1056,6 +1104,7 @@ impl Viewer {
         self.gv.toc_top = 0;
         self.gv.toc_height = 0;
         self.cv.reset();
+        self.op.reset();
         self.sv.reset();
         self.tv.reset();
         if self.tab == TAB_GLYPHS {
@@ -1067,8 +1116,8 @@ impl Viewer {
         if self.tab == TAB_SPECIMEN {
             self.ensure_specimen();
         }
-        if self.tab == TAB_TESTER {
-            self.ensure_tester();
+        if self.tab == TAB_TYPETESTER {
+            self.ensure_typetester();
         }
     }
 
@@ -1081,6 +1130,12 @@ impl Viewer {
             } else {
                 unsafe { SetFocus(self.hwnd) };
             }
+            return true;
+        }
+        if self.tab == TAB_GLYPHS && self.op.close() {
+            self.hide_tip();
+            self.start_anim();
+            self.invalidate();
             return true;
         }
         if self.tab == TAB_COVERAGE && self.cv.close_panel() {
@@ -1182,7 +1237,7 @@ impl Viewer {
     }
 
     fn specimen_click(&mut self, x: i32, y: i32) {
-        match self.sv.click(&mut self.settings.specimen, self.dpi, x, y, alt_down()) {
+        match self.sv.click(&mut self.settings.specimen, self.dpi, x, y, ctrl_down()) {
             specimen_page::Action::None => {}
             specimen_page::Action::Relayout => {
                 if self.sv.drag.is_some() {
@@ -1221,25 +1276,25 @@ impl Viewer {
         }
     }
 
-    // -- Tester tab --
+    // -- Typetester tab --
 
-    fn ensure_tester(&mut self) {
+    fn ensure_typetester(&mut self) {
         let dir = ini::plugin_dir().map(|d| d.join("config"));
-        let text = dir.and_then(|d| std::fs::read_to_string(d.join("tester.cfg")).ok()).unwrap_or_else(|| crate::specimen::TESTER_DEFAULT.into());
+        let text = dir.and_then(|d| std::fs::read_to_string(d.join("typetester.cfg")).ok()).unwrap_or_else(|| crate::specimen::TYPETESTER_DEFAULT.into());
         self.tv.set_texts(crate::specimen::cfg_texts(&text));
         if self.tv.face != Some(self.face) {
             let g = crate::render::Glyphs::of(&self.file, self.face);
             let inst = self.file.slot(self.face).and_then(|s| s.inst.as_ref()).map(|i| i.coords.clone());
             self.tv.set_font(g, self.face, inst.as_deref());
         }
-        self.layout_tester();
+        self.layout_typetester();
     }
 
-    fn layout_tester(&mut self) {
+    fn layout_typetester(&mut self) {
         let (c, sb) = (self.client(), self.sb_width());
         self.tv.font_notdef = self.settings.specimen.notdef == crate::config::NotDef::Font;
         let dc = unsafe { GetDC(self.hwnd) };
-        let st = self.settings.tester.clone();
+        let st = self.settings.typetester.clone();
         self.tv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
         unsafe { ReleaseDC(self.hwnd, dc) };
         self.update_scrollbar();
@@ -1247,32 +1302,32 @@ impl Viewer {
     }
 
     /// Ctrl+wheel, Ctrl+plus/minus (`by` points) and Ctrl+0 (None): the size
-    /// of the Tester text.
-    fn tester_zoom(&mut self, by: Option<i32>) {
-        let t = &mut self.settings.tester;
+    /// of the Typetester text.
+    fn typetester_zoom(&mut self, by: Option<i32>) {
+        let t = &mut self.settings.typetester;
         let default = t.default.size;
         let v = &mut t.look.size;
-        let new = by.map_or(default, |b| tester_page::sized(*v, b));
+        let new = by.map_or(default, |b| typetester_page::sized(*v, b));
         if new != *v {
             *v = new;
-            self.layout_tester();
+            self.layout_typetester();
         }
     }
 
-    fn tester_click(&mut self, x: i32, y: i32) {
-        match self.tv.click(&mut self.settings.tester, self.dpi, x, y, alt_down()) {
-            tester_page::Action::None => {}
-            tester_page::Action::Relayout => {
+    fn typetester_click(&mut self, x: i32, y: i32) {
+        match self.tv.click(&mut self.settings.typetester, self.dpi, x, y, ctrl_down()) {
+            typetester_page::Action::None => {}
+            typetester_page::Action::Relayout => {
                 if self.tv.drag.is_some() {
                     unsafe { SetCapture(self.hwnd) };
                 }
                 self.hide_tip();
-                self.layout_tester();
+                self.layout_typetester();
             }
-            tester_page::Action::TextMenu { at } => {
+            typetester_page::Action::TextMenu { at } => {
                 self.hide_tip();
                 let titles = self.tv.titles();
-                let current = self.tv.current(&self.settings.tester);
+                let current = self.tv.current(&self.settings.typetester);
                 let chosen = unsafe {
                     let menu = CreatePopupMenu();
                     for (i, t) in titles.iter().enumerate() {
@@ -1288,9 +1343,9 @@ impl Viewer {
                     (cmd as usize).checked_sub(CMD_TEXT_BASE)
                 };
                 if let Some(i) = chosen.filter(|&i| i != current) {
-                    self.settings.tester.text = i;
+                    self.settings.typetester.text = i;
                     self.tv.top = 0;
-                    self.layout_tester();
+                    self.layout_typetester();
                 }
             }
         }
@@ -1319,7 +1374,7 @@ impl Viewer {
 
     /// The language panel opens or closes: redraw until it is done.
     fn start_anim(&mut self) {
-        if self.cv.animating() {
+        if self.cv.animating() || self.op.animating() {
             unsafe { SetTimer(self.hwnd, TIMER_ANIM, 15, None) };
         }
     }
@@ -1399,8 +1454,33 @@ impl Viewer {
             self.gv.build(dc, &self.settings, &self.doc.title, full - self.sb_width(), self.dpi);
         }
         unsafe { ReleaseDC(self.hwnd, dc) };
+        let c = self.client();
+        self.op.layout(&c, self.bar_h, g.toolbar.top, self.dpi);
         self.update_scrollbar();
         self.invalidate();
+    }
+
+    /// The glyph of the outline panel: the selected one.
+    fn shown_glyph(&self) -> Shown {
+        let gl = self.gv.glyphs.as_ref();
+        match self.gv.sel {
+            Some(glyphs_page::Sel::Cp(c)) => {
+                let name = crate::unicode::ucd().title_name(c).filter(|n| !n.trim().is_empty());
+                Shown { title: name.unwrap_or_else(|| format!("U+{c:04X}")), gid: gl.and_then(|g| g.gid(c)) }
+            }
+            Some(glyphs_page::Sel::Gid(g)) => Shown { title: gl.and_then(|gl| gl.glyph_name(g)).unwrap_or_else(|| format!("#{g}")), gid: Some(g) },
+            None => Shown { title: String::new(), gid: None },
+        }
+    }
+
+    /// Open the outline panel for the selected glyph.
+    fn open_outline(&mut self) {
+        if self.tab == TAB_GLYPHS && self.gv.sel.is_some() && !self.op.is_open() {
+            self.hide_tip();
+            self.op.open();
+            self.start_anim();
+            self.invalidate();
+        }
     }
 
     /// Scroll so that the selected cell is visible.
@@ -1445,8 +1525,8 @@ impl Viewer {
             if tab == TAB_SPECIMEN {
                 self.ensure_specimen();
             }
-            if tab == TAB_TESTER {
-                self.ensure_tester();
+            if tab == TAB_TYPETESTER {
+                self.ensure_typetester();
             }
             self.hide_tip();
             self.update_scrollbar();
@@ -1537,22 +1617,22 @@ impl Viewer {
         if sp.custom_size != osp.custom_size {
             self.store.set(SEC_CACHE, "CustomTextSize", &sp.custom_size.to_string());
         }
-        let (t, ot) = (&self.settings.tester, &old.tester);
+        let (t, ot) = (&self.settings.typetester, &old.typetester);
         if t.text != ot.text {
-            self.store.set(SEC_TESTER, "Text", &(t.text + 1).to_string());
+            self.store.set(SEC_TYPETESTER, "Text", &(t.text + 1).to_string());
         }
         let (features, features_was) = (t.features, ot.features);
         let (t, ot) = (&t.look, &ot.look);
-        let tester = [
-            ("TesterAlign", t.align != ot.align, t.align.name().to_string()),
-            ("TesterSize", t.size != ot.size, t.size.to_string()),
-            ("TesterLeading", t.leading != ot.leading, t.leading.to_string()),
-            ("TesterTracking", t.tracking != ot.tracking, t.tracking.to_string()),
-            ("TesterIndent", t.indent != ot.indent, crate::config::ems_text(t.indent)),
-            ("TesterSpaceAfter", t.space != ot.space, crate::config::ems_text(t.space)),
-            ("TesterFeatures", features != features_was, b(features).to_string()),
+        let typetester = [
+            ("TypetesterAlign", t.align != ot.align, t.align.name().to_string()),
+            ("TypetesterSize", t.size != ot.size, t.size.to_string()),
+            ("TypetesterLeading", t.leading != ot.leading, t.leading.to_string()),
+            ("TypetesterTracking", t.tracking != ot.tracking, t.tracking.to_string()),
+            ("TypetesterIndent", t.indent != ot.indent, crate::config::ems_text(t.indent)),
+            ("TypetesterSpaceAfter", t.space != ot.space, crate::config::ems_text(t.space)),
+            ("TypetesterFeatures", features != features_was, b(features).to_string()),
         ];
-        for (k, changed, v) in tester {
+        for (k, changed, v) in typetester {
             if changed {
                 self.store.set(SEC_CACHE, k, &v);
             }
@@ -1613,6 +1693,10 @@ impl Viewer {
                     let title = self.doc.title.clone();
                     let toc_sb = self.toc_sb_width();
                     self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title, toc_sb);
+                    if self.op.is_open() || self.op.animating() {
+                        let shown = self.shown_glyph();
+                        self.op.paint(mem, canvas, &self.pal, self.dpi, self.gv.glyphs.as_mut(), &shown, geo.toolbar.top);
+                    }
                 }
                 TAB_COVERAGE => {
                     let f = self.page_fonts();
@@ -1624,8 +1708,8 @@ impl Viewer {
                     let st = self.settings.specimen.clone();
                     self.sv.paint(mem, canvas, &self.pal, self.dark, self.dpi, &st, &c);
                 }
-                TAB_TESTER => {
-                    let st = self.settings.tester.clone();
+                TAB_TYPETESTER => {
+                    let st = self.settings.typetester.clone();
                     self.tv.paint(mem, canvas, &self.pal, self.dpi, &st);
                 }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
@@ -1798,7 +1882,8 @@ impl Viewer {
 
     fn on_timer(&mut self, id: usize) {
         if id == TIMER_ANIM {
-            if !self.cv.tick() {
+            let (a, b) = (self.cv.tick(), self.op.tick());
+            if !a && !b {
                 unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
             }
             self.invalidate();
@@ -1843,10 +1928,10 @@ impl Viewer {
             }
             self.show_tip(self.sv.tip());
         }
-        if self.tab == TAB_TESTER {
+        if self.tab == TAB_TYPETESTER {
             if self.tv.drag.is_some() {
-                if self.tv.drag_to(&mut self.settings.tester, self.dpi, x) {
-                    self.layout_tester();
+                if self.tv.drag_to(&mut self.settings.typetester, self.dpi, x) {
+                    self.layout_typetester();
                 }
                 return;
             }
@@ -1855,7 +1940,7 @@ impl Viewer {
                 self.tv.hover = h;
                 self.invalidate();
             }
-            self.show_tip(self.tv.tip(&self.settings.tester));
+            self.show_tip(self.tv.tip(&self.settings.typetester));
         }
         if self.tab == TAB_COVERAGE {
             let h = self.cv.hover_at(self.dpi, x, y);
@@ -1864,6 +1949,19 @@ impl Viewer {
                 self.invalidate();
             }
             self.show_tip(self.cv.tip());
+        }
+        if self.tab == TAB_GLYPHS && self.op.is_open() {
+            if self.op.hover_at(x, y) {
+                self.invalidate();
+            }
+            if self.op.covers(x, y) {
+                if self.gv.hover != GHover::None {
+                    self.gv.hover = GHover::None;
+                    self.invalidate();
+                }
+                self.show_tip(self.op.tip());
+                return;
+            }
         }
         if self.tab == TAB_GLYPHS {
             if self.gv.slider_drag {
@@ -1886,7 +1984,7 @@ impl Viewer {
     }
 
     fn glyph_hover(&self, x: i32, y: i32) -> GHover {
-        if y < self.bar_h || self.gv.fonts.is_none() {
+        if y < self.bar_h || self.gv.fonts.is_none() || self.op.covers(x, y) {
             return GHover::None;
         }
         let dc = unsafe { GetDC(self.hwnd) };
@@ -1943,12 +2041,26 @@ impl Viewer {
             self.specimen_click(x, y);
             return;
         }
-        if self.tab == TAB_TESTER && y >= self.bar_h {
-            self.tester_click(x, y);
+        if self.tab == TAB_TYPETESTER && y >= self.bar_h {
+            self.typetester_click(x, y);
             return;
         }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
+            if self.op.click(x, y) {
+                self.hide_tip();
+                self.start_anim();
+                self.invalidate();
+                return;
+            }
+            if self.op.covers(x, y) {
+                return;
+            }
+            // A double click on a glyph opens the outline panel.
+            let cell = matches!(self.glyph_hover(x, y), GHover::Cell(..));
             self.glyph_click(x, y);
+            if double && cell {
+                self.open_outline();
+            }
             return;
         }
         match self.hover_at(x, y) {
@@ -2061,6 +2173,19 @@ impl Viewer {
             self.coverage_key(vk);
             return;
         }
+        // The outline panel: Left and Right, the previous and the next glyph.
+        if self.tab == TAB_GLYPHS && self.op.is_open() {
+            let moved = match vk {
+                VK_LEFT => self.gv.step(-1, 0),
+                VK_RIGHT => self.gv.step(1, 0),
+                _ => false,
+            };
+            if moved {
+                self.op.new_glyph();
+                self.show_selected();
+            }
+            return;
+        }
         if self.tab == TAB_GLYPHS {
             let cols = self.gv.cols;
             let rows_page = (self.view_h() / scale(self.settings.glyph_cell * 3 / 2, self.dpi).max(1)).max(1);
@@ -2080,7 +2205,7 @@ impl Viewer {
             }
             return;
         }
-        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TESTER) {
+        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TYPETESTER) {
             return;
         }
         let page_h = self.view_h();
@@ -2159,10 +2284,10 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TESTER) {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TYPETESTER) {
             return;
         }
-        if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN | TAB_TESTER) {
+        if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN | TAB_TYPETESTER) {
             return;
         }
         self.wheel_rest += delta;
@@ -2188,16 +2313,16 @@ impl Viewer {
                     return;
                 }
             }
-            if self.tab == TAB_TESTER {
+            if self.tab == TAB_TYPETESTER {
                 // Ctrl+wheel: the text size; the wheel over a slider: its
                 // value; over the panel: the panel scrolls.
                 if ctrl {
-                    self.tester_zoom(Some(notches * 2));
+                    self.typetester_zoom(Some(notches * 2));
                     return;
                 }
-                match self.tv.wheel(&mut self.settings.tester, pt.x, pt.y, notches, self.dpi) {
+                match self.tv.wheel(&mut self.settings.typetester, pt.x, pt.y, notches, self.dpi) {
                     Some(true) => {
-                        self.layout_tester();
+                        self.layout_typetester();
                         return;
                     }
                     Some(false) => {
@@ -2206,6 +2331,15 @@ impl Viewer {
                     }
                     None => {}
                 }
+            }
+            // The outline panel: Ctrl+wheel zooms at the mouse; the page
+            // under it does not scroll.
+            if self.tab == TAB_GLYPHS && self.op.is_open() {
+                if ctrl {
+                    self.op.zoom(Some(notches), Some((pt.x, pt.y)));
+                    self.invalidate();
+                }
+                return;
             }
             if self.tab == TAB_GLYPHS {
                 let over_slider = in_rect(&self.geo().slider, pt.x, pt.y);
@@ -2237,6 +2371,7 @@ impl Drop for Viewer {
         self.cv.delete_fonts();
         self.sv.delete_fonts();
         self.tv.delete_fonts();
+        self.op.delete_fonts();
         if !self.edit_brush.is_null() {
             unsafe { DeleteObject(self.edit_brush) };
         }
@@ -2309,9 +2444,9 @@ fn open_url(hwnd: HWND, url: &str) {
     unsafe { ShellExecuteW(hwnd, op.as_ptr(), u.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
 }
 
-/// Alt is held (Alt+click: a slider back to its factory value).
-fn alt_down() -> bool {
-    unsafe { GetKeyState(VK_MENU as i32) < 0 }
+/// Ctrl is held (Ctrl+click: a slider back to its factory value).
+fn ctrl_down() -> bool {
+    unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
 }
 
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
@@ -2426,8 +2561,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 v.sv.hover = specimen_page::Hover::None;
                 dirty = true;
             }
-            if v.tv.hover != tester_page::Hover::None && v.tv.drag.is_none() {
-                v.tv.hover = tester_page::Hover::None;
+            if v.tv.hover != typetester_page::Hover::None && v.tv.drag.is_none() {
+                v.tv.hover = typetester_page::Hover::None;
                 dirty = true;
             }
             v.hide_tip();
@@ -2450,7 +2585,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             let hand = v.is_link(h)
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
                 || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
-                || (v.tab == TAB_TESTER && pt.y >= v.bar_h && v.tv.is_button())
+                || (v.tab == TAB_TYPETESTER && pt.y >= v.bar_h && v.tv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };

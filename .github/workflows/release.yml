@@ -57,7 +57,7 @@ jobs:
           # The config folder: every file but its README (for developers).
           New-Item -ItemType Directory -Force dist\config | Out-Null
           Get-ChildItem config -File | Where-Object { $_.Name -ne "README.md" } | Copy-Item -Destination dist\config\
-          foreach ($f in "charmap.cfg", "pangrams.cfg", "custom.cfg", "tester.cfg") {
+          foreach ($f in "charmap.cfg", "pangrams.cfg", "custom.cfg", "typetester.cfg") {
             if (-not (Test-Path "dist\config\$f")) { throw "config\$f is not in the package" }
           }
           Get-ChildItem -Recurse dist | ForEach-Object { Write-Host $_.FullName }

@@ -400,6 +400,36 @@ impl Glyphs {
         (0..self.num_glyphs).find(|&g| self.glyph_name(g).as_deref() == Some(name))
     }
 
+    /// The outline of a glyph, font units, at the axis values set: its
+    /// points as the font has them and its advance. None: a bitmap font or
+    /// a glyph that is not an outline.
+    pub fn outline(&self, gid: u32) -> Option<crate::outline::Outline> {
+        let Source::Ft { face, scalable: true, .. } = &self.source else { return None };
+        face.load_glyph(gid, freetype::face::LoadFlag::NO_SCALE | freetype::face::LoadFlag::NO_HINTING | freetype::face::LoadFlag::NO_BITMAP).ok()?;
+        let slot = face.glyph();
+        let advance = slot.metrics().horiAdvance as f32;
+        let mut out = crate::outline::Outline { contours: Vec::new(), advance };
+        let Some(o) = slot.outline() else { return Some(out) };
+        let (pts, tags) = (o.points(), o.tags());
+        let mut start = 0usize;
+        for &end in o.contours() {
+            let end = (end as usize).min(pts.len().saturating_sub(1));
+            if end + 1 < start {
+                break;
+            }
+            out.contours.push(
+                (start..=end)
+                    .map(|i| {
+                        let t = tags[i] as u8;
+                        crate::outline::Pt { x: pts[i].x as f32, y: pts[i].y as f32, on: t & 1 != 0, cubic: t & 1 == 0 && t & 2 != 0 }
+                    })
+                    .collect(),
+            );
+            start = end + 1;
+        }
+        Some(out)
+    }
+
     /// Advance width of a glyph in font units.
     pub fn advance(&mut self, gid: u32) -> Option<i32> {
         match &self.source {

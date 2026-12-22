@@ -222,6 +222,8 @@ pub struct Palette {
     pub shared: u32,
     /// Passed checks (green).
     pub ok: u32,
+    /// Actions that cannot be undone (red): the Typetester reset button.
+    pub danger: u32,
 }
 
 pub const LIGHT: Palette = Palette {
@@ -240,6 +242,7 @@ pub const LIGHT: Palette = Palette {
     own: rgb(0x0067C0),
     shared: rgb(0x91A3B0),
     ok: rgb(0x0F7B0F),
+    danger: rgb(0xC42B1C),
 };
 
 pub const DARK: Palette = Palette {
@@ -258,6 +261,7 @@ pub const DARK: Palette = Palette {
     own: rgb(0x4CC2FF),
     shared: rgb(0x91A3B0),
     ok: rgb(0x6CCB5F),
+    danger: rgb(0xFF99A4),
 };
 
 /// Pixels of a 32-bit top-down DIB section (the back buffer): for drawing

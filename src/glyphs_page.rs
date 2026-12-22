@@ -1016,7 +1016,7 @@ fn toc_name(title: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn tr_metric(name: &str) -> String {
+pub(crate) fn tr_metric(name: &str) -> String {
     let key = match name {
         "ascender" => "MetricAscender",
         "cap height" => "MetricCapHeight",
