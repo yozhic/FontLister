@@ -459,6 +459,10 @@ NoTexts=No texts: config\typetester.cfg is empty.
 OutlineNoGlyph=The font has no glyph for this character.
 ; This glyph has no outline (a bitmap font or a bitmap glyph).
 OutlineBitmap=This glyph has no outline (a bitmap font or a bitmap glyph).
+; Units Per eM: %1
+UnitsPerEmValue=Units Per eM: %1
+; Zoom: %1%
+ZoomValue=Zoom: %1%
 ; LSB
 DimLsb=LSB
 ; box

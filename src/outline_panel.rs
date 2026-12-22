@@ -4,7 +4,8 @@
 //! shadow, a thin frame, a title row with the Unicode name and a close
 //! button. Double click on a glyph or Enter opens it; Esc and the close
 //! button close it; Left and Right go to the previous and the next glyph;
-//! Ctrl+wheel, Ctrl+plus/minus/0 zoom; Space held fills the glyph solid.
+//! Ctrl+wheel, Ctrl+plus/minus/0 zoom; Space held fills the glyph solid
+//! and, with the left button, moves the drawing.
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -18,7 +19,10 @@ use crate::widgets;
 
 const OPEN_MS: f32 = 180.0;
 const CLOSE_MS: f32 = 140.0;
-const ZOOM_MIN: f32 = 0.25;
+/// Zoom over the drawing fitted to the panel: when it opens (a third of the
+/// panel, so that the glyph is seen whole with room around it), least, most.
+const ZOOM_START: f32 = 1.0 / 3.0;
+const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 64.0;
 
 struct Anim {
@@ -36,7 +40,10 @@ struct Geo {
 
 struct Fonts {
     title: HFONT,
-    small: HFONT,
+    /// Labels of the drawing (metrics, dimensions): a point larger than
+    /// the small interface text; Units Per eM and Zoom: two points larger.
+    label: HFONT,
+    info: HFONT,
     ui: HFONT,
 }
 
@@ -58,8 +65,11 @@ pub struct OutlinePanel {
     /// The view of the last drawing and the middle of its area: zoom keeps
     /// the point under the mouse.
     view: Option<(View, (f32, f32))>,
-    /// Space held: the glyph filled solid, without its points.
+    /// Space held: the glyph filled solid, without its points; the left
+    /// button moves the drawing.
     pub solid: bool,
+    /// Moving: the mouse and the font point in the middle where it began.
+    pan: Option<((i32, i32), (f32, f32))>,
     pub hover_close: bool,
     geo: Option<Geo>,
     fonts: Option<Fonts>,
@@ -67,20 +77,27 @@ pub struct OutlinePanel {
 
 impl Default for OutlinePanel {
     fn default() -> OutlinePanel {
-        OutlinePanel { open: false, animate: false, anim: None, zoom: 1.0, at: None, view: None, solid: false, hover_close: false, geo: None, fonts: None }
+        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover_close: false, geo: None, fonts: None }
     }
 }
 
 impl OutlinePanel {
-    pub fn make_fonts(&mut self, face: &str, ui_h: i32) {
+    pub fn make_fonts(&mut self, face: &str, ui_h: i32, dpi: i32) {
         self.delete_fonts();
         let h = ui_h.abs().max(1);
-        self.fonts = Some(Fonts { title: make_font(face, -(h * 3 / 2), 400, false), small: make_font(face, -(h * 9 / 10).max(1), 400, false), ui: make_font(face, ui_h, 400, false) });
+        let small = (h * 9 / 10).max(1);
+        let pt = |n: f32| (n * dpi as f32 / 72.0).round() as i32;
+        self.fonts = Some(Fonts {
+            title: make_font(face, -(h * 3 / 2), 400, false),
+            label: make_font(face, -(small + pt(1.0)), 400, false),
+            info: make_font(face, -(small + pt(2.0)), 400, false),
+            ui: make_font(face, ui_h, 400, false),
+        });
     }
 
     pub fn delete_fonts(&mut self) {
         if let Some(f) = self.fonts.take() {
-            for h in [f.title, f.small, f.ui] {
+            for h in [f.title, f.label, f.info, f.ui] {
                 gdi::delete_font(h);
             }
         }
@@ -93,7 +110,7 @@ impl OutlinePanel {
     pub fn open(&mut self) {
         if !self.open {
             self.open = true;
-            self.zoom = 1.0;
+            self.zoom = ZOOM_START;
             self.at = None;
             self.anim = self.animate.then(|| Anim { opening: true, start: std::time::Instant::now() });
         }
@@ -106,6 +123,7 @@ impl OutlinePanel {
         }
         self.open = false;
         self.solid = false;
+        self.pan = None;
         self.hover_close = false;
         self.anim = (self.animate && self.geo.is_some()).then(|| Anim { opening: false, start: std::time::Instant::now() });
         true
@@ -120,8 +138,38 @@ impl OutlinePanel {
 
     /// Another glyph: the whole of it again.
     pub fn new_glyph(&mut self) {
-        self.zoom = 1.0;
+        self.zoom = ZOOM_START;
         self.at = None;
+    }
+
+    /// Is (x, y) over the drawing (under the title row)?
+    pub fn over_body(&self, x: i32, y: i32) -> bool {
+        self.open && self.geo.is_some_and(|g| in_rect(&g.body, x, y))
+    }
+
+    /// Space and the left button down over the drawing: moving begins.
+    pub fn pan_start(&mut self, x: i32, y: i32) -> bool {
+        if !self.solid || !self.over_body(x, y) {
+            return false;
+        }
+        let Some((v, mid)) = self.view else { return false };
+        self.pan = Some(((x, y), self.at.unwrap_or_else(|| v.font(mid.0, mid.1))));
+        true
+    }
+
+    pub fn panning(&self) -> bool {
+        self.pan.is_some()
+    }
+
+    /// The mouse moved while moving; true: the drawing moved.
+    pub fn pan_to(&mut self, x: i32, y: i32) -> bool {
+        let (Some(((x0, y0), (ax, ay))), Some((v, _))) = (self.pan, self.view) else { return false };
+        self.at = Some((ax - (x - x0) as f32 / v.k, ay + (y - y0) as f32 / v.k));
+        true
+    }
+
+    pub fn pan_end(&mut self) -> bool {
+        self.pan.take().is_some()
     }
 
     pub fn animating(&self) -> bool {
@@ -155,7 +203,8 @@ impl OutlinePanel {
     /// from the sides.
     pub fn layout(&mut self, client: &RECT, bar_h: i32, toolbar_top: i32, dpi: i32) {
         let p = scale(20, dpi);
-        let frame = rect(p, bar_h + scale(6, dpi), client.right - p, (toolbar_top - scale(4, dpi)).max(bar_h + scale(80, dpi)));
+        // The bottom edge on the top line of the tool bar.
+        let frame = rect(p, bar_h + scale(6, dpi), client.right - p, (toolbar_top + 1).max(bar_h + scale(80, dpi)));
         let title_h = scale(42, dpi);
         let title = rect(frame.left + scale(17, dpi), frame.top + 1, frame.right - scale(48, dpi), frame.top + title_h);
         let cs = scale(28, dpi);
@@ -192,7 +241,7 @@ impl OutlinePanel {
     /// the middle); None steps: the whole drawing again.
     pub fn zoom(&mut self, steps: Option<i32>, at: Option<(i32, i32)>) {
         let Some(steps) = steps else {
-            self.zoom = 1.0;
+            self.zoom = ZOOM_START;
             self.at = None;
             return;
         };
@@ -213,7 +262,7 @@ impl OutlinePanel {
     #[allow(clippy::too_many_arguments)]
     pub fn paint(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, glyphs: Option<&mut Glyphs>, shown: &Shown, toolbar_top: i32) {
         let (Some(g0), Some(f)) = (self.geo, &self.fonts) else { return };
-        let (title_f, small, ui) = (f.title, f.small, f.ui);
+        let (title_f, label, info, ui) = (f.title, f.label, f.info, f.ui);
         let anim = self.progress();
         let ease_out = |t: f32| 1.0 - (1.0 - t).powi(3);
         // Open, opening (fades in and rises a little), closing (fades out).
@@ -245,7 +294,7 @@ impl OutlinePanel {
         }
         gdi::flush();
         widgets::icon(canvas, icons::X, &g.close, scale(16, dpi), if self.hover_close { pal.text } else { pal.dim }, &fr);
-        self.paint_body(dc, canvas, pal, dpi, glyphs, shown, &g.body, small, ui);
+        self.paint_body(dc, canvas, pal, dpi, glyphs, shown, &g.body, label, info, ui);
         if let Some(kept) = kept {
             gdi::flush();
             widgets::fade_over(canvas, &area, &kept, alpha);
@@ -253,7 +302,7 @@ impl OutlinePanel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_body(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, glyphs: Option<&mut Glyphs>, shown: &Shown, body: &RECT, small: HFONT, ui: HFONT) {
+    fn paint_body(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, glyphs: Option<&mut Glyphs>, shown: &Shown, body: &RECT, small: HFONT, info: HFONT, ui: HFONT) {
         let message = |key: &str| {
             with_font(dc, ui, || {
                 gdi::text_color(dc, pal.dim);
@@ -351,10 +400,24 @@ impl OutlinePanel {
                 };
                 draw_text(dc, &d.text, &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
             }
+        });
+        // Units Per eM at the top right, the zoom at the bottom right: the
+        // zoom is pixels per font unit (100 %: a unit is a pixel).
+        with_font(dc, info, || {
+            gdi::text_color(dc, pal.dim);
+            let ih = line_height(dc);
+            let (pr, pt) = (scale(20, dpi), scale(14, dpi));
             if m.upem > 0 {
-                let r = rect(body.left, body.top + scale(8, dpi), body.right - scale(12, dpi), body.top + scale(8, dpi) + lh);
-                draw_text(dc, &format!("{} UPM", m.upem), &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
+                let r = rect(body.left, body.top + pt, body.right - pr, body.top + pt + ih);
+                fill(dc, &rect(r.right - text_width(dc, &crate::i18n::trf("UnitsPerEmValue", &[&m.upem.to_string()])) - 4, r.top, r.right + 2, r.bottom), pal.back);
+                draw_text(dc, &crate::i18n::trf("UnitsPerEmValue", &[&m.upem.to_string()]), &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
             }
+            let pct = v.k * 100.0;
+            let zoom = if pct < 10.0 { format!("{pct:.1}") } else { format!("{}", pct.round() as i64) };
+            let text = crate::i18n::trf("ZoomValue", &[&zoom]);
+            let r = rect(body.left, body.bottom - pt - ih, body.right - pr, body.bottom - pt);
+            fill(dc, &rect(r.right - text_width(dc, &text) - 4, r.top, r.right + 2, r.bottom), pal.back);
+            draw_text(dc, &text, &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
         });
         gdi::unclip(dc);
     }

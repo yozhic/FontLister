@@ -224,6 +224,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Typetester", "NoTexts", "No texts: config\\typetester.cfg is empty."),
     ("Outline", "OutlineNoGlyph", "The font has no glyph for this character."),
     ("Outline", "OutlineBitmap", "This glyph has no outline (a bitmap font or a bitmap glyph)."),
+    ("Outline", "UnitsPerEmValue", "Units Per eM: %1"),
+    ("Outline", "ZoomValue", "Zoom: %1%"),
     ("Outline", "DimLsb", "LSB"),
     ("Outline", "DimBounds", "box"),
     ("Outline", "DimRsb", "RSB"),

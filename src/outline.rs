@@ -231,11 +231,21 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
         let x = v.x(fx).round() + 0.5;
         line(pm, (x, 0.0), (x, h), c.accent, 200, hair, false);
     }
-    // The bounds.
+    // The bounds. Their sides go on: up a little, fading; down to the
+    // dimension line of the side bearings, then a little lower, fading.
     if let Some(b) = o.bbox() {
         let (x0, x1, y0, y1) = (v.x(b.x0 as f32).round() + 0.5, v.x(b.x1 as f32).round() + 0.5, v.y(b.y1 as f32).round() + 0.5, v.y(b.y0 as f32).round() + 0.5);
         for (a, bb) in [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))] {
             line(pm, a, bb, c.dim, 150, hair, true);
+        }
+        let fade = 28.0 * hair;
+        let row = g.dims.iter().find(|d| d.side == -1).map(|d| d.a.1);
+        for x in [x0, x1] {
+            dashes(pm, x, y0, y0 - fade, c.dim, 150.0, 0.0, hair);
+            if let Some(row) = row.filter(|&r| r > y1) {
+                dashes(pm, x, y1, row, c.dim, 150.0, 150.0, hair);
+                dashes(pm, x, row, row + fade, c.dim, 150.0, 0.0, hair);
+            }
         }
     }
     // The glyph.
@@ -301,6 +311,24 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
                 line(pm, (e.0 - 2.0 * t, e.1), (e.0 + t, e.1), c.dim, 160, hair, false);
             }
         }
+    }
+}
+
+/// A dashed vertical line from `ya` to `yb` whose opacity goes from `a0`
+/// to `a1` (0–255).
+#[allow(clippy::too_many_arguments)]
+fn dashes(pm: &mut PixmapMut, x: f32, ya: f32, yb: f32, c: u32, a0: f32, a1: f32, hair: f32) {
+    let (on, off) = (4.0 * hair, 3.0 * hair);
+    let len = (yb - ya).abs();
+    let dir = if yb >= ya { 1.0 } else { -1.0 };
+    let mut s = 0.0;
+    while s < len {
+        let e = (s + on).min(len);
+        let a = a0 + (a1 - a0) * ((s + e) / 2.0 / len.max(1.0));
+        if a >= 1.0 {
+            line(pm, (x, ya + dir * s), (x, ya + dir * e), c, a as u8, hair, false);
+        }
+        s += on + off;
     }
 }
 

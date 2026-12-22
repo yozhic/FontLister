@@ -111,8 +111,9 @@ struct Viewer {
     cv: CoverageView,
     sv: SpecimenView,
     tv: TypetesterView,
-    /// The outline panel of the Glyphs tab.
+    /// The outline panel of the Glyphs tab; its hand cursors (open, closed).
     op: OutlinePanel,
+    hands: [HCURSOR; 2],
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
@@ -369,6 +370,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         sv: SpecimenView::default(),
         tv: TypetesterView::default(),
         op: OutlinePanel::default(),
+        hands: [std::ptr::null_mut(); 2],
         ui_face: String::new(),
         ui_h: 0,
     });
@@ -458,6 +460,7 @@ pub fn hook_key(vk: u16) -> bool {
         if vk == VK_SPACE && v.op.is_open() {
             if !v.op.solid {
                 v.op.solid = true;
+                v.set_outline_cursor();
                 v.invalidate();
             }
             return true;
@@ -529,6 +532,11 @@ pub fn hook_key_up(vk: u16) -> bool {
     let Some(v) = viewer_of(focus) else { return false };
     if v.op.solid {
         v.op.solid = false;
+        // Space let go while moving: moving ends.
+        if v.op.pan_end() {
+            unsafe { ReleaseCapture() };
+        }
+        v.set_outline_cursor();
         v.invalidate();
         return true;
     }
@@ -675,7 +683,7 @@ impl Viewer {
         self.cv.make_fonts(&face, h, self.dpi);
         self.sv.make_fonts(&self.settings.specimen, &face, h, self.dpi);
         self.tv.make_fonts(&face, h);
-        self.op.make_fonts(&face, h);
+        self.op.make_fonts(&face, h, self.dpi);
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -877,7 +885,7 @@ impl Viewer {
         let view_h = (toc.bottom - toc.top - 2).max(0);
         let content = self.gv.toc_height;
         self.gv.toc_top = self.gv.toc_top.clamp(0, (content - view_h).max(0));
-        let show = content > view_h && view_h > 0 && toc.right - toc.left > self.sb_width() + 4;
+        let show = content > view_h && view_h > 0 && toc.right - toc.left > self.sb_width() + 4 && !self.outline_covers();
         unsafe {
             if show {
                 let w = self.sb_width();
@@ -926,7 +934,7 @@ impl Viewer {
             return;
         }
         let g = self.geo();
-        let show = self.tab == TAB_GLYPHS && self.settings.glyph_ranges && g.toc_filter.bottom - g.toc_filter.top >= scale(20, self.dpi);
+        let show = self.tab == TAB_GLYPHS && self.settings.glyph_ranges && g.toc_filter.bottom - g.toc_filter.top >= scale(20, self.dpi) && !self.outline_covers();
         unsafe {
             if show {
                 let r = glyphs_page::toc_edit_rect(&g, self.dpi, self.ui_h.abs());
@@ -1059,7 +1067,8 @@ impl Viewer {
         let view_h = (r.bottom - r.top).max(0);
         let top = top.clamp(0, (content - view_h).max(0));
         self.set_top(top);
-        let show = content > view_h;
+        // Child windows draw over the page: hidden under the outline panel.
+        let show = content > view_h && !self.outline_covers();
         unsafe {
             if show {
                 let w = self.sb_width();
@@ -1135,6 +1144,7 @@ impl Viewer {
         if self.tab == TAB_GLYPHS && self.op.close() {
             self.hide_tip();
             self.start_anim();
+            self.update_scrollbar();
             self.invalidate();
             return true;
         }
@@ -1473,12 +1483,18 @@ impl Viewer {
         }
     }
 
+    /// The outline panel is over the Glyphs tab (open, opening or closing).
+    fn outline_covers(&self) -> bool {
+        self.tab == TAB_GLYPHS && (self.op.is_open() || self.op.animating())
+    }
+
     /// Open the outline panel for the selected glyph.
     fn open_outline(&mut self) {
         if self.tab == TAB_GLYPHS && self.gv.sel.is_some() && !self.op.is_open() {
             self.hide_tip();
             self.op.open();
             self.start_anim();
+            self.update_scrollbar();
             self.invalidate();
         }
     }
@@ -1882,9 +1898,14 @@ impl Viewer {
 
     fn on_timer(&mut self, id: usize) {
         if id == TIMER_ANIM {
+            let was = self.op.animating();
             let (a, b) = (self.cv.tick(), self.op.tick());
             if !a && !b {
                 unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
+            }
+            // The outline panel closed: the scroll bars and the filter back.
+            if was && !b {
+                self.update_scrollbar();
             }
             self.invalidate();
             return;
@@ -1949,6 +1970,12 @@ impl Viewer {
                 self.invalidate();
             }
             self.show_tip(self.cv.tip());
+        }
+        if self.op.panning() {
+            if self.op.pan_to(x, y) {
+                self.invalidate();
+            }
+            return;
         }
         if self.tab == TAB_GLYPHS && self.op.is_open() {
             if self.op.hover_at(x, y) {
@@ -2032,6 +2059,31 @@ impl Viewer {
         }
     }
 
+    /// The cursor over the outline panel: a hand while Space is held (a
+    /// closed hand while moving), else the arrow.
+    fn set_outline_cursor(&mut self) {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            ScreenToClient(self.hwnd, &mut pt);
+        }
+        if !self.op.panning() && !self.op.over_body(pt.x, pt.y) {
+            return;
+        }
+        let c = if self.op.solid { self.hand_cursor(self.op.panning()) } else { std::ptr::null_mut() };
+        unsafe { SetCursor(if c.is_null() { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) } else { c }) };
+    }
+
+    /// The hand cursors (Lucide hand, hand-grab: black on a white rim),
+    /// made once.
+    fn hand_cursor(&mut self, grab: bool) -> HCURSOR {
+        let i = grab as usize;
+        if self.hands[i].is_null() {
+            self.hands[i] = make_cursor(if grab { crate::icons::HAND_GRAB } else { crate::icons::HAND });
+        }
+        self.hands[i]
+    }
+
     fn on_click(&mut self, x: i32, y: i32, double: bool) {
         if self.tab == TAB_COVERAGE && y >= self.bar_h {
             self.coverage_click(x, y, double);
@@ -2046,9 +2098,16 @@ impl Viewer {
             return;
         }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
+            // Space held: the left button moves the drawing.
+            if self.op.pan_start(x, y) {
+                unsafe { SetCapture(self.hwnd) };
+                self.set_outline_cursor();
+                return;
+            }
             if self.op.click(x, y) {
                 self.hide_tip();
                 self.start_anim();
+                self.update_scrollbar();
                 self.invalidate();
                 return;
             }
@@ -2372,6 +2431,11 @@ impl Drop for Viewer {
         self.sv.delete_fonts();
         self.tv.delete_fonts();
         self.op.delete_fonts();
+        for c in self.hands {
+            if !c.is_null() {
+                unsafe { DestroyCursor(c) };
+            }
+        }
         if !self.edit_brush.is_null() {
             unsafe { DeleteObject(self.edit_brush) };
         }
@@ -2447,6 +2511,54 @@ fn open_url(hwnd: HWND, url: &str) {
 /// Ctrl is held (Ctrl+click: a slider back to its factory value).
 fn ctrl_down() -> bool {
     unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
+}
+
+/// A cursor from a Lucide icon: black strokes on a white rim, the system
+/// cursor size, the hot spot in the middle.
+fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
+    let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
+    let pad = size / 8;
+    let s = size - 2 * pad;
+    let mut black = vec![0u8; (size * size) as usize];
+    let mut white = vec![0u8; (size * size) as usize];
+    for (buf, w) in [(&mut white, 6.0), (&mut black, 2.0)] {
+        for (x, y, a) in crate::icons::raster_stroke(icon, pad, pad, s, w) {
+            if (0..size).contains(&x) && (0..size).contains(&y) {
+                buf[(y * size + x) as usize] = a;
+            }
+        }
+    }
+    unsafe {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = size;
+        bi.bmiHeader.biHeight = -size;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dc = GetDC(std::ptr::null_mut());
+        let color = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        if color.is_null() || bits.is_null() {
+            return std::ptr::null_mut();
+        }
+        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+        for i in 0..px.len() {
+            let (b, w) = (black[i] as u32, white[i] as u32);
+            let a = b.max(w);
+            // Grey from the share of black: the rim shows white.
+            let g = if a == 0 { 0 } else { 255 - 255 * b / a };
+            px[i] = a << 24 | g << 16 | g << 8 | g;
+        }
+        let mask_bits = vec![0u8; ((size + 15) / 16 * 2 * size) as usize];
+        let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
+        let info = ICONINFO { fIcon: 0, xHotspot: (size / 2) as u32, yHotspot: (size / 2) as u32, hbmMask: mask, hbmColor: color };
+        let c = CreateIconIndirect(&info);
+        DeleteObject(color);
+        DeleteObject(mask);
+        c
+    }
 }
 
 fn lparam_xy(lparam: LPARAM) -> (i32, i32) {
@@ -2581,6 +2693,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 GetCursorPos(&mut pt);
                 ScreenToClient(hwnd, &mut pt);
             }
+            // Space held over the outline drawing: the hand that moves it.
+            if v.tab == TAB_GLYPHS && v.op.solid && v.op.over_body(pt.x, pt.y) {
+                v.set_outline_cursor();
+                return Some(1);
+            }
             let h = v.hover_at(pt.x, pt.y);
             let hand = v.is_link(h)
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
@@ -2610,6 +2727,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             if v.tv.drag.take().is_some() {
                 unsafe { ReleaseCapture() };
+                v.invalidate();
+            }
+            if v.op.pan_end() {
+                unsafe { ReleaseCapture() };
+                v.set_outline_cursor();
                 v.invalidate();
             }
             Some(0)
