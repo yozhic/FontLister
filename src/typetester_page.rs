@@ -343,6 +343,10 @@ impl TypetesterView {
         let mut sliders = Vec::new();
         let mut knobs = knobs.into_iter();
         for (r, &count) in rows.iter().enumerate().take(shown) {
+            // Rows under the first two have no buttons on the left (and on
+            // the right, but for the fold button in the last one): the
+            // sliders take that room too.
+            let (from, to) = if r < 2 { (from, to) } else { (p, if r + 1 == shown { to } else { client.right - p }) };
             let w = ((to - from - (count as i32 - 1) * gap) / count as i32).clamp(min, max);
             for i in 0..count as i32 {
                 let x = from + i * (w + gap);
@@ -848,7 +852,7 @@ impl TypetesterView {
             if hot {
                 fill(dc, &r, pal.hover);
             }
-            icons_to_draw.push((if self.folded { icons::SQUARE_CHEVRON_UP } else { icons::SQUARE_CHEVRON_DOWN }, r, if hot { pal.text } else { pal.dim }));
+            icons_to_draw.push((if self.folded { icons::CHEVRONS_DOWN } else { icons::CHEVRONS_UP }, r, if hot { pal.text } else { pal.dim }));
         }
         gdi::flush();
         for (shape, r, c) in icons_to_draw {

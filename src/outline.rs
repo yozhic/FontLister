@@ -233,6 +233,8 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
     }
     // The bounds. Their sides go on: up a little, fading; down to the
     // dimension line of the side bearings, then a little lower, fading.
+    // Their top and bottom the same way: left a little, fading; right to
+    // the dimension line of their height, then a little further, fading.
     if let Some(b) = o.bbox() {
         let (x0, x1, y0, y1) = (v.x(b.x0 as f32).round() + 0.5, v.x(b.x1 as f32).round() + 0.5, v.y(b.y1 as f32).round() + 0.5, v.y(b.y0 as f32).round() + 0.5);
         for (a, bb) in [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))] {
@@ -240,11 +242,19 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
         }
         let fade = 28.0 * hair;
         let row = g.dims.iter().find(|d| d.side == -1).map(|d| d.a.1);
+        let col = g.dims.iter().find(|d| (d.a.0 - d.b.0).abs() < 0.5).map(|d| d.a.0);
         for x in [x0, x1] {
-            dashes(pm, x, y0, y0 - fade, c.dim, 150.0, 0.0, hair);
+            dashes(pm, (x, y0), (x, y0 - fade), c.dim, 150.0, 0.0, hair);
             if let Some(row) = row.filter(|&r| r > y1) {
-                dashes(pm, x, y1, row, c.dim, 150.0, 150.0, hair);
-                dashes(pm, x, row, row + fade, c.dim, 150.0, 0.0, hair);
+                dashes(pm, (x, y1), (x, row), c.dim, 150.0, 150.0, hair);
+                dashes(pm, (x, row), (x, row + fade), c.dim, 150.0, 0.0, hair);
+            }
+        }
+        for y in [y0, y1] {
+            dashes(pm, (x0, y), (x0 - fade, y), c.dim, 150.0, 0.0, hair);
+            if let Some(col) = col.filter(|&c| c > x1) {
+                dashes(pm, (x1, y), (col, y), c.dim, 150.0, 150.0, hair);
+                dashes(pm, (col, y), (col + fade, y), c.dim, 150.0, 0.0, hair);
             }
         }
     }
@@ -261,13 +271,13 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
     }
     if !solid {
         let pt = |q: &Pt| (v.x(q.x), v.y(q.y));
-        // Handles: from a control point to its neighbours on the curve and
-        // to a control point next to it.
+        // Handles: from a node on the curve to a control point next to it;
+        // two control points in a row are not joined.
         for cont in &o.contours {
             let n = cont.len();
             for i in 0..n {
                 let (q, r) = (&cont[i], &cont[(i + 1) % n]);
-                if (!q.on || !r.on) && n > 1 {
+                if q.on != r.on && n > 1 {
                     line(pm, pt(q), pt(r), c.dim, 200, hair, false);
                 }
             }
@@ -275,10 +285,18 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
         for cont in &o.contours {
             for (i, q) in cont.iter().enumerate() {
                 let (x, y) = pt(q);
-                let mut pb = PathBuilder::new();
+                // A control point: a filled dot, its edge softened by a
+                // faint ring.
                 if !q.on {
-                    pb.push_circle(x, y, 2.5 * hair);
-                } else if smooth(cont, i) {
+                    for (r, a) in [(3.2 * hair, 70), (2.4 * hair, 255)] {
+                        if let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, r) {
+                            pm.fill_path(&p, &paint(c.accent, a), FillRule::Winding, Transform::identity(), None);
+                        }
+                    }
+                    continue;
+                }
+                let mut pb = PathBuilder::new();
+                if smooth(cont, i) {
                     pb.push_circle(x, y, 3.5 * hair);
                 } else {
                     let s = 3.0 * hair;
@@ -301,32 +319,30 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
         let horizontal = (d.a.1 - d.b.1).abs() < 0.5;
         let (a, b) = if horizontal { ((d.a.0, d.a.1.round() + 0.5), (d.b.0, d.b.1.round() + 0.5)) } else { ((d.a.0.round() + 0.5, d.a.1), (d.b.0.round() + 0.5, d.b.1)) };
         line(pm, a, b, c.dim, 230, hair, false);
+        // Ticks at the ends; the dashed lines of the bounds and the side
+        // bearing lines cross there.
         let t = 4.0 * hair;
         for e in [a, b] {
             line(pm, (e.0 - t, e.1 + t), (e.0 + t, e.1 - t), c.dim, 230, hair, false);
-            // Extension lines across the dimension line.
-            if horizontal {
-                line(pm, (e.0, e.1 - 2.0 * t), (e.0, e.1 + t), c.dim, 160, hair, false);
-            } else {
-                line(pm, (e.0 - 2.0 * t, e.1), (e.0 + t, e.1), c.dim, 160, hair, false);
-            }
         }
     }
 }
 
-/// A dashed vertical line from `ya` to `yb` whose opacity goes from `a0`
-/// to `a1` (0–255).
-#[allow(clippy::too_many_arguments)]
-fn dashes(pm: &mut PixmapMut, x: f32, ya: f32, yb: f32, c: u32, a0: f32, a1: f32, hair: f32) {
+/// A dashed line from `a` to `b` whose opacity goes from `a0` to `a1`
+/// (0–255).
+fn dashes(pm: &mut PixmapMut, a: (f32, f32), b: (f32, f32), c: u32, a0: f32, a1: f32, hair: f32) {
     let (on, off) = (4.0 * hair, 3.0 * hair);
-    let len = (yb - ya).abs();
-    let dir = if yb >= ya { 1.0 } else { -1.0 };
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    if len < 0.5 {
+        return;
+    }
+    let (dx, dy) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
     let mut s = 0.0;
     while s < len {
         let e = (s + on).min(len);
-        let a = a0 + (a1 - a0) * ((s + e) / 2.0 / len.max(1.0));
-        if a >= 1.0 {
-            line(pm, (x, ya + dir * s), (x, ya + dir * e), c, a as u8, hair, false);
+        let alpha = a0 + (a1 - a0) * ((s + e) / 2.0 / len);
+        if alpha >= 1.0 {
+            line(pm, (a.0 + dx * s, a.1 + dy * s), (a.0 + dx * e, a.1 + dy * e), c, alpha as u8, hair, false);
         }
         s += on + off;
     }

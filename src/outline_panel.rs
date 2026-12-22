@@ -20,8 +20,8 @@ use crate::widgets;
 const OPEN_MS: f32 = 180.0;
 const CLOSE_MS: f32 = 140.0;
 /// Zoom over the drawing fitted to the panel: when it opens (a third of the
-/// panel, so that the glyph is seen whole with room around it), least, most.
-const ZOOM_START: f32 = 1.0 / 3.0;
+/// panel and 15 % more: the glyph whole with room around it), least, most.
+const ZOOM_START: f32 = 1.0 / 3.0 * 1.15;
 const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 64.0;
 

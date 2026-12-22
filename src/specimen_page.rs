@@ -815,7 +815,7 @@ impl SpecimenView {
                 fill(dc, &r, pal.hover);
             }
             gdi::flush();
-            widgets::icon(canvas, if self.folded { icons::SQUARE_CHEVRON_UP } else { icons::SQUARE_CHEVRON_DOWN }, &r, scale(18, dpi), if hot { pal.text } else { pal.dim }, &g.toolbar);
+            widgets::icon(canvas, if self.folded { icons::CHEVRONS_DOWN } else { icons::CHEVRONS_UP }, &r, scale(18, dpi), if hot { pal.text } else { pal.dim }, &g.toolbar);
         }
     }
 

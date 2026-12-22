@@ -2513,21 +2513,12 @@ fn ctrl_down() -> bool {
     unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
 }
 
-/// A cursor from a Lucide icon: black strokes on a white rim, the system
-/// cursor size, the hot spot in the middle.
+/// A cursor from a Lucide icon: black strokes, white inside, a white rim
+/// (icons::cursor_image); the system cursor size, the icon at 5/8 of it,
+/// the hot spot in the middle.
 fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
     let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
-    let pad = size / 8;
-    let s = size - 2 * pad;
-    let mut black = vec![0u8; (size * size) as usize];
-    let mut white = vec![0u8; (size * size) as usize];
-    for (buf, w) in [(&mut white, 6.0), (&mut black, 2.0)] {
-        for (x, y, a) in crate::icons::raster_stroke(icon, pad, pad, s, w) {
-            if (0..size).contains(&x) && (0..size).contains(&y) {
-                buf[(y * size + x) as usize] = a;
-            }
-        }
-    }
+    let image = crate::icons::cursor_image(icon, size, size * 5 / 8, 1.5 * size as f32 / 32.0);
     unsafe {
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -2543,14 +2534,7 @@ fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
         if color.is_null() || bits.is_null() {
             return std::ptr::null_mut();
         }
-        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
-        for i in 0..px.len() {
-            let (b, w) = (black[i] as u32, white[i] as u32);
-            let a = b.max(w);
-            // Grey from the share of black: the rim shows white.
-            let g = if a == 0 { 0 } else { 255 - 255 * b / a };
-            px[i] = a << 24 | g << 16 | g << 8 | g;
-        }
+        std::slice::from_raw_parts_mut(bits as *mut u32, image.len()).copy_from_slice(&image);
         let mask_bits = vec![0u8; ((size + 15) / 16 * 2 * size) as usize];
         let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
         let info = ICONINFO { fIcon: 0, xHotspot: (size / 2) as u32, yHotspot: (size / 2) as u32, hbmMask: mask, hbmColor: color };

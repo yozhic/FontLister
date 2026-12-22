@@ -415,10 +415,10 @@ AxisSlnt=Slant
 AxisItal=Italic
 
 ; --- Specimen ---
-; Show two rows of sliders
-CollapseBar=Show two rows of sliders
-; Show every slider
-ExpandBar=Show every slider
+; Collapse Toolbar
+CollapseBar=Collapse Toolbar
+; Expand Toolbar
+ExpandBar=Expand Toolbar
 
 ; --- Typetester ---
 ; Align left

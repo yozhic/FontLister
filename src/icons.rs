@@ -3,8 +3,8 @@
 //! plus, trash-2, text-align-start, text-align-center, text-align-end,
 //! text-align-justify, a-large-small, list-indent-increase,
 //! between-horizontal-end, panel-right-open, panel-right-close,
-//! line-height, letter-spacing, list-restart, square-chevron-down,
-//! square-chevron-up, hand, hand-grab.
+//! line-height, letter-spacing, list-restart, chevrons-down, chevrons-up,
+//! hand, hand-grab.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -185,10 +185,10 @@ pub const SPACE_AFTER: Icon = &[
 /// rx="2"/><path d="M15 3v18"/>`; the corners (radius 2) as two segments.
 const PANEL_FRAME: &[(f32, f32)] =
     &[(5.0, 3.0), (19.0, 3.0), (20.41, 3.59), (21.0, 5.0), (21.0, 19.0), (20.41, 20.41), (19.0, 21.0), (5.0, 21.0), (3.59, 20.41), (3.0, 19.0), (3.0, 5.0), (3.59, 3.59), (5.0, 3.0)];
-/// square-chevron-down: the frame (as panel-right) and `<path d="m16 10-4 4-4-4"/>`
-pub const SQUARE_CHEVRON_DOWN: Icon = &[PANEL_FRAME, &[(16.0, 10.0), (12.0, 14.0), (8.0, 10.0)]];
-/// square-chevron-up: the frame and `<path d="m8 14 4-4 4 4"/>`
-pub const SQUARE_CHEVRON_UP: Icon = &[PANEL_FRAME, &[(8.0, 14.0), (12.0, 10.0), (16.0, 14.0)]];
+/// chevrons-down: `<path d="m7 6 5 5 5-5"/><path d="m7 13 5 5 5-5"/>`
+pub const CHEVRONS_DOWN: Icon = &[&[(7.0, 6.0), (12.0, 11.0), (17.0, 6.0)], &[(7.0, 13.0), (12.0, 18.0), (17.0, 13.0)]];
+/// chevrons-up: `<path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/>`
+pub const CHEVRONS_UP: Icon = &[&[(17.0, 11.0), (12.0, 6.0), (7.0, 11.0)], &[(17.0, 18.0), (12.0, 13.0), (7.0, 18.0)]];
 /// panel-right-open: the frame and `<path d="m10 15-3-3 3-3"/>`
 pub const PANEL_RIGHT_OPEN: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(10.0, 15.0), (7.0, 12.0), (10.0, 9.0)]];
 /// panel-right-close: the frame and `<path d="m8 9 3 3-3 3"/>`
@@ -284,6 +284,76 @@ pub fn raster_stroke(icon: Icon, x0: i32, y0: i32, size: i32, width: f32) -> Vec
     out
 }
 
+/// A cursor picture of `size`×`size` pixels (0xAARRGGBB, straight alpha):
+/// the icon `icon_px` pixels large in the middle, black strokes, the inside
+/// of the closed shape white, a white rim of `rim` pixels around. Drawn four
+/// times larger and reduced: smooth edges.
+pub fn cursor_image(icon: Icon, size: i32, icon_px: i32, rim: f32) -> Vec<u32> {
+    const S: i32 = 4;
+    let (n, at) = (size * S, (size - icon_px) / 2 * S);
+    let idx = |x: i32, y: i32| (y * n + x) as usize;
+    // 0 nothing, 1 stroke, 2 inside or rim (white).
+    let mut px = vec![0u8; (n * n) as usize];
+    for (x, y, a) in raster_stroke(icon, at, at, icon_px * S, 2.0) {
+        if (0..n).contains(&x) && (0..n).contains(&y) && a > 100 {
+            px[idx(x, y)] = 1;
+        }
+    }
+    // Outside: reached from the border without crossing a stroke.
+    let mut outside = vec![false; px.len()];
+    let mut todo: Vec<(i32, i32)> = (0..n).flat_map(|i| [(i, 0), (i, n - 1), (0, i), (n - 1, i)]).collect();
+    while let Some((x, y)) = todo.pop() {
+        if !(0..n).contains(&x) || !(0..n).contains(&y) || outside[idx(x, y)] || px[idx(x, y)] == 1 {
+            continue;
+        }
+        outside[idx(x, y)] = true;
+        todo.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+    }
+    for i in 0..px.len() {
+        if px[i] == 0 && !outside[i] {
+            px[i] = 2;
+        }
+    }
+    // The rim: outside pixels near the shape.
+    let r = (rim * S as f32).round() as i32;
+    let shape = px.clone();
+    for y in 0..n {
+        for x in 0..n {
+            if shape[idx(x, y)] != 0 {
+                continue;
+            }
+            let near = (-r..=r).any(|dy| (-r..=r).any(|dx| dx * dx + dy * dy <= r * r && (0..n).contains(&(x + dx)) && (0..n).contains(&(y + dy)) && shape[idx(x + dx, y + dy)] != 0));
+            if near {
+                px[idx(x, y)] = 2;
+            }
+        }
+    }
+    let mut out = vec![0u32; (size * size) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let (mut cover, mut white) = (0u32, 0u32);
+            for sy in 0..S {
+                for sx in 0..S {
+                    match px[idx(x * S + sx, y * S + sy)] {
+                        1 => cover += 1,
+                        2 => {
+                            cover += 1;
+                            white += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if cover > 0 {
+                let a = cover * 255 / (S * S) as u32;
+                let g = white * 255 / cover;
+                out[(y * size + x) as usize] = a << 24 | g << 16 | g << 8 | g;
+            }
+        }
+    }
+    out
+}
+
 /// Mix two 0x00BBGGRR colours: `a` at 0, `b` at 255.
 pub fn mix(a: u32, b: u32, t: u32) -> u32 {
     let ch = |s: u32| {
@@ -311,5 +381,13 @@ mod tests {
         assert_eq!(get(&down, 8, 2), 0);
         assert_eq!(mix(0x000000, 0xFFFFFF, 255), 0xFFFFFF);
         assert_eq!(mix(0x0000FF, 0x000000, 0), 0x0000FF);
+        // The hand cursor: the palm is white (no hole), the strokes black,
+        // the corners empty.
+        let c = cursor_image(HAND, 32, 20, 1.5);
+        assert_eq!(c[0], 0);
+        let at = |x: usize, y: usize| c[y * 32 + x];
+        assert_eq!(at(17, 20) >> 24, 255, "palm filled");
+        assert_eq!(at(17, 20) & 0xFF, 255, "palm white");
+        assert!(c.iter().any(|&p| p >> 24 == 255 && p & 0xFF == 0), "black strokes");
     }
 }
