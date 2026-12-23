@@ -161,9 +161,8 @@ pub struct Colors {
     pub dim: u32,
     pub line: u32,
     pub accent: u32,
-    /// The glyph: this colour at `fill_alpha` (0–255).
+    /// The glyph, opaque.
     pub fill: u32,
-    pub fill_alpha: u8,
 }
 
 fn color(c: u32, a: u8) -> Color {
@@ -217,11 +216,29 @@ pub struct Guides<'a> {
     pub dims: &'a [Dim],
 }
 
-/// Draw the glyph into `pm` (pixels of the drawing). `solid`: the glyph
-/// filled in the text colour, without its points (Space held).
-pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, dpi_k: f32, solid: bool) {
+/// How to draw: `hair` the width of a thin line (1 at 100 % scale),
+/// `solid` the glyph filled in the text colour without its points (Space
+/// held), `nodes` the nodes and handles shown, `node_k` their size (1 when
+/// the glyph is large, smaller as it gets smaller).
+#[derive(Clone, Copy, Debug)]
+pub struct Mode {
+    pub hair: f32,
+    pub solid: bool,
+    pub nodes: bool,
+    pub node_k: f32,
+}
+
+/// Draw the glyph into `pm` (pixels of the drawing). The fill is opaque
+/// and goes first, the guides over it (seen through the glyph); filled
+/// solid the glyph goes over the guides.
+pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, m: &Mode) {
     let (w, h) = (pm.width() as f32, pm.height() as f32);
-    let hair = dpi_k.max(1.0);
+    let hair = m.hair.max(1.0);
+    let tf = Transform::from_row(v.k, 0.0, 0.0, -v.k, v.ox, v.oy);
+    let path = to_skia(&o.path());
+    if let (Some(path), false) = (&path, m.solid) {
+        pm.fill_path(path, &paint(c.fill, 255), FillRule::Winding, tf, None);
+    }
     // Metric lines across, side bearing lines down.
     for &(fy, base) in g.metrics {
         let y = v.y(fy).round() + 0.5;
@@ -259,18 +276,21 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
         }
     }
     // The glyph.
-    let tf = Transform::from_row(v.k, 0.0, 0.0, -v.k, v.ox, v.oy);
-    if let Some(path) = to_skia(&o.path()) {
-        let fill = if solid { paint(c.text, 255) } else { paint(c.fill, c.fill_alpha) };
-        pm.fill_path(&path, &fill, FillRule::Winding, tf, None);
-        if !solid {
+    if let Some(path) = &path {
+        if m.solid {
+            pm.fill_path(path, &paint(c.text, 255), FillRule::Winding, tf, None);
+        } else {
             let mut s = stroke(1.25 * hair, false);
             s.width /= v.k;
-            pm.stroke_path(&path, &paint(c.text, 230), &s, tf, None);
+            pm.stroke_path(path, &paint(c.text, 230), &s, tf, None);
         }
     }
-    if !solid {
+    if !m.solid && m.nodes {
         let pt = |q: &Pt| (v.x(q.x), v.y(q.y));
+        let k = m.node_k.clamp(0.05, 1.0) * hair;
+        // The outline of a node: thin, the same at every size (a small node
+        // becomes a dot of its outline).
+        let edge = 0.75 * hair;
         // Handles: from a node on the curve to a control point next to it;
         // two control points in a row are not joined.
         for cont in &o.contours {
@@ -288,8 +308,8 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
                 // A control point: a filled dot, its edge softened by a
                 // faint ring.
                 if !q.on {
-                    for (r, a) in [(3.2 * hair, 70), (2.4 * hair, 255)] {
-                        if let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, r) {
+                    for (r, a) in [(3.2 * k, 70), (2.4 * k, 255)] {
+                        if let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, r.max(0.4)) {
                             pm.fill_path(&p, &paint(c.accent, a), FillRule::Winding, Transform::identity(), None);
                         }
                     }
@@ -297,19 +317,18 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, d
                 }
                 let mut pb = PathBuilder::new();
                 if smooth(cont, i) {
-                    pb.push_circle(x, y, 3.5 * hair);
+                    pb.push_circle(x, y, (3.5 * k).max(0.5));
                 } else {
-                    let s = 3.0 * hair;
+                    let s = (3.0 * k).max(0.5);
                     if let Some(r) = tiny_skia::Rect::from_ltrb(x - s, y - s, x + s, y + s) {
                         pb.push_rect(r);
                     }
                 }
                 if let Some(p) = pb.finish() {
                     pm.fill_path(&p, &paint(c.back, 255), FillRule::Winding, Transform::identity(), None);
-                    let col = if q.on { c.text } else { c.dim };
                     // The first point of a contour stands out: accent colour.
-                    let col = if i == 0 { c.accent } else { col };
-                    pm.stroke_path(&p, &paint(col, 255), &stroke(1.25 * hair, false), Transform::identity(), None);
+                    let col = if i == 0 { c.accent } else { c.text };
+                    pm.stroke_path(&p, &paint(col, 255), &stroke(edge, false), Transform::identity(), None);
                 }
             }
         }
@@ -432,10 +451,10 @@ mod tests {
         let mut bits = vec![0x00FF_FFFFu32; 64 * 64];
         let o = Outline { contours: vec![vec![pt(10.0, 10.0, true), pt(50.0, 10.0, true), pt(50.0, 50.0, true), pt(10.0, 50.0, true)]], advance: 60.0 };
         let v = View { k: 1.0, ox: 0.0, oy: 64.0 };
-        let c = Colors { back: 0xFFFFFF, text: 0x000000, dim: 0x808080, line: 0xDDDDDD, accent: 0x0067C0, fill: 0x0067C0, fill_alpha: 60 };
-        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[(0.0, true)], from: 0.0, dims: &[] }, &c, 1.0, true));
+        let c = Colors { back: 0xFFFFFF, text: 0x000000, dim: 0x808080, line: 0xDDDDDD, accent: 0x0067C0, fill: 0xC7DEF1 };
+        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[(0.0, true)], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: true, nodes: true, node_k: 1.0 }));
         // Solid: black inside the square (y 30 up = row 34).
         assert_eq!(bits[34 * 64 + 30], 0);
-        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[], from: 0.0, dims: &[] }, &c, 1.0, false));
+        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: false, nodes: true, node_k: 0.3 }));
     }
 }

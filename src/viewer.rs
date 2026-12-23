@@ -379,6 +379,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     let v = unsafe { &mut *p };
     v.cv.animate = gdi::animations_on();
     v.op.animate = v.cv.animate;
+    v.sv.animate = v.cv.animate;
     v.face_names = v.file.face_names();
     v.make_fonts();
     v.apply_scrollbar_theme();
@@ -1255,6 +1256,7 @@ impl Viewer {
                 }
                 self.hide_tip();
                 self.layout_specimen();
+                self.start_anim();
             }
             specimen_page::Action::Menu { section, row, at } => {
                 self.hide_tip();
@@ -1384,7 +1386,7 @@ impl Viewer {
 
     /// The language panel opens or closes: redraw until it is done.
     fn start_anim(&mut self) {
-        if self.cv.animating() || self.op.animating() {
+        if self.cv.animating() || self.op.animating() || self.sv.animating() {
             unsafe { SetTimer(self.hwnd, TIMER_ANIM, 15, None) };
         }
     }
@@ -1603,6 +1605,7 @@ impl Viewer {
             ("GlyphNotCovered", old.glyph_not_covered != s.glyph_not_covered, b(s.glyph_not_covered).to_string()),
             ("GlyphCellSize", old.glyph_cell != s.glyph_cell, s.glyph_cell.to_string()),
             ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
+            ("GlyphNodes", old.glyph_nodes != s.glyph_nodes, b(s.glyph_nodes).to_string()),
             ("InfoChecks", old.info_checks != s.info_checks, b(s.info_checks).to_string()),
             ("InfoTechSpecs", old.info_tech != s.info_tech, b(s.info_tech).to_string()),
         ];
@@ -1623,6 +1626,9 @@ impl Viewer {
         }
         if sp.pangrams != osp.pangrams {
             self.store.set(SEC_SPECIMEN, "Pangrams", &crate::specimen::rows_text(&sp.pangrams));
+        }
+        if sp.axes_open != osp.axes_open {
+            self.store.set(SEC_CACHE, "SpecimenAxes", b(sp.axes_open));
         }
         if sp.custom != osp.custom {
             self.store.set(SEC_SPECIMEN, "Custom", &(sp.custom + 1).to_string());
@@ -1711,6 +1717,8 @@ impl Viewer {
                     self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title, toc_sb);
                     if self.op.is_open() || self.op.animating() {
                         let shown = self.shown_glyph();
+                        self.op.nodes = self.settings.glyph_nodes;
+                        self.op.fill = self.settings.outline_fill[self.dark as usize];
                         self.op.paint(mem, canvas, &self.pal, self.dpi, self.gv.glyphs.as_mut(), &shown, geo.toolbar.top);
                     }
                 }
@@ -1899,8 +1907,8 @@ impl Viewer {
     fn on_timer(&mut self, id: usize) {
         if id == TIMER_ANIM {
             let was = self.op.animating();
-            let (a, b) = (self.cv.tick(), self.op.tick());
-            if !a && !b {
+            let (a, b, c) = (self.cv.tick(), self.op.tick(), self.sv.tick());
+            if !a && !b && !c {
                 unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
             }
             // The outline panel closed: the scroll bars and the filter back.
@@ -2102,6 +2110,11 @@ impl Viewer {
             if self.op.pan_start(x, y) {
                 unsafe { SetCapture(self.hwnd) };
                 self.set_outline_cursor();
+                return;
+            }
+            if self.op.click_nodes(x, y) {
+                self.settings.glyph_nodes = !self.settings.glyph_nodes;
+                self.invalidate();
                 return;
             }
             if self.op.click(x, y) {
@@ -2535,7 +2548,15 @@ fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
             return std::ptr::null_mut();
         }
         std::slice::from_raw_parts_mut(bits as *mut u32, image.len()).copy_from_slice(&image);
-        let mask_bits = vec![0u8; ((size + 15) / 16 * 2 * size) as usize];
+        // The mask: 1 (screen kept) where the picture is empty.
+        let stride = ((size + 15) / 16 * 2) as usize;
+        let mut mask_bits = vec![0u8; stride * size as usize];
+        for (i, p) in image.iter().enumerate() {
+            if p >> 24 == 0 {
+                let (x, y) = (i % size as usize, i / size as usize);
+                mask_bits[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
         let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
         let info = ICONINFO { fIcon: 0, xHotspot: (size / 2) as u32, yHotspot: (size / 2) as u32, hbmMask: mask, hbmColor: color };
         let c = CreateIconIndirect(&info);
@@ -2680,6 +2701,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             // Space held over the outline drawing: the hand that moves it.
             if v.tab == TAB_GLYPHS && v.op.solid && v.op.over_body(pt.x, pt.y) {
                 v.set_outline_cursor();
+                return Some(1);
+            }
+            if v.tab == TAB_GLYPHS && v.op.is_open() && v.op.is_button() {
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND)) };
                 return Some(1);
             }
             let h = v.hover_at(pt.x, pt.y);

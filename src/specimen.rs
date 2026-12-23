@@ -288,19 +288,14 @@ pub fn slider_rows(n: usize, preferred: &[usize], rows_min: usize, width: i32, g
     (0..rows).map(|r| n / rows + usize::from(r < n % rows)).filter(|&c| c > 0).collect()
 }
 
-/// Label of a variable axis slider, `VA: …`: the name of an axis
-/// registered by OpenType, else the tag (YTUC).
-pub fn axis_label(tag: &str) -> String {
-    crate::i18n::trf("AxisLabel", &[&registered_axis(tag).map_or_else(|| tag.to_string(), crate::i18n::tr)])
-}
-
-/// Tooltip of a variable axis slider: `Variable Axes: Weight (wght)`; the
-/// name: registered by OpenType, else the one in the font (fvar), else none.
-pub fn axis_tip(tag: &str, font_name: Option<&str>) -> String {
+/// Label of an axis slider under the heading Variable Axes: the name and
+/// the tag, `Optical size (opsz)`, `Parametric Uppercase Height (YTUC)`;
+/// without a name, the tag alone.
+pub fn axis_title(tag: &str, font_name: Option<&str>) -> String {
     let name = registered_axis(tag).map(crate::i18n::tr).or_else(|| font_name.map(str::to_string)).filter(|n| !n.trim().is_empty());
     match name {
-        Some(n) => crate::i18n::trf("AxisTip", &[&n, tag]),
-        None => crate::i18n::trf("AxisTipTag", &[tag]),
+        Some(n) => format!("{n} ({tag})"),
+        None => tag.to_string(),
     }
 }
 
@@ -408,11 +403,9 @@ mod tests {
         assert_eq!(slider_rows(7, &[3, 4], 2, 360, 24, 100), [3, 2, 2]);
         assert_eq!(slider_rows(4, &[4], 1, 1300, 28, 100), [4]);
         assert_eq!(slider_rows(15, &[15], 1, 1260, 28, 100), [8, 7]);
-        assert_eq!(axis_label("YTUC"), "VA: YTUC");
-        assert_eq!(axis_label("wght"), "VA: Weight");
-        assert_eq!(axis_tip("YTUC", Some("Parametric Uppercase Height")), "Variable Axes: Parametric Uppercase Height (YTUC)");
-        assert_eq!(axis_tip("opsz", Some("Optical Size")), "Variable Axes: Optical size (opsz)");
-        assert_eq!(axis_tip("ABCD", None), "Variable Axes: ABCD");
+        assert_eq!(axis_title("opsz", Some("Optical Size")), "Optical size (opsz)");
+        assert_eq!(axis_title("YTUC", Some("Parametric Uppercase Height")), "Parametric Uppercase Height (YTUC)");
+        assert_eq!(axis_title("ABCD", None), "ABCD");
     }
 
     #[test]

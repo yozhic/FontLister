@@ -55,6 +55,18 @@ pub enum Hover {
     Tool(Tool),
     /// A switch of the panel (number in `features`).
     Feature(usize),
+    /// An axis slider of the panel (number in `axes`); the reset button of
+    /// the Variable Axes heading.
+    Axis(usize),
+    AxesReset,
+}
+
+/// What is dragged: a slider of the tool bar (number in `Geo::sliders`) or
+/// an axis slider of the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drag {
+    Slider(usize),
+    Axis(usize),
 }
 
 /// What the viewer does after a click.
@@ -106,8 +118,11 @@ struct Geo {
     left: i32,
     width: i32,
     /// Panel rows, panel coordinates (y from the top of its content): the
-    /// heading, the feature switches.
-    head: i32,
+    /// headings (y, text key), the reset button of Variable Axes, the axis
+    /// sliders, the feature switches.
+    heads: Vec<(i32, &'static str)>,
+    axes_reset: Option<RECT>,
+    axis_rows: Vec<RECT>,
     feature_rows: Vec<RECT>,
 }
 
@@ -145,8 +160,10 @@ pub struct TypetesterView {
     fonts: Option<Fonts>,
     geo: Option<Geo>,
     pub hover: Hover,
-    /// The slider being dragged (number in `Geo::sliders`).
-    pub drag: Option<usize>,
+    /// The slider being dragged.
+    pub drag: Option<Drag>,
+    /// The names of the axis sliders that do not fit (set when drawn).
+    axis_cut: Vec<bool>,
     /// The tool bar shows two rows (more rows: the fold button). A font
     /// opens unfolded.
     folded: bool,
@@ -176,6 +193,7 @@ impl Default for TypetesterView {
             geo: None,
             hover: Hover::None,
             drag: None,
+            axis_cut: Vec::new(),
             folded: false,
         }
     }
@@ -314,17 +332,10 @@ impl TypetesterView {
         let tw = with_font(dc, ui, || text_width(dc, &title)) + scale(12 + 28, dpi);
         let left_w = tw.clamp(5 * bs + scale(16, dpi), scale(200, dpi));
         // The sliders between the left and the right buttons: 2 above, 3
-        // below; with one or two axes Tracking goes up and the axes join the
-        // row below; with more axes (or a narrow window) as many rows as
-        // they need at their smallest width.
-        let mut knobs = vec![Knob::Size, Knob::Leading, Knob::Tracking, Knob::Indent, Knob::Space];
-        knobs.extend((0..self.axes.len()).map(Knob::Axis));
-        let preferred: &[usize] = match self.axes.len() {
-            0 => &[2, 3],
-            1 => &[3, 3],
-            2 => &[3, 4],
-            _ => &[],
-        };
+        // below; in a narrow window as many rows as they need at their
+        // smallest width. The variable axes are in the side panel.
+        let knobs = vec![Knob::Size, Knob::Leading, Knob::Tracking, Knob::Indent, Knob::Space];
+        let preferred: &[usize] = &[2, 3];
         let (from, to) = (p + left_w + gap, client.right - p - bs - gap);
         let rows = specimen::slider_rows(knobs.len(), preferred, 2, to - from, gap, min);
         let shown = if self.folded && rows.len() > 2 { 2 } else { rows.len() };
@@ -358,7 +369,7 @@ impl TypetesterView {
         let panel = st.features.then(|| rect(client.right - panel_w, bar_h, client.right, toolbar.top.max(bar_h)));
         let page = rect(0, bar_h, panel.map_or(client.right, |r| r.left), toolbar.top.max(bar_h));
         let view_h = page.bottom - page.top;
-        let mut geo = Geo { page, panel, toolbar, text_btn, aligns, sliders, panel_btn, reset_btn, fold_btn, left: 0, width: 0, head: 0, feature_rows: Vec::new() };
+        let mut geo = Geo { page, panel, toolbar, text_btn, aligns, sliders, panel_btn, reset_btn, fold_btn, left: 0, width: 0, heads: Vec::new(), axes_reset: None, axis_rows: Vec::new(), feature_rows: Vec::new() };
         let pp = pad(dpi);
         for bar in [0, sb] {
             geo.left = pp;
@@ -371,7 +382,22 @@ impl TypetesterView {
         // Panel rows.
         if let Some(pr) = panel {
             let (l, r) = (pr.left + scale(16, dpi), pr.right - scale(16, dpi));
-            let mut y = head_h(dpi);
+            let mut y = 0;
+            // Variable Axes: the heading with its reset button, a slider an
+            // axis; then OpenType Features.
+            if !self.axes.is_empty() {
+                geo.heads.push((y, "AxesTitle"));
+                let mid = y + head_h(dpi) / 2;
+                geo.axes_reset = Some(rect(r - bs, mid - bs / 2, r, mid - bs / 2 + bs));
+                y += head_h(dpi);
+                for _ in &self.axes {
+                    geo.axis_rows.push(rect(l, y, r, y + scale(36, dpi)));
+                    y += scale(44, dpi);
+                }
+                y += scale(8, dpi);
+            }
+            geo.heads.push((y, "FeaturesTitle"));
+            y += head_h(dpi);
             for _ in &self.features {
                 geo.feature_rows.push(rect(l, y, r, y + switch_h(dpi)));
                 y += switch_h(dpi);
@@ -493,6 +519,14 @@ impl TypetesterView {
         if !g.panel.is_some_and(|r| in_rect(&r, x, y)) {
             return Hover::None;
         }
+        if g.axes_reset.and_then(|r| self.panel_rect(g, &r)).is_some_and(|r| in_rect(&r, x, y)) {
+            return Hover::AxesReset;
+        }
+        for (i, r) in g.axis_rows.iter().enumerate() {
+            if self.panel_rect(g, r).is_some_and(|r| in_rect(&r, x, y)) {
+                return Hover::Axis(i);
+            }
+        }
         for (i, r) in g.feature_rows.iter().enumerate() {
             if self.panel_rect(g, r).is_some_and(|r| in_rect(&r, x, y)) {
                 return Hover::Feature(i);
@@ -524,14 +558,25 @@ impl TypetesterView {
                     Knob::Tracking => "TypetesterTracking",
                     Knob::Indent => "TypetesterIndent",
                     Knob::Space => "TypetesterSpaceAfter",
-                    Knob::Axis(a) => {
-                        let ax = self.axes.get(a)?;
-                        return Some((id(100 + i), specimen::axis_tip(&ax.tag, ax.name.as_deref())));
-                    }
+                    Knob::Axis(_) => return None,
                 };
                 Some((id(8 + i), tr(key)))
             }
-            Hover::Tool(Tool::Panel) => Some((id(20 + st.features as usize), tr(if st.features { "HideFeatures" } else { "ShowFeatures" }))),
+            Hover::Tool(Tool::Panel) => {
+                let key = match (st.features, self.axes.is_empty()) {
+                    (true, true) => "HideFeatures",
+                    (false, true) => "ShowFeatures",
+                    (true, false) => "HideAxesFeatures",
+                    (false, false) => "ShowAxesFeatures",
+                };
+                Some((id(20 + st.features as usize), tr(key)))
+            }
+            Hover::AxesReset => Some((id(23), tr("TypetesterReset"))),
+            // The name of an axis, when it is cut.
+            Hover::Axis(i) => {
+                let ax = self.axes.get(i)?;
+                self.axis_cut.get(i).copied().unwrap_or(false).then(|| (id(200 + i), specimen::axis_title(&ax.tag, ax.name.as_deref())))
+            }
             Hover::Tool(Tool::Reset) => Some((id(22), tr("TypetesterReset"))),
             Hover::Tool(Tool::Fold) => Some((id(24 + self.folded as usize), tr(if self.folded { "ExpandBar" } else { "CollapseBar" }))),
             Hover::Feature(i) => self.features.get(i).map(|f| {
@@ -563,8 +608,21 @@ impl TypetesterView {
                 Action::Relayout
             }
             Hover::Tool(Tool::Slider(i)) => {
-                self.drag = Some(i);
+                self.drag = Some(Drag::Slider(i));
                 self.drag_to(st, dpi, x);
+                Action::Relayout
+            }
+            Hover::Axis(a) if ctrl => {
+                self.reset_knob(st, Knob::Axis(a));
+                Action::Relayout
+            }
+            Hover::Axis(a) => {
+                self.drag = Some(Drag::Axis(a));
+                self.drag_to(st, dpi, x);
+                Action::Relayout
+            }
+            Hover::AxesReset => {
+                self.reset_axes();
                 Action::Relayout
             }
             Hover::Tool(Tool::Panel) => {
@@ -609,13 +667,15 @@ impl TypetesterView {
         }
     }
 
-    /// The reset button: the alignment and every slider at their factory
-    /// values, the features as HarfBuzz sets them by default.
+    /// The reset button of the tool bar: the alignment and every slider of
+    /// the tool bar at their factory values (the axes and the features stay).
     fn reset_all(&mut self, st: &mut TypetesterSettings) {
         st.look = st.default;
-        for f in &mut self.features {
-            f.on = crate::shaping::on_by_default(&f.tag);
-        }
+    }
+
+    /// The reset button of Variable Axes: every axis at the value the face
+    /// opened with.
+    fn reset_axes(&mut self) {
         self.coords = self.start.clone();
         if let Some(g) = &mut self.glyphs {
             if !self.coords.is_empty() {
@@ -689,10 +749,19 @@ impl TypetesterView {
 
     /// Dragging to mouse x. True: a value changed.
     pub fn drag_to(&mut self, st: &mut TypetesterSettings, dpi: i32, x: i32) -> bool {
-        let Some(i) = self.drag else { return false };
-        let Some((k, r)) = self.geo.as_ref().and_then(|g| g.sliders.get(i)).copied() else { return false };
+        let Some(g) = self.geo.clone() else { return false };
+        let (k, t) = match self.drag {
+            Some(Drag::Slider(i)) => {
+                let Some(&(k, r)) = g.sliders.get(i) else { return false };
+                (k, widgets::icon_slider_t(&r, dpi, x))
+            }
+            Some(Drag::Axis(a)) => {
+                let Some(r) = g.axis_rows.get(a).and_then(|r| self.panel_rect(&g, r)) else { return false };
+                (Knob::Axis(a), widgets::slider_t(&r, dpi, x))
+            }
+            None => return false,
+        };
         let Some((_, lo, hi, _)) = self.knob_range(st, k) else { return false };
-        let t = if matches!(k, Knob::Axis(_)) { widgets::slider_t(&r, dpi, x) } else { widgets::icon_slider_t(&r, dpi, x) };
         self.set_knob(st, k, lo + t * (hi - lo))
     }
 
@@ -705,6 +774,10 @@ impl TypetesterView {
             return Some(self.set_knob(st, *k, v + notches as f32 * step));
         }
         let pr = g.panel.filter(|r| in_rect(r, x, y))?;
+        if let Hover::Axis(a) = self.hover_at(x, y) {
+            let (v, _, _, step) = self.knob_range(st, Knob::Axis(a))?;
+            return Some(self.set_knob(st, Knob::Axis(a), v + notches as f32 * step));
+        }
         let view = pr.bottom - pr.top;
         self.panel_top = (self.panel_top - notches * scale(60, dpi)).clamp(0, (self.panel_height - view).max(0));
         Some(false)
@@ -763,12 +836,38 @@ impl TypetesterView {
             gdi::clip(dc, &pr);
             let dy = pr.top - self.panel_top;
             let l = pr.left + scale(16, dpi);
-            with_font(dc, bold, || {
-                gdi::text_color(dc, pal.text);
-                draw_text(dc, &tr("FeaturesTitle"), &rect(l, g.head + dy, pr.right - scale(16, dpi), g.head + dy + head_h(dpi)), gdi::LINE);
-            });
+            for &(y, key) in &g.heads {
+                with_font(dc, bold, || {
+                    gdi::text_color(dc, pal.text);
+                    draw_text(dc, &tr(key), &rect(l, y + dy, pr.right - scale(16, dpi), y + dy + head_h(dpi)), gdi::LINE);
+                });
+            }
+            // Variable Axes: the reset button (red under the mouse) and the
+            // sliders, labelled with the names of the axes.
+            if let Some(r) = g.axes_reset {
+                let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
+                let hot = self.hover == Hover::AxesReset;
+                if hot {
+                    fill(dc, &r, pal.hover);
+                }
+                gdi::flush();
+                widgets::icon(canvas, icons::RESTART, &r, scale(18, dpi), if hot { pal.danger } else { pal.dim }, &pr);
+            }
+            self.axis_cut = vec![false; self.axes.len()];
+            for (a, r) in g.axis_rows.iter().enumerate() {
+                let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
+                if r.bottom < pr.top || r.top > pr.bottom {
+                    continue;
+                }
+                let Some((v, lo, hi, _)) = self.knob_range(st, Knob::Axis(a)) else { continue };
+                let ax = &self.axes[a];
+                let (label, value) = (specimen::axis_title(&ax.tag, ax.name.as_deref()), crate::font::labels::num(v as f64));
+                self.axis_cut[a] = widgets::slider_label_cut(dc, small, dpi, &r, &label, &value);
+                let hot = self.hover == Hover::Axis(a) || self.drag == Some(Drag::Axis(a));
+                widgets::slider(dc, canvas, small, pal, dpi, &r, &label, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
+            }
             if self.features.is_empty() {
-                let y = g.head + head_h(dpi) + dy;
+                let y = g.heads.last().map_or(0, |h| h.0) + head_h(dpi) + dy;
                 with_font(dc, small, || {
                     gdi::text_color(dc, pal.dim);
                     draw_text(dc, &tr("NoFeatures"), &rect(l, y, pr.right - scale(16, dpi), y + scale(40, dpi)), gdi::WRAP);
@@ -860,14 +959,8 @@ impl TypetesterView {
         }
         for (i, (k, r)) in g.sliders.iter().enumerate() {
             let Some((v, lo, hi, _)) = self.knob_range(st, *k) else { continue };
-            let hot = self.hover == Hover::Tool(Tool::Slider(i)) || self.drag == Some(i);
+            let hot = self.hover == Hover::Tool(Tool::Slider(i)) || self.drag == Some(Drag::Slider(i));
             let t = (v - lo) / (hi - lo).max(f32::EPSILON);
-            // Variable axes: a label, not an icon (fonts have up to a dozen).
-            if let Knob::Axis(a) = k {
-                let ax = &self.axes[*a];
-                widgets::slider(dc, canvas, small, pal, dpi, r, &specimen::axis_label(&ax.tag), &crate::font::labels::num(v as f64), t, hot);
-                continue;
-            }
             let (shape, value) = match k {
                 Knob::Size => (icons::SIZE, format!("{} pt", v as i32)),
                 Knob::Leading => (icons::LINE_HEIGHT, format!("{} %", v as i32)),

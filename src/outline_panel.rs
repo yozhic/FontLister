@@ -20,8 +20,9 @@ use crate::widgets;
 const OPEN_MS: f32 = 180.0;
 const CLOSE_MS: f32 = 140.0;
 /// Zoom over the drawing fitted to the panel: when it opens (a third of the
-/// panel and 15 % more: the glyph whole with room around it), least, most.
-const ZOOM_START: f32 = 1.0 / 3.0 * 1.15;
+/// panel, 15 % and then 30 % more: the glyph whole with room around it),
+/// least, most.
+const ZOOM_START: f32 = 1.0 / 3.0 * 1.15 * 1.3;
 const ZOOM_MIN: f32 = 0.05;
 const ZOOM_MAX: f32 = 64.0;
 
@@ -71,13 +72,20 @@ pub struct OutlinePanel {
     /// Moving: the mouse and the font point in the middle where it began.
     pan: Option<((i32, i32), (f32, f32))>,
     pub hover_close: bool,
+    /// Show Nodes (the viewer keeps it in [Cache] GlyphNodes); its switch
+    /// at the bottom left, its width known once drawn.
+    pub nodes: bool,
+    pub hover_nodes: bool,
+    nodes_w: i32,
+    /// The colour of the glyph, 0xRRGGBB ([Glyphs] OutlineFill…Color).
+    pub fill: u32,
     geo: Option<Geo>,
     fonts: Option<Fonts>,
 }
 
 impl Default for OutlinePanel {
     fn default() -> OutlinePanel {
-        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover_close: false, geo: None, fonts: None }
+        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover_close: false, nodes: true, hover_nodes: false, nodes_w: 0, fill: 0xC7DEF1, geo: None, fonts: None }
     }
 }
 
@@ -203,8 +211,9 @@ impl OutlinePanel {
     /// from the sides.
     pub fn layout(&mut self, client: &RECT, bar_h: i32, toolbar_top: i32, dpi: i32) {
         let p = scale(20, dpi);
-        // The bottom edge on the top line of the tool bar.
-        let frame = rect(p, bar_h + scale(6, dpi), client.right - p, (toolbar_top + 1).max(bar_h + scale(80, dpi)));
+        // The top edge on the bottom line of the tab bar, the bottom edge on
+        // the top line of the tool bar.
+        let frame = rect(p, bar_h - 1, client.right - p, (toolbar_top + 1).max(bar_h + scale(80, dpi)));
         let title_h = scale(42, dpi);
         let title = rect(frame.left + scale(17, dpi), frame.top + 1, frame.right - scale(48, dpi), frame.top + title_h);
         let cs = scale(28, dpi);
@@ -218,11 +227,24 @@ impl OutlinePanel {
         self.open && self.geo.is_some_and(|g| in_rect(&g.frame, x, y))
     }
 
+    /// The Show Nodes switch: at the bottom left of the drawing.
+    fn nodes_rect(&self) -> Option<RECT> {
+        let g = self.geo?;
+        let (l, b) = (g.body.left + (g.body.right - g.body.left).min(17), g.body.bottom - 12);
+        Some(rect(l, b - 28, l + self.nodes_w.max(1), b))
+    }
+
     pub fn hover_at(&mut self, x: i32, y: i32) -> bool {
         let h = self.open && self.geo.is_some_and(|g| in_rect(&g.close, x, y));
-        let changed = h != self.hover_close;
-        self.hover_close = h;
+        let n = self.open && self.nodes_rect().is_some_and(|r| in_rect(&r, x, y));
+        let changed = h != self.hover_close || n != self.hover_nodes;
+        (self.hover_close, self.hover_nodes) = (h, n);
         changed
+    }
+
+    /// Is the mouse over a button of the panel (the hand cursor)?
+    pub fn is_button(&self) -> bool {
+        self.hover_close || self.hover_nodes
     }
 
     /// A click on the panel; true: it closed.
@@ -231,6 +253,11 @@ impl OutlinePanel {
             return self.close();
         }
         false
+    }
+
+    /// A click on Show Nodes: true when it was there.
+    pub fn click_nodes(&mut self, x: i32, y: i32) -> bool {
+        self.open && self.nodes_rect().is_some_and(|r| in_rect(&r, x, y))
     }
 
     pub fn tip(&self) -> Option<(usize, String)> {
@@ -277,9 +304,11 @@ impl OutlinePanel {
         let fr = g.frame;
         let band = scale(16, dpi);
         gdi::flush();
-        let area = rect(0, (g0.frame.top - band).max(0), canvas.w, toolbar_top.min(canvas.h));
+        // The tab bar stays as it is: nothing is drawn over it.
+        let top = g0.frame.top + 1;
+        let area = rect(0, top, canvas.w, toolbar_top.min(canvas.h));
         let kept = (alpha < 1.0).then(|| widgets::snapshot(canvas, &area));
-        let page = rect(0, 0, canvas.w, toolbar_top.min(canvas.h));
+        let page = rect(0, top, canvas.w, toolbar_top.min(canvas.h));
         let dark = pal.back & 0xFF < 0x80;
         widgets::shadow(canvas, &fr, band, if dark { 70 } else { 16 }, &page);
         fill(dc, &fr, pal.line);
@@ -351,15 +380,17 @@ impl OutlinePanel {
             dim: rgb(pal.dim),
             line: rgb(pal.line),
             accent: rgb(pal.accent),
-            fill: rgb(pal.accent),
-            fill_alpha: if pal.back & 0xFF < 0x80 { 90 } else { 56 },
+            fill: self.fill,
         };
+        // Nodes as large as when the em is 700 px and more, smaller below.
+        let hair = dpi as f32 / 96.0;
+        let node_k = (m.upem.max(1) as f32 * v.k / (700.0 * hair)).min(1.0);
+        let mode = outline::Mode { hair, solid: self.solid, nodes: self.nodes, node_k };
         gdi::flush();
         let part = (body.left.max(0) as usize, body.top.max(0) as usize, (body.right.min(canvas.w) - body.left.max(0)).max(0) as usize, (body.bottom.min(canvas.h) - body.top.max(0)).max(0) as usize);
         let bits = unsafe { std::slice::from_raw_parts_mut(canvas.bits, (canvas.w * canvas.h) as usize) };
-        let solid = self.solid;
         outline::with_pixmap(bits, canvas.w as usize, part, |pm| {
-            outline::draw(pm, &o, &v, &Guides { metrics: &lines, from: (left - scale(6, dpi)) as f32, dims: &dims }, &colors, dpi as f32 / 96.0, solid);
+            outline::draw(pm, &o, &v, &Guides { metrics: &lines, from: (left - scale(6, dpi)) as f32, dims: &dims }, &colors, &mode);
         });
         // Labels: the metrics at the left edge (pushed apart when lines are
         // close), the dimensions, the UPM.
@@ -420,5 +451,12 @@ impl OutlinePanel {
             draw_text(dc, &text, &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
         });
         gdi::unclip(dc);
+        // Show Nodes at the bottom left.
+        self.nodes_w = widgets::switch_width(dc, ui, dpi, &tr("ShowNodes"));
+        if let Some(r) = self.nodes_rect() {
+            let r = rect(r.left, r.top - (self.geo.map_or(0, |g| g.body.bottom) - body.bottom), r.right, r.bottom - (self.geo.map_or(0, |g| g.body.bottom) - body.bottom));
+            fill(dc, &r, pal.back);
+            widgets::switch(dc, canvas, ui, pal, dpi, &r, self.nodes, true, &tr("ShowNodes"), self.hover_nodes);
+        }
     }
 }

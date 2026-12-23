@@ -268,7 +268,10 @@ pub fn slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: 
     with_font(dc, font, || {
         gdi::text_color(dc, pal.dim);
         let flags = windows_sys::Win32::Graphics::Gdi::DT_VCENTER | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE | windows_sys::Win32::Graphics::Gdi::DT_NOPREFIX;
-        draw_text(dc, label, &rect(r.left, r.top, r.right, mid), flags | windows_sys::Win32::Graphics::Gdi::DT_LEFT);
+        // The label stops before the value, cut with an ellipsis.
+        let vw = text_width(dc, value);
+        let lr = rect(r.left, r.top, (r.right - vw - scale(8, dpi)).max(r.left), mid);
+        draw_text(dc, label, &lr, flags | windows_sys::Win32::Graphics::Gdi::DT_LEFT | windows_sys::Win32::Graphics::Gdi::DT_END_ELLIPSIS);
         draw_text(dc, value, &rect(r.left, r.top, r.right, mid), flags | windows_sys::Win32::Graphics::Gdi::DT_RIGHT);
     });
     let ty = (mid + (r.bottom - mid) / 2) as f32;
@@ -296,6 +299,11 @@ pub fn icon_slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32
 /// The rail of an icon slider: mouse x to 0–1 as `slider_t`.
 pub fn icon_slider_t(r: &RECT, dpi: i32, x: i32) -> f32 {
     slider_t(&rect(r.left + scale(18, dpi) + scale(8, dpi), r.top, r.right, r.bottom), dpi, x)
+}
+
+/// The label of a slider does not fit before its value (it is cut).
+pub fn slider_label_cut(dc: HDC, font: HFONT, dpi: i32, r: &RECT, label: &str, value: &str) -> bool {
+    with_font(dc, font, || text_width(dc, label) > r.right - r.left - text_width(dc, value) - scale(8, dpi))
 }
 
 /// Ends of the rail: the knob stays inside the slider.

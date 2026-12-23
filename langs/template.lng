@@ -397,12 +397,6 @@ CustomMenuTip=Choose the text
 SizeOff=Off
 
 ; --- Variable axes ---
-; VA: %1
-AxisLabel=VA: %1
-; Variable Axes: %1 (%2)
-AxisTip=Variable Axes: %1 (%2)
-; Variable Axes: %1
-AxisTipTag=Variable Axes: %1
 ; Weight
 AxisWght=Weight
 ; Width
@@ -415,6 +409,10 @@ AxisSlnt=Slant
 AxisItal=Italic
 
 ; --- Specimen ---
+; Show Variable Axes
+ShowAxes=Show Variable Axes
+; Hide Variable Axes
+HideAxes=Hide Variable Axes
 ; Collapse Toolbar
 CollapseBar=Collapse Toolbar
 ; Expand Toolbar
@@ -445,6 +443,12 @@ TypetesterTextTip=Choose the text
 ShowFeatures=Show OpenType Features
 ; Hide OpenType Features
 HideFeatures=Hide OpenType Features
+; Show Variable Axes and OpenType Features
+ShowAxesFeatures=Show Variable Axes and OpenType Features
+; Hide Variable Axes and OpenType Features
+HideAxesFeatures=Hide Variable Axes and OpenType Features
+; Variable Axes
+AxesTitle=Variable Axes
 ; Reset to Defaults
 TypetesterReset=Reset to Defaults
 ; OpenType Features
@@ -463,6 +467,8 @@ OutlineBitmap=This glyph has no outline (a bitmap font or a bitmap glyph).
 UnitsPerEmValue=Units Per eM: %1
 ; Zoom: %1%
 ZoomValue=Zoom: %1%
+; Show nodes
+ShowNodes=Show nodes
 ; LSB
 DimLsb=LSB
 ; box

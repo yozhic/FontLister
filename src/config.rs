@@ -142,6 +142,8 @@ pub struct SpecimenSettings {
     /// [Cache] has none, Ctrl+0, Ctrl+click on the slider.
     pub size_default: i32,
     pub custom_default: i32,
+    /// The Variable Axes panel is open ([Cache] SpecimenAxes).
+    pub axes_open: bool,
     /// NotDef: how a missing glyph looks (Specimen and Typetester).
     pub notdef: NotDef,
 }
@@ -161,6 +163,7 @@ impl Default for SpecimenSettings {
             custom_size: CUSTOM_SIZE,
             size_default: SPECIMEN_SIZE,
             custom_default: CUSTOM_SIZE,
+            axes_open: false,
             notdef: NotDef::Font,
         }
     }
@@ -326,6 +329,10 @@ pub fn parse_code_points(s: &str) -> Vec<u32> {
 pub const BAR_COLORS: [u32; 4] = [0x0067C0, 0x4CC2FF, 0x91A3B0, 0x91A3B0];
 pub const BAR_COLOR_KEYS: [&str; 4] = ["BaseSetLightColor", "BaseSetDarkColor", "AllSetsLightColor", "AllSetsDarkColor"];
 
+/// Default colours of the glyph of the outline panel: the accent of each
+/// theme at 22 % and 35 % over its background, made opaque.
+pub const OUTLINE_FILL: [u32; 2] = [0xC7DEF1, 0x30596F];
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -364,6 +371,11 @@ pub struct Settings {
     pub glyph_not_covered: bool,
     pub glyph_cell: i32,
     pub glyph_metrics: bool,
+    /// The outline panel: nodes and handles shown ([Cache] GlyphNodes); the
+    /// glyph colour, 0xRRGGBB, light and dark theme ([Glyphs]
+    /// OutlineFillLightColor, OutlineFillDarkColor).
+    pub glyph_nodes: bool,
+    pub outline_fill: [u32; 2],
     /// Specimen tab: headings, rows of the sample texts, text sizes.
     pub specimen: SpecimenSettings,
     pub typetester: TypetesterSettings,
@@ -410,6 +422,8 @@ impl Default for Settings {
             glyph_not_covered: false,
             glyph_cell: 36,
             glyph_metrics: true,
+            glyph_nodes: true,
+            outline_fill: OUTLINE_FILL,
             specimen: SpecimenSettings::default(),
             typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
@@ -501,6 +515,9 @@ impl Settings {
             if let Some(v) = int(SEC_CACHE, "CustomTextSize", 0, SPECIMEN_SIZE_MAX).filter(custom_ok) {
                 sp.custom_size = v;
             }
+            if let Some(v) = int(SEC_CACHE, "SpecimenAxes", 0, 1) {
+                sp.axes_open = v == 1;
+            }
             if let Some(v) = int(SEC_SPECIMEN, "Custom", 1, 9999) {
                 sp.custom = v as usize - 1;
             }
@@ -547,6 +564,14 @@ impl Settings {
         }
         if let Some(v) = flag("GlyphMetrics") {
             s.glyph_metrics = v;
+        }
+        if let Some(v) = flag("GlyphNodes") {
+            s.glyph_nodes = v;
+        }
+        for (i, key) in ["OutlineFillLightColor", "OutlineFillDarkColor"].iter().enumerate() {
+            if let Some(c) = get(SEC_GLYPHS, key).and_then(|v| parse_color(&v)) {
+                s.outline_fill[i] = c;
+            }
         }
         if let Some(v) = flag("InfoChecks") {
             s.info_checks = v;
@@ -660,7 +685,8 @@ mod tests {
         assert_eq!(s.headings, Settings::default().headings, "sample = defaults");
         assert_eq!(s.tables_layout, TablesLayout::Default);
         assert_eq!(s.glyph_headings, Settings::default().glyph_headings, "sample = defaults");
-        assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics), (false, false, 36, true));
+        assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics, s.glyph_nodes), (false, false, 36, true, true));
+        assert_eq!(s.outline_fill, OUTLINE_FILL, "sample = defaults");
         assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
