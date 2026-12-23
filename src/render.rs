@@ -408,7 +408,7 @@ impl Glyphs {
         face.load_glyph(gid, freetype::face::LoadFlag::NO_SCALE | freetype::face::LoadFlag::NO_HINTING | freetype::face::LoadFlag::NO_BITMAP).ok()?;
         let slot = face.glyph();
         let advance = slot.metrics().horiAdvance as f32;
-        let mut out = crate::outline::Outline { contours: Vec::new(), advance };
+        let mut out = crate::outline::Outline { contours: Vec::new(), advance, image_box: None };
         let Some(o) = slot.outline() else { return Some(out) };
         let (pts, tags) = (o.points(), o.tags());
         let mut start = 0usize;

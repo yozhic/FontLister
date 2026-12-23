@@ -20,11 +20,13 @@ pub struct Pt {
     pub cubic: bool,
 }
 
-/// The contours of a glyph and its advance width, font units.
+/// The contours of a glyph and its advance width, font units; for a colour
+/// glyph without contours the box of its picture (x0, y0, x1, y1).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub contours: Vec<Vec<Pt>>,
     pub advance: f32,
+    pub image_box: Option<(f32, f32, f32, f32)>,
 }
 
 impl Outline {
@@ -80,7 +82,7 @@ impl Outline {
     /// contours (a space).
     pub fn bbox(&self) -> Option<kurbo::Rect> {
         if self.contours.iter().all(|c| c.is_empty()) {
-            return None;
+            return self.image_box.map(|(x0, y0, x1, y1)| kurbo::Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64));
         }
         Some(self.path().bounding_box())
     }
@@ -219,13 +221,15 @@ pub struct Guides<'a> {
 /// How to draw: `hair` the width of a thin line (1 at 100 % scale),
 /// `solid` the glyph filled in the text colour without its points (Space
 /// held), `nodes` the nodes and handles shown, `node_k` their size (1 when
-/// the glyph is large, smaller as it gets smaller).
+/// the glyph is large, smaller as it gets smaller), `fill` the outline
+/// filled (not for a colour glyph: its picture is under the drawing).
 #[derive(Clone, Copy, Debug)]
 pub struct Mode {
     pub hair: f32,
     pub solid: bool,
     pub nodes: bool,
     pub node_k: f32,
+    pub fill: bool,
 }
 
 /// Draw the glyph into `pm` (pixels of the drawing). The fill is opaque
@@ -236,7 +240,7 @@ pub fn draw(pm: &mut PixmapMut, o: &Outline, v: &View, g: &Guides, c: &Colors, m
     let hair = m.hair.max(1.0);
     let tf = Transform::from_row(v.k, 0.0, 0.0, -v.k, v.ox, v.oy);
     let path = to_skia(&o.path());
-    if let (Some(path), false) = (&path, m.solid) {
+    if let (Some(path), false, true) = (&path, m.solid, m.fill) {
         pm.fill_path(path, &paint(c.fill, 255), FillRule::Winding, tf, None);
     }
     // Metric lines across, side bearing lines down.
@@ -420,11 +424,11 @@ mod tests {
     fn curves_and_bounds() {
         // A TrueType "o": four quadratic control points only, the on-curve
         // points implied between them; a circle of radius 100 around (0, 0).
-        let o = Outline { contours: vec![vec![pt(100.0, 100.0, false), pt(-100.0, 100.0, false), pt(-100.0, -100.0, false), pt(100.0, -100.0, false)]], advance: 300.0 };
+        let o = Outline { contours: vec![vec![pt(100.0, 100.0, false), pt(-100.0, 100.0, false), pt(-100.0, -100.0, false), pt(100.0, -100.0, false)]], advance: 300.0, image_box: None };
         let b = o.bbox().unwrap();
         assert!((b.x0 + 100.0).abs() < 0.01 && (b.y1 - 100.0).abs() < 0.01, "{b:?}");
         // The bounds are those of the curve, not of the control points.
-        let o = Outline { contours: vec![vec![pt(0.0, 0.0, true), pt(50.0, 100.0, false), pt(100.0, 0.0, true)]], advance: 120.0 };
+        let o = Outline { contours: vec![vec![pt(0.0, 0.0, true), pt(50.0, 100.0, false), pt(100.0, 0.0, true)]], advance: 120.0, image_box: None };
         let b = o.bbox().unwrap();
         assert!((b.y1 - 50.0).abs() < 0.01, "{b:?}");
         assert_eq!(Outline::default().bbox(), None);
@@ -441,7 +445,7 @@ mod tests {
         assert!((fx - 300.0).abs() < 1e-3 && (fy - 300.0).abs() < 1e-3);
         // Cubic (CFF): two control points between nodes.
         let c = |x, y, on| Pt { x, y, on, cubic: !on };
-        let o = Outline { contours: vec![vec![c(0.0, 0.0, true), c(0.0, 100.0, false), c(100.0, 100.0, false), c(100.0, 0.0, true)]], advance: 100.0 };
+        let o = Outline { contours: vec![vec![c(0.0, 0.0, true), c(0.0, 100.0, false), c(100.0, 100.0, false), c(100.0, 0.0, true)]], advance: 100.0, image_box: None };
         assert!((o.bbox().unwrap().y1 - 75.0).abs() < 0.01);
         assert!(!smooth(&o.contours[0], 0));
     }
@@ -449,12 +453,12 @@ mod tests {
     #[test]
     fn draws() {
         let mut bits = vec![0x00FF_FFFFu32; 64 * 64];
-        let o = Outline { contours: vec![vec![pt(10.0, 10.0, true), pt(50.0, 10.0, true), pt(50.0, 50.0, true), pt(10.0, 50.0, true)]], advance: 60.0 };
+        let o = Outline { contours: vec![vec![pt(10.0, 10.0, true), pt(50.0, 10.0, true), pt(50.0, 50.0, true), pt(10.0, 50.0, true)]], advance: 60.0, image_box: None };
         let v = View { k: 1.0, ox: 0.0, oy: 64.0 };
         let c = Colors { back: 0xFFFFFF, text: 0x000000, dim: 0x808080, line: 0xDDDDDD, accent: 0x0067C0, fill: 0xC7DEF1 };
-        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[(0.0, true)], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: true, nodes: true, node_k: 1.0 }));
+        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[(0.0, true)], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: true, nodes: true, node_k: 1.0, fill: true }));
         // Solid: black inside the square (y 30 up = row 34).
         assert_eq!(bits[34 * 64 + 30], 0);
-        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: false, nodes: true, node_k: 0.3 }));
+        with_pixmap(&mut bits, 64, (0, 0, 64, 64), |pm| draw(pm, &o, &v, &Guides { metrics: &[], from: 0.0, dims: &[] }, &c, &Mode { hair: 1.0, solid: false, nodes: true, node_k: 0.3, fill: true }));
     }
 }

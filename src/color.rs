@@ -182,6 +182,7 @@ impl ColorFont {
             outline_transform: Matrix::default(),
             transforms: Vec::new(),
             clips: Vec::new(),
+            layers: Vec::new(),
         };
         // Font units are y up; flip into the OpenType-SVG space.
         p.svg.push_str(r#"<svg xmlns="http://www.w3.org/2000/svg"><g transform="matrix(1 0 0 -1 0 0)">"#);
@@ -446,6 +447,38 @@ struct Painter<'a> {
     transforms: Vec<Matrix<f32>>,
     /// Bounds of the active clips in the root space; None = empty clip.
     clips: Vec<Option<tiny_skia::Rect>>,
+    /// Open layers: the composite mode, where the layer's content starts
+    /// in `svg`, and whether a `<g>` was written for it.
+    layers: Vec<(CompositeMode, usize, bool)>,
+}
+
+/// A Porter-Duff composite mode: SVG has no such blending, the layer is
+/// rebuilt with masks when it closes.
+fn porter_duff(m: CompositeMode) -> bool {
+    matches!(
+        m,
+        CompositeMode::Clear
+            | CompositeMode::Src
+            | CompositeMode::Dest
+            | CompositeMode::DestOver
+            | CompositeMode::SrcIn
+            | CompositeMode::DestIn
+            | CompositeMode::SrcOut
+            | CompositeMode::DestOut
+            | CompositeMode::SrcAtop
+            | CompositeMode::DestAtop
+            | CompositeMode::Xor
+    )
+}
+
+/// `a` where `b` is (`inside`), or where `b` is not: a mask by the alpha
+/// of `b` (inverted: white everywhere, `b` drawn black over it).
+fn masked(a: &str, b: &str, inside: bool, id: &str) -> String {
+    if inside {
+        format!(r#"<mask id="{id}" style="mask-type:alpha">{b}</mask><g mask="url(#{id})">{a}</g>"#)
+    } else {
+        format!(r##"<mask id="{id}"><rect x="-100000" y="-100000" width="200000" height="200000" fill="#fff"/><g style="filter:brightness(0)">{b}</g></mask><g mask="url(#{id})">{a}</g>"##)
+    }
 }
 
 fn ts(m: Matrix<f32>) -> tiny_skia::Transform {
@@ -766,11 +799,42 @@ impl PaintSink for Painter<'_> {
             CompositeMode::HslLuminosity => "luminosity",
             _ => "normal",
         };
+        // Porter-Duff modes (PaintComposite: source and backdrop): no group;
+        // the two are put together with masks when the layer closes.
+        if porter_duff(mode) && !self.layers.is_empty() {
+            self.layers.push((mode, self.svg.len(), false));
+            return;
+        }
         let _ = write!(self.svg, r#"<g style="mix-blend-mode:{blend};isolation:isolate">"#);
+        self.layers.push((mode, self.svg.len(), true));
     }
 
     fn pop_layer(&mut self) {
-        self.svg.push_str("</g>");
+        let Some((mode, start, group)) = self.layers.pop() else { return };
+        if group {
+            self.svg.push_str("</g>");
+            return;
+        }
+        // The backdrop: from the start of the enclosing layer to this one.
+        let from = self.layers.last().map_or(0, |l| l.1).min(start);
+        let (d, s) = (self.svg[from..start].to_string(), self.svg[start..].to_string());
+        self.svg.truncate(from);
+        let (m1, m2) = (self.id("m"), self.id("m"));
+        let out = match mode {
+            CompositeMode::Clear => String::new(),
+            CompositeMode::Src => s,
+            CompositeMode::Dest => d,
+            CompositeMode::DestOver => format!("{s}{d}"),
+            CompositeMode::SrcIn => masked(&s, &d, true, &m1),
+            CompositeMode::DestIn => masked(&d, &s, true, &m1),
+            CompositeMode::SrcOut => masked(&s, &d, false, &m1),
+            CompositeMode::DestOut => masked(&d, &s, false, &m1),
+            CompositeMode::SrcAtop => format!("{d}{}", masked(&s, &d, true, &m1)),
+            CompositeMode::DestAtop => format!("{s}{}", masked(&d, &s, true, &m1)),
+            CompositeMode::Xor => format!("{}{}", masked(&s, &d, false, &m1), masked(&d, &s, false, &m2)),
+            _ => format!("{d}{s}"),
+        };
+        self.svg.push_str(&out);
     }
 }
 

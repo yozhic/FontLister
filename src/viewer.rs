@@ -380,6 +380,9 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     v.cv.animate = gdi::animations_on();
     v.op.animate = v.cv.animate;
     v.sv.animate = v.cv.animate;
+    v.tv.animate = v.cv.animate;
+    v.op.zoom_default = v.settings.outline_zoom_default;
+    v.op.set_zoom(v.settings.outline_zoom);
     v.face_names = v.file.face_names();
     v.make_fonts();
     v.apply_scrollbar_theme();
@@ -501,6 +504,7 @@ pub fn hook_key(vk: u16) -> bool {
                 },
                 None,
             );
+            v.settings.outline_zoom = v.op.zoom_value();
             v.invalidate();
             true
         }
@@ -1335,6 +1339,7 @@ impl Viewer {
                 }
                 self.hide_tip();
                 self.layout_typetester();
+                self.start_anim();
             }
             typetester_page::Action::TextMenu { at } => {
                 self.hide_tip();
@@ -1386,7 +1391,7 @@ impl Viewer {
 
     /// The language panel opens or closes: redraw until it is done.
     fn start_anim(&mut self) {
-        if self.cv.animating() || self.op.animating() || self.sv.animating() {
+        if self.cv.animating() || self.op.animating() || self.sv.animating() || self.tv.animating() {
             unsafe { SetTimer(self.hwnd, TIMER_ANIM, 15, None) };
         }
     }
@@ -1483,6 +1488,15 @@ impl Viewer {
             Some(glyphs_page::Sel::Gid(g)) => Shown { title: gl.and_then(|gl| gl.glyph_name(g)).unwrap_or_else(|| format!("#{g}")), gid: Some(g) },
             None => Shown { title: String::new(), gid: None },
         }
+    }
+
+    /// The outline panel: the previous (-1) or the next (1) glyph.
+    fn outline_step(&mut self, by: i32) {
+        if self.gv.step(by, 0) {
+            self.op.new_glyph();
+            self.show_selected();
+        }
+        self.invalidate();
     }
 
     /// The outline panel is over the Glyphs tab (open, opening or closing).
@@ -1606,6 +1620,7 @@ impl Viewer {
             ("GlyphCellSize", old.glyph_cell != s.glyph_cell, s.glyph_cell.to_string()),
             ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
             ("GlyphNodes", old.glyph_nodes != s.glyph_nodes, b(s.glyph_nodes).to_string()),
+            ("OutlineZoom", (old.outline_zoom - s.outline_zoom).abs() > 1e-4, format!("{:.1}", s.outline_zoom * 100.0).trim_end_matches(".0").to_string()),
             ("InfoChecks", old.info_checks != s.info_checks, b(s.info_checks).to_string()),
             ("InfoTechSpecs", old.info_tech != s.info_tech, b(s.info_tech).to_string()),
         ];
@@ -1907,8 +1922,8 @@ impl Viewer {
     fn on_timer(&mut self, id: usize) {
         if id == TIMER_ANIM {
             let was = self.op.animating();
-            let (a, b, c) = (self.cv.tick(), self.op.tick(), self.sv.tick());
-            if !a && !b && !c {
+            let (a, b, c, d) = (self.cv.tick(), self.op.tick(), self.sv.tick(), self.tv.tick());
+            if !a && !b && !c && !d {
                 unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
             }
             // The outline panel closed: the scroll bars and the filter back.
@@ -1959,7 +1974,7 @@ impl Viewer {
         }
         if self.tab == TAB_TYPETESTER {
             if self.tv.drag.is_some() {
-                if self.tv.drag_to(&mut self.settings.typetester, self.dpi, x) {
+                if self.tv.drag_to(&mut self.settings.typetester, self.dpi, x, y) {
                     self.layout_typetester();
                 }
                 return;
@@ -2112,17 +2127,30 @@ impl Viewer {
                 self.set_outline_cursor();
                 return;
             }
-            if self.op.click_nodes(x, y) {
-                self.settings.glyph_nodes = !self.settings.glyph_nodes;
-                self.invalidate();
-                return;
-            }
-            if self.op.click(x, y) {
-                self.hide_tip();
-                self.start_anim();
-                self.update_scrollbar();
-                self.invalidate();
-                return;
+            match self.op.click(x, y) {
+                crate::outline_panel::Click::None => {}
+                crate::outline_panel::Click::Closed => {
+                    self.hide_tip();
+                    self.start_anim();
+                    self.update_scrollbar();
+                    self.invalidate();
+                    return;
+                }
+                crate::outline_panel::Click::Nodes => {
+                    self.settings.glyph_nodes = !self.settings.glyph_nodes;
+                    self.invalidate();
+                    return;
+                }
+                crate::outline_panel::Click::Zoomed => {
+                    self.settings.outline_zoom = self.op.zoom_value();
+                    self.invalidate();
+                    return;
+                }
+                crate::outline_panel::Click::Prev | crate::outline_panel::Click::Next => {
+                    let by = if self.op.click_side() < 0 { -1 } else { 1 };
+                    self.outline_step(by);
+                    return;
+                }
             }
             if self.op.covers(x, y) {
                 return;
@@ -2409,6 +2437,7 @@ impl Viewer {
             if self.tab == TAB_GLYPHS && self.op.is_open() {
                 if ctrl {
                     self.op.zoom(Some(notches), Some((pt.x, pt.y)));
+                    self.settings.outline_zoom = self.op.zoom_value();
                     self.invalidate();
                 }
                 return;
@@ -2548,11 +2577,12 @@ fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
             return std::ptr::null_mut();
         }
         std::slice::from_raw_parts_mut(bits as *mut u32, image.len()).copy_from_slice(&image);
-        // The mask: 1 (screen kept) where the picture is empty.
+        // The mask: 1 (the screen kept, the picture mixed over it) wherever
+        // the picture is not opaque; 0 would mix it over black.
         let stride = ((size + 15) / 16 * 2) as usize;
         let mut mask_bits = vec![0u8; stride * size as usize];
         for (i, p) in image.iter().enumerate() {
-            if p >> 24 == 0 {
+            if p >> 24 < 255 {
                 let (x, y) = (i % size as usize, i / size as usize);
                 mask_bits[y * stride + x / 8] |= 0x80 >> (x % 8);
             }
@@ -2668,6 +2698,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             if v.gv.hover != GHover::None {
                 v.gv.hover = GHover::None;
+                dirty = true;
+            }
+            if v.op.hover_at(-1, -1) {
                 dirty = true;
             }
             if v.cv.hover != coverage_page::Hover::None {

@@ -469,6 +469,16 @@ UnitsPerEmValue=Units Per eM: %1
 ZoomValue=Zoom: %1%
 ; Show nodes
 ShowNodes=Show nodes
+; Zoom in (Ctrl+plus)
+ZoomInTip=Zoom in (Ctrl+plus)
+; Zoom out (Ctrl+minus)
+ZoomOutTip=Zoom out (Ctrl+minus)
+; Default zoom (Ctrl+0)
+ZoomResetTip=Default zoom (Ctrl+0)
+; Previous glyph (Left)
+PrevGlyphTip=Previous glyph (Left)
+; Next glyph (Right)
+NextGlyphTip=Next glyph (Right)
 ; LSB
 DimLsb=LSB
 ; box

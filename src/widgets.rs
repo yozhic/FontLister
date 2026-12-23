@@ -8,6 +8,25 @@ use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
 use crate::gdi::{self, Canvas, Palette, draw_text, fill, rect, scale, text_width, with_font};
 use crate::icons;
 
+thread_local! {
+    /// A region the pixel drawing of switches and sliders stays inside (a
+    /// scrolled panel); GDI text is clipped with `gdi::clip`.
+    static LIMIT: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keep the pixels of switches and sliders inside `r` (None: no limit).
+pub fn limit(r: Option<RECT>) {
+    LIMIT.with(|l| l.set(r));
+}
+
+/// `r` cut to the limit.
+fn limited(r: &RECT) -> RECT {
+    match LIMIT.with(|l| l.get()) {
+        Some(c) => rect(r.left.max(c.left), r.top.max(c.top), r.right.min(c.right), r.bottom.min(c.bottom)),
+        None => *r,
+    }
+}
+
 /// A switch ("pill") with its label on the right.
 #[allow(clippy::too_many_arguments)]
 pub fn switch(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: &RECT, on: bool, enabled: bool, label: &str, hover: bool) {
@@ -15,7 +34,7 @@ pub fn switch(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: 
     let l = r.left as f32;
     let t = (r.top + r.bottom) as f32 / 2.0 - h / 2.0;
     gdi::flush();
-    let clip = *r;
+    let clip = limited(r);
     let track = if !enabled {
         pal.line
     } else if on {
@@ -278,6 +297,7 @@ pub fn slider(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r: 
     let (l, rr) = slider_rail(r, dpi);
     let knob = l as f32 + t.clamp(0.0, 1.0) * (rr - l) as f32;
     gdi::flush();
+    let r = &limited(r);
     canvas.round_rect(l as f32, ty - 1.5, rr as f32, ty + 1.5, 1.5, pal.line, r);
     canvas.round_rect(l as f32, ty - 1.5, knob, ty + 1.5, 1.5, pal.accent, r);
     let kr = scale(7, dpi) as f32;

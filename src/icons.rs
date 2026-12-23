@@ -4,7 +4,8 @@
 //! text-align-justify, a-large-small, list-indent-increase,
 //! between-horizontal-end, panel-right-open, panel-right-close,
 //! line-height, letter-spacing, list-restart, chevrons-down, chevrons-up,
-//! hand, hand-grab, panel-top-close, panel-top-open.
+//! hand, hand-grab, panel-top-close, panel-top-open, chevron-left,
+//! rotate-ccw.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -193,6 +194,18 @@ pub const CHEVRONS_UP: Icon = &[&[(17.0, 11.0), (12.0, 6.0), (7.0, 11.0)], &[(17
 pub const PANEL_TOP_CLOSE: Icon = &[PANEL_FRAME, &[(3.0, 9.0), (21.0, 9.0)], &[(9.0, 16.0), (12.0, 13.0), (15.0, 16.0)]];
 /// panel-top-open: the frame, `<path d="M3 9h18"/><path d="m15 14-3 3-3-3"/>`
 pub const PANEL_TOP_OPEN: Icon = &[PANEL_FRAME, &[(3.0, 9.0), (21.0, 9.0)], &[(15.0, 14.0), (12.0, 17.0), (9.0, 14.0)]];
+/// chevron-left: `<path d="m15 18-6-6 6-6"/>`
+pub const CHEVRON_LEFT: Icon = &[&[(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)]];
+/// rotate-ccw: `<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+/// <path d="M3 3v5h5"/>`; the arcs as segments.
+pub const ROTATE_CCW: Icon = &[
+    &[
+        (3.0, 12.0), (3.31, 14.33), (4.21, 16.5), (5.64, 18.36), (7.5, 19.79), (9.67, 20.69), (12.0, 21.0), (14.33, 20.69), (16.5, 19.79),
+        (18.36, 18.36), (19.79, 16.5), (20.69, 14.33), (21.0, 12.0), (20.69, 9.67), (19.79, 7.5), (18.36, 5.64), (16.5, 4.21), (14.33, 3.31),
+        (12.0, 3.0), (10.1, 3.19), (8.28, 3.75), (6.6, 4.66), (5.26, 5.74), (3.0, 8.0),
+    ],
+    &[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)],
+];
 /// panel-right-open: the frame and `<path d="m10 15-3-3 3-3"/>`
 pub const PANEL_RIGHT_OPEN: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(10.0, 15.0), (7.0, 12.0), (10.0, 9.0)]];
 /// panel-right-close: the frame and `<path d="m8 9 3 3-3 3"/>`
@@ -291,10 +304,10 @@ pub fn raster_stroke(icon: Icon, x0: i32, y0: i32, size: i32, width: f32) -> Vec
 /// A cursor picture of `size`×`size` pixels (0xAARRGGBB): the icon
 /// `icon_px` pixels large in the middle, black strokes, the inside of the
 /// closed shape white, a white rim of `rim` pixels around. Drawn four times
-/// larger and reduced: the black strokes go smoothly into the white; a
-/// pixel is either opaque or empty (half covered or more: opaque), so the
-/// outer edge of the rim has no half-transparent pixels, which Windows
-/// mixes into a grey fringe.
+/// larger and reduced: smooth edges, the outer edge of the rim half
+/// transparent (white at its share of cover). The cursor mask must keep the
+/// screen under every pixel that is not opaque, else Windows mixes it with
+/// black (the grey fringe of 0.6.2).
 pub fn cursor_image(icon: Icon, size: i32, icon_px: i32, rim: f32) -> Vec<u32> {
     const S: i32 = 4;
     let (n, at) = (size * S, (size - icon_px) / 2 * S);
@@ -351,11 +364,10 @@ pub fn cursor_image(icon: Icon, size: i32, icon_px: i32, rim: f32) -> Vec<u32> {
                     }
                 }
             }
-            if cover * 2 >= (S * S) as u32 {
-                // Empty sub-pixels of an opaque pixel count as rim: white.
-                let black = cover - white;
-                let g = 255 - black * 255 / (S * S) as u32;
-                out[(y * size + x) as usize] = 0xFF00_0000 | g << 16 | g << 8 | g;
+            if cover > 0 {
+                let a = cover * 255 / (S * S) as u32;
+                let g = white * 255 / cover;
+                out[(y * size + x) as usize] = a << 24 | g << 16 | g << 8 | g;
             }
         }
     }
@@ -397,6 +409,6 @@ mod tests {
         assert_eq!(at(17, 20) >> 24, 255, "palm filled");
         assert_eq!(at(17, 20) & 0xFF, 255, "palm white");
         assert!(c.iter().any(|&p| p >> 24 == 255 && p & 0xFF == 0), "black strokes");
-        assert!(c.iter().all(|&p| p >> 24 == 0 || p >> 24 == 255), "no half-transparent pixels");
+        assert!(c.iter().any(|&p| p >> 24 > 0 && p >> 24 < 255 && p & 0xFF == 255), "a smooth white rim");
     }
 }

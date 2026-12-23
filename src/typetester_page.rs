@@ -59,6 +59,16 @@ pub enum Hover {
     /// the Variable Axes heading.
     Axis(usize),
     AxesReset,
+    /// The scroll bar of the side panel.
+    Scroll,
+}
+
+/// The side panel slides in when it opens and out when it closes; closing,
+/// it is drawn where it was.
+struct Slide {
+    opening: bool,
+    start: std::time::Instant,
+    closing: Option<Geo>,
 }
 
 /// What is dragged: a slider of the tool bar (number in `Geo::sliders`) or
@@ -67,6 +77,9 @@ pub enum Hover {
 pub enum Drag {
     Slider(usize),
     Axis(usize),
+    /// The thumb of the panel scroll bar: where the mouse took it, the
+    /// scroll offset then.
+    Scroll(i32, i32),
 }
 
 /// What the viewer does after a click.
@@ -164,6 +177,9 @@ pub struct TypetesterView {
     pub drag: Option<Drag>,
     /// The names of the axis sliders that do not fit (set when drawn).
     axis_cut: Vec<bool>,
+    /// Animate the side panel (the Windows setting).
+    pub animate: bool,
+    slide: Option<Slide>,
     /// The tool bar shows two rows (more rows: the fold button). A font
     /// opens unfolded.
     folded: bool,
@@ -194,6 +210,8 @@ impl Default for TypetesterView {
             hover: Hover::None,
             drag: None,
             axis_cut: Vec::new(),
+            animate: false,
+            slide: None,
             folded: false,
         }
     }
@@ -354,10 +372,10 @@ impl TypetesterView {
         let mut sliders = Vec::new();
         let mut knobs = knobs.into_iter();
         for (r, &count) in rows.iter().enumerate().take(shown) {
-            // Rows under the first two have no buttons on the left (and on
-            // the right, but for the fold button in the last one): the
-            // sliders take that room too.
-            let (from, to) = if r < 2 { (from, to) } else { (p, if r + 1 == shown { to } else { client.right - p }) };
+            // Rows under the first two have no buttons on the left: the
+            // sliders take that room too. The column of the buttons on the
+            // right stays free.
+            let from = if r < 2 { from } else { p };
             let w = ((to - from - (count as i32 - 1) * gap) / count as i32).clamp(min, max);
             for i in 0..count as i32 {
                 let x = from + i * (w + gap);
@@ -519,6 +537,9 @@ impl TypetesterView {
         if !g.panel.is_some_and(|r| in_rect(&r, x, y)) {
             return Hover::None;
         }
+        if self.scroll_track(g).is_some_and(|r| in_rect(&r, x, y)) {
+            return Hover::Scroll;
+        }
         if g.axes_reset.and_then(|r| self.panel_rect(g, &r)).is_some_and(|r| in_rect(&r, x, y)) {
             return Hover::AxesReset;
         }
@@ -586,7 +607,7 @@ impl TypetesterView {
                 }
                 (id(1000 + i), t)
             }),
-            Hover::None => None,
+            Hover::Scroll | Hover::None => None,
         }
     }
 
@@ -609,7 +630,7 @@ impl TypetesterView {
             }
             Hover::Tool(Tool::Slider(i)) => {
                 self.drag = Some(Drag::Slider(i));
-                self.drag_to(st, dpi, x);
+                self.drag_to(st, dpi, x, y);
                 Action::Relayout
             }
             Hover::Axis(a) if ctrl => {
@@ -618,7 +639,7 @@ impl TypetesterView {
             }
             Hover::Axis(a) => {
                 self.drag = Some(Drag::Axis(a));
-                self.drag_to(st, dpi, x);
+                self.drag_to(st, dpi, x, y);
                 Action::Relayout
             }
             Hover::AxesReset => {
@@ -627,6 +648,23 @@ impl TypetesterView {
             }
             Hover::Tool(Tool::Panel) => {
                 st.features = !st.features;
+                let closing = if st.features { None } else { self.geo.clone() };
+                self.slide = self.animate.then(|| Slide { opening: st.features, start: std::time::Instant::now(), closing });
+                self.hover = Hover::None;
+                Action::Relayout
+            }
+            // The thumb: dragged; above or below it: a page.
+            Hover::Scroll => {
+                let Some(g) = self.geo.clone() else { return Action::None };
+                let Some(t) = self.thumb(&g) else { return Action::None };
+                if y < t.top || y > t.bottom {
+                    let page = g.panel.map_or(0, |p| p.bottom - p.top) * 9 / 10;
+                    let view = g.panel.map_or(0, |p| p.bottom - p.top);
+                    let by = if y < t.top { -page } else { page };
+                    self.panel_top = (self.panel_top + by).clamp(0, (self.panel_height - view).max(0));
+                } else {
+                    self.drag = Some(Drag::Scroll(y, self.panel_top));
+                }
                 Action::Relayout
             }
             Hover::Tool(Tool::Reset) => {
@@ -748,9 +786,19 @@ impl TypetesterView {
     }
 
     /// Dragging to mouse x. True: a value changed.
-    pub fn drag_to(&mut self, st: &mut TypetesterSettings, dpi: i32, x: i32) -> bool {
+    pub fn drag_to(&mut self, st: &mut TypetesterSettings, dpi: i32, x: i32, y: i32) -> bool {
         let Some(g) = self.geo.clone() else { return false };
         let (k, t) = match self.drag {
+            Some(Drag::Scroll(y0, top0)) => {
+                let (Some(pr), Some(t)) = (g.panel, self.thumb(&g)) else { return false };
+                let view = pr.bottom - pr.top;
+                let room = (view - (t.bottom - t.top + 4)).max(1);
+                let max = (self.panel_height - view).max(0);
+                let top = (top0 + (y - y0) * max / room).clamp(0, max);
+                let moved = top != self.panel_top;
+                self.panel_top = top;
+                return moved;
+            }
             Some(Drag::Slider(i)) => {
                 let Some(&(k, r)) = g.sliders.get(i) else { return false };
                 (k, widgets::icon_slider_t(&r, dpi, x))
@@ -787,7 +835,7 @@ impl TypetesterView {
 
     pub fn paint(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, st: &TypetesterSettings) {
         let (Some(g), Some(f)) = (self.geo.clone(), &self.fonts) else { return };
-        let (ui, bold, small) = (f.ui, f.bold, f.small);
+        let (ui, small) = (f.ui, f.small);
         // The text.
         let off = g.page.top - self.top;
         let font_notdef = self.font_notdef && self.notdef_ok;
@@ -829,80 +877,23 @@ impl TypetesterView {
             gdi::frame(dc, &r, pal.dim);
         }
         gdi::unclip(dc);
-        // The panel.
-        if let Some(pr) = g.panel {
-            fill(dc, &pr, pal.bar);
-            fill(dc, &rect(pr.left, pr.top, pr.left + 1, pr.bottom), pal.line);
-            gdi::clip(dc, &pr);
-            let dy = pr.top - self.panel_top;
-            let l = pr.left + scale(16, dpi);
-            for &(y, key) in &g.heads {
-                with_font(dc, bold, || {
-                    gdi::text_color(dc, pal.text);
-                    draw_text(dc, &tr(key), &rect(l, y + dy, pr.right - scale(16, dpi), y + dy + head_h(dpi)), gdi::LINE);
-                });
+        // The panel: open, sliding in from the right, or sliding out.
+        let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+        match (self.slide_progress(), g.panel) {
+            (Some((true, t)), Some(pr)) => {
+                let dx = ((1.0 - ease(t)) * (pr.right - pr.left) as f32) as i32;
+                // Not reached yet: the page background.
+                fill(dc, &rect(pr.left, pr.top, pr.left + dx, pr.bottom), pal.back);
+                self.paint_panel(dc, canvas, pal, dpi, st, &g, dx);
             }
-            // Variable Axes: the reset button (red under the mouse) and the
-            // sliders, labelled with the names of the axes.
-            if let Some(r) = g.axes_reset {
-                let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
-                let hot = self.hover == Hover::AxesReset;
-                if hot {
-                    fill(dc, &r, pal.hover);
+            (Some((false, t)), None) => {
+                if let Some(old) = self.slide.as_ref().and_then(|s| s.closing.clone()) {
+                    let w = old.panel.map_or(0, |p| p.right - p.left);
+                    self.paint_panel(dc, canvas, pal, dpi, st, &old, (ease(t) * w as f32) as i32);
                 }
-                gdi::flush();
-                widgets::icon(canvas, icons::RESTART, &r, scale(18, dpi), if hot { pal.danger } else { pal.dim }, &pr);
             }
-            self.axis_cut = vec![false; self.axes.len()];
-            for (a, r) in g.axis_rows.iter().enumerate() {
-                let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
-                if r.bottom < pr.top || r.top > pr.bottom {
-                    continue;
-                }
-                let Some((v, lo, hi, _)) = self.knob_range(st, Knob::Axis(a)) else { continue };
-                let ax = &self.axes[a];
-                let (label, value) = (specimen::axis_title(&ax.tag, ax.name.as_deref()), crate::font::labels::num(v as f64));
-                self.axis_cut[a] = widgets::slider_label_cut(dc, small, dpi, &r, &label, &value);
-                let hot = self.hover == Hover::Axis(a) || self.drag == Some(Drag::Axis(a));
-                widgets::slider(dc, canvas, small, pal, dpi, &r, &label, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
-            }
-            if self.features.is_empty() {
-                let y = g.heads.last().map_or(0, |h| h.0) + head_h(dpi) + dy;
-                with_font(dc, small, || {
-                    gdi::text_color(dc, pal.dim);
-                    draw_text(dc, &tr("NoFeatures"), &rect(l, y, pr.right - scale(16, dpi), y + scale(40, dpi)), gdi::WRAP);
-                });
-            }
-            let tag_w = with_font(dc, ui, || text_width(dc, "wwww")) + scale(10, dpi);
-            for (i, r) in g.feature_rows.iter().enumerate() {
-                let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
-                if r.bottom < pr.top || r.top > pr.bottom {
-                    continue;
-                }
-                let ft = &self.features[i];
-                let hot = self.hover == Hover::Feature(i);
-                widgets::switch(dc, canvas, ui, pal, dpi, &r, ft.on, true, "", hot);
-                let x = r.left + scale(38, dpi);
-                with_font(dc, ui, || {
-                    gdi::text_color(dc, pal.text);
-                    draw_text(dc, &ft.tag, &rect(x, r.top, x + tag_w, r.bottom), gdi::LINE);
-                });
-                with_font(dc, small, || {
-                    gdi::text_color(dc, pal.dim);
-                    // The name in the font (a stylistic set …), else what it does.
-                    draw_text(dc, ft.name.as_ref().unwrap_or(&ft.what), &rect(x + tag_w, r.top, r.right, r.bottom), gdi::LINE);
-                });
-            }
-            gdi::unclip(dc);
-            // A thin scroll mark when the panel is taller than the window.
-            let view = pr.bottom - pr.top;
-            if self.panel_height > view && view > 0 {
-                let h = (view * view / self.panel_height).max(scale(24, dpi));
-                let t = pr.top + (view - h) * self.panel_top / (self.panel_height - view).max(1);
-                gdi::flush();
-                let x = pr.right - scale(5, dpi);
-                canvas.round_rect(x as f32, t as f32 + 2.0, (x + scale(3, dpi)) as f32, (t + h) as f32 - 2.0, scale(3, dpi) as f32 / 2.0, pal.line, &pr);
-            }
+            (_, Some(_)) => self.paint_panel(dc, canvas, pal, dpi, st, &g, 0),
+            _ => {}
         }
         // The tool bar.
         let tb = g.toolbar;
@@ -939,7 +930,9 @@ impl TypetesterView {
         if hot {
             fill(dc, &g.panel_btn, pal.hover);
         }
-        icons_to_draw.push((if st.features { icons::PANEL_RIGHT_CLOSE } else { icons::PANEL_RIGHT_OPEN }, g.panel_btn, if hot || st.features { pal.text } else { pal.dim }));
+        // Blue for a variable font: its axes are in the panel.
+        let color = if !self.axes.is_empty() { pal.accent } else if hot || st.features { pal.text } else { pal.dim };
+        icons_to_draw.push((if st.features { icons::PANEL_RIGHT_CLOSE } else { icons::PANEL_RIGHT_OPEN }, g.panel_btn, color));
         // Reset: red under the mouse, it cannot be undone.
         let hot = self.hover == Hover::Tool(Tool::Reset);
         if hot {
@@ -972,6 +965,126 @@ impl TypetesterView {
             };
             widgets::icon_slider(dc, canvas, small, pal, dpi, r, shape, &value, t, hot);
         }
+    }
+
+    /// The side panel moved right by `dx` (sliding).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_panel(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, st: &TypetesterSettings, g: &Geo, dx: i32) {
+        let (Some(pr0), Some(f)) = (g.panel, &self.fonts) else { return };
+        let (ui, bold, small) = (f.ui, f.bold, f.small);
+        let pr = rect(pr0.left + dx, pr0.top, pr0.right + dx, pr0.bottom);
+        fill(dc, &pr, pal.bar);
+        fill(dc, &rect(pr.left, pr.top, pr.left + 1, pr.bottom), pal.line);
+        gdi::clip(dc, &pr);
+        widgets::limit(Some(pr));
+        let dy = pr.top - self.panel_top;
+        let l = pr.left + scale(16, dpi);
+        for &(y, key) in &g.heads {
+            with_font(dc, bold, || {
+                gdi::text_color(dc, pal.text);
+                draw_text(dc, &tr(key), &rect(l, y + dy, pr.right - scale(16, dpi), y + dy + head_h(dpi)), gdi::LINE);
+            });
+        }
+        // Variable Axes: the reset button (red under the mouse) and the
+        // sliders, labelled with the names of the axes.
+        if let Some(r) = g.axes_reset {
+            let r = rect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
+            let hot = self.hover == Hover::AxesReset;
+            if hot {
+                fill(dc, &r, pal.hover);
+            }
+            gdi::flush();
+            widgets::icon(canvas, icons::RESTART, &r, scale(18, dpi), if hot { pal.danger } else { pal.dim }, &pr);
+        }
+        self.axis_cut = vec![false; self.axes.len()];
+        for (a, r) in g.axis_rows.iter().enumerate() {
+            let r = rect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
+            if r.bottom < pr.top || r.top > pr.bottom {
+                continue;
+            }
+            let Some((v, lo, hi, _)) = self.knob_range(st, Knob::Axis(a)) else { continue };
+            let ax = &self.axes[a];
+            let (label, value) = (specimen::axis_title(&ax.tag, ax.name.as_deref()), crate::font::labels::num(v as f64));
+            self.axis_cut[a] = widgets::slider_label_cut(dc, small, dpi, &r, &label, &value);
+            let hot = self.hover == Hover::Axis(a) || self.drag == Some(Drag::Axis(a));
+            widgets::slider(dc, canvas, small, pal, dpi, &r, &label, &value, (v - lo) / (hi - lo).max(f32::EPSILON), hot);
+        }
+        if self.features.is_empty() {
+            let y = g.heads.last().map_or(0, |h| h.0) + head_h(dpi) + dy;
+            with_font(dc, small, || {
+                gdi::text_color(dc, pal.dim);
+                draw_text(dc, &tr("NoFeatures"), &rect(l, y, pr.right - scale(16, dpi), y + scale(40, dpi)), gdi::WRAP);
+            });
+        }
+        let tag_w = with_font(dc, ui, || text_width(dc, "wwww")) + scale(10, dpi);
+        for (i, r) in g.feature_rows.iter().enumerate() {
+            let r = rect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
+            if r.bottom < pr.top || r.top > pr.bottom {
+                continue;
+            }
+            let ft = &self.features[i];
+            let hot = self.hover == Hover::Feature(i);
+            widgets::switch(dc, canvas, ui, pal, dpi, &r, ft.on, true, "", hot);
+            let x = r.left + scale(38, dpi);
+            with_font(dc, ui, || {
+                gdi::text_color(dc, pal.text);
+                draw_text(dc, &ft.tag, &rect(x, r.top, x + tag_w, r.bottom), gdi::LINE);
+            });
+            with_font(dc, small, || {
+                gdi::text_color(dc, pal.dim);
+                // The name in the font (a stylistic set …), else what it does.
+                draw_text(dc, ft.name.as_ref().unwrap_or(&ft.what), &rect(x + tag_w, r.top, r.right, r.bottom), gdi::LINE);
+            });
+        }
+        gdi::unclip(dc);
+        widgets::limit(None);
+        // The scroll bar: a thumb to drag, wider and darker under the mouse.
+        if let Some(t) = self.thumb(g) {
+            let t = rect(t.left + dx, t.top, t.right + dx, t.bottom);
+            let hot = matches!(self.hover, Hover::Scroll) || matches!(self.drag, Some(Drag::Scroll(..)));
+            gdi::flush();
+            let w = if hot { scale(8, dpi) } else { scale(4, dpi) };
+            let x = (t.right - w) as f32;
+            canvas.round_rect(x, t.top as f32, t.right as f32, t.bottom as f32, w as f32 / 2.0, if hot { pal.dim } else { pal.line }, &pr);
+        }
+    }
+
+    /// The thumb of the scroll bar of the side panel (window coordinates);
+    /// None when everything fits.
+    fn thumb(&self, g: &Geo) -> Option<RECT> {
+        let pr = g.panel?;
+        let view = pr.bottom - pr.top;
+        if self.panel_height <= view || view <= 0 {
+            return None;
+        }
+        let h = (view * view / self.panel_height).max(view.min(24));
+        let t = pr.top + (view - h) * self.panel_top / (self.panel_height - view).max(1);
+        Some(rect(pr.right - 12, t + 2, pr.right - 2, t + h - 2))
+    }
+
+    /// The scroll bar of the side panel: the column of its thumb.
+    fn scroll_track(&self, g: &Geo) -> Option<RECT> {
+        let t = self.thumb(g)?;
+        let pr = g.panel?;
+        Some(rect(t.left, pr.top, t.right, pr.bottom))
+    }
+
+    /// The side panel opens or closes: the viewer redraws until `tick` is false.
+    pub fn animating(&self) -> bool {
+        self.slide.is_some()
+    }
+
+    pub fn tick(&mut self) -> bool {
+        if self.slide_progress().is_none_or(|(_, t)| t >= 1.0) {
+            self.slide = None;
+        }
+        self.slide.is_some()
+    }
+
+    fn slide_progress(&self) -> Option<(bool, f32)> {
+        let s = self.slide.as_ref()?;
+        let ms = s.start.elapsed().as_secs_f32() * 1000.0;
+        Some((s.opening, (ms / if s.opening { 180.0 } else { 140.0 }).clamp(0.0, 1.0)))
     }
 
     /// The tab as text: for Copy.

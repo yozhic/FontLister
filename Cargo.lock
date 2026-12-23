@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "fontlister"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "embed-resource",
  "eot-parse",

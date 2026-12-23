@@ -333,6 +333,9 @@ pub const BAR_COLOR_KEYS: [&str; 4] = ["BaseSetLightColor", "BaseSetDarkColor", 
 /// theme at 22 % and 35 % over its background, made opaque.
 pub const OUTLINE_FILL: [u32; 2] = [0xC7DEF1, 0x30596F];
 
+/// Default zoom of the outline panel: half the drawing fitted to it.
+pub const OUTLINE_ZOOM: f32 = 0.5;
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -376,6 +379,10 @@ pub struct Settings {
     /// OutlineFillLightColor, OutlineFillDarkColor).
     pub glyph_nodes: bool,
     pub outline_fill: [u32; 2],
+    /// Zoom of the outline panel, a share of the drawing fitted to it: the
+    /// default ([Glyphs] OutlineZoom, percent) and now ([Cache] OutlineZoom).
+    pub outline_zoom_default: f32,
+    pub outline_zoom: f32,
     /// Specimen tab: headings, rows of the sample texts, text sizes.
     pub specimen: SpecimenSettings,
     pub typetester: TypetesterSettings,
@@ -424,6 +431,8 @@ impl Default for Settings {
             glyph_metrics: true,
             glyph_nodes: true,
             outline_fill: OUTLINE_FILL,
+            outline_zoom_default: OUTLINE_ZOOM,
+            outline_zoom: OUTLINE_ZOOM,
             specimen: SpecimenSettings::default(),
             typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
@@ -568,6 +577,13 @@ impl Settings {
         if let Some(v) = flag("GlyphNodes") {
             s.glyph_nodes = v;
         }
+        let zoom = |sec: &str| get(sec, "OutlineZoom").and_then(|v| v.trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok()).filter(|v| (5.0..=6400.0).contains(v)).map(|v| v / 100.0);
+        if let Some(z) = zoom(SEC_GLYPHS) {
+            (s.outline_zoom_default, s.outline_zoom) = (z, z);
+        }
+        if let Some(z) = zoom(SEC_CACHE) {
+            s.outline_zoom = z;
+        }
         for (i, key) in ["OutlineFillLightColor", "OutlineFillDarkColor"].iter().enumerate() {
             if let Some(c) = get(SEC_GLYPHS, key).and_then(|v| parse_color(&v)) {
                 s.outline_fill[i] = c;
@@ -687,6 +703,10 @@ mod tests {
         assert_eq!(s.glyph_headings, Settings::default().glyph_headings, "sample = defaults");
         assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics, s.glyph_nodes), (false, false, 36, true, true));
         assert_eq!(s.outline_fill, OUTLINE_FILL, "sample = defaults");
+        assert_eq!((s.outline_zoom_default, s.outline_zoom), (OUTLINE_ZOOM, OUTLINE_ZOOM), "sample = defaults");
+        let ini = IniFile::parse("[Glyphs]\nOutlineZoom=80\n[Cache]\nOutlineZoom=125.5\n");
+        let z = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!((z.outline_zoom_default, z.outline_zoom), (0.8, 1.255));
         assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");

@@ -395,13 +395,18 @@ impl SpecimenView {
                 (((width + gap) / (m + gap)).max(1), m)
             };
             let cols = cols.min(n).max(1);
-            let w = ((width - (cols - 1) * gap) / cols).clamp(min.min(width), max);
+            // A single slider: as wide as one of two.
+            let share = if n == 1 { 2.min(cols.max(2)) } else { cols };
+            let w = ((width - (share - 1) * gap) / share).clamp(min.min(width), max);
             let rows = (n + cols - 1) / cols;
             let title_h = scale(36, dpi);
             let h = title_h + rows * rh + scale(8, dpi);
             let panel = rect(0, toolbar.top - h, client.right, toolbar.top);
-            let title = rect(p, panel.top, client.right - p - bs, panel.top + title_h);
-            let tm = panel.top + title_h / 2;
+            // The title 5 px lower than the middle of its row: closer to
+            // the sliders.
+            let low = scale(5, dpi);
+            let title = rect(p, panel.top + low, client.right - p - bs, panel.top + title_h + low);
+            let tm = panel.top + title_h / 2 + low;
             let reset = rect(client.right - p - bs, tm - bs / 2, client.right - p, tm - bs / 2 + bs);
             let sliders = (0..n)
                 .map(|a| {
@@ -922,7 +927,8 @@ impl SpecimenView {
             }
             gdi::flush();
             let open = g.axes.is_some();
-            widgets::icon(canvas, if open { icons::PANEL_TOP_OPEN } else { icons::PANEL_TOP_CLOSE }, &r, scale(18, dpi), if hot || open { pal.text } else { pal.dim }, &g.toolbar);
+            // Blue: the font is variable.
+            widgets::icon(canvas, if open { icons::PANEL_TOP_OPEN } else { icons::PANEL_TOP_CLOSE }, &r, scale(18, dpi), pal.accent, &g.toolbar);
         }
     }
 

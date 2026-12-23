@@ -4,8 +4,12 @@
 //! shadow, a thin frame, a title row with the Unicode name and a close
 //! button. Double click on a glyph or Enter opens it; Esc and the close
 //! button close it; Left and Right go to the previous and the next glyph;
-//! Ctrl+wheel, Ctrl+plus/minus/0 zoom; Space held fills the glyph solid
-//! and, with the left button, moves the drawing.
+//! the buttons at the sides (shown when the mouse comes near) too;
+//! Ctrl+wheel, Ctrl+plus/minus/0 and the buttons of the status bar zoom;
+//! Space held fills the glyph solid and, with the left button, moves the
+//! drawing. The status bar at the bottom: Show nodes, Units Per eM, the
+//! zoom. Colour glyphs (COLR, SVG, CBDT, sbix) are drawn as images under
+//! the guides.
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -19,12 +23,36 @@ use crate::widgets;
 
 const OPEN_MS: f32 = 180.0;
 const CLOSE_MS: f32 = 140.0;
-/// Zoom over the drawing fitted to the panel: when it opens (a third of the
-/// panel, 15 % and then 30 % more: the glyph whole with room around it),
-/// least, most.
-const ZOOM_START: f32 = 1.0 / 3.0 * 1.15 * 1.3;
-const ZOOM_MIN: f32 = 0.05;
-const ZOOM_MAX: f32 = 64.0;
+/// Zoom: a share of the drawing fitted to the panel (1: the glyph and its
+/// metrics fill it). The default ([Glyphs] OutlineZoom, percent), least,
+/// most.
+pub const ZOOM_START: f32 = 0.5;
+pub const ZOOM_MIN: f32 = 0.05;
+pub const ZOOM_MAX: f32 = 64.0;
+
+/// What the mouse is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PHover {
+    None,
+    Close,
+    Nodes,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Prev,
+    Next,
+}
+
+/// What a click did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    None,
+    Closed,
+    Nodes,
+    Zoomed,
+    Prev,
+    Next,
+}
 
 struct Anim {
     opening: bool,
@@ -36,7 +64,14 @@ struct Geo {
     frame: RECT,
     title: RECT,
     close: RECT,
+    /// The drawing (under the title row, the status bar over its bottom).
     body: RECT,
+    status: RECT,
+    zoom_in: RECT,
+    zoom_out: RECT,
+    zoom_reset: RECT,
+    prev: RECT,
+    next: RECT,
 }
 
 struct Fonts {
@@ -71,11 +106,14 @@ pub struct OutlinePanel {
     pub solid: bool,
     /// Moving: the mouse and the font point in the middle where it began.
     pan: Option<((i32, i32), (f32, f32))>,
-    pub hover_close: bool,
+    pub hover: PHover,
+    /// The mouse near the left (-1) or the right (1) side: its button shows.
+    near: i8,
+    /// The default zoom ([Glyphs] OutlineZoom).
+    pub zoom_default: f32,
     /// Show Nodes (the viewer keeps it in [Cache] GlyphNodes); its switch
-    /// at the bottom left, its width known once drawn.
+    /// at the left of the status bar, its width known once drawn.
     pub nodes: bool,
-    pub hover_nodes: bool,
     nodes_w: i32,
     /// The colour of the glyph, 0xRRGGBB ([Glyphs] OutlineFill…Color).
     pub fill: u32,
@@ -85,7 +123,7 @@ pub struct OutlinePanel {
 
 impl Default for OutlinePanel {
     fn default() -> OutlinePanel {
-        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover_close: false, nodes: true, hover_nodes: false, nodes_w: 0, fill: 0xC7DEF1, geo: None, fonts: None }
+        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover: PHover::None, near: 0, zoom_default: ZOOM_START, nodes: true, nodes_w: 0, fill: 0xC7DEF1, geo: None, fonts: None }
     }
 }
 
@@ -118,7 +156,6 @@ impl OutlinePanel {
     pub fn open(&mut self) {
         if !self.open {
             self.open = true;
-            self.zoom = ZOOM_START;
             self.at = None;
             self.anim = self.animate.then(|| Anim { opening: true, start: std::time::Instant::now() });
         }
@@ -132,7 +169,8 @@ impl OutlinePanel {
         self.open = false;
         self.solid = false;
         self.pan = None;
-        self.hover_close = false;
+        self.hover = PHover::None;
+        self.near = 0;
         self.anim = (self.animate && self.geo.is_some()).then(|| Anim { opening: false, start: std::time::Instant::now() });
         true
     }
@@ -144,10 +182,18 @@ impl OutlinePanel {
         self.solid = false;
     }
 
-    /// Another glyph: the whole of it again.
+    /// Another glyph: in the middle again, at the same zoom.
     pub fn new_glyph(&mut self) {
-        self.zoom = ZOOM_START;
         self.at = None;
+    }
+
+    /// The zoom now (kept in [Cache] OutlineZoom) and setting it.
+    pub fn zoom_value(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, z: f32) {
+        self.zoom = z.clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
     /// Is (x, y) over the drawing (under the title row)?
@@ -219,7 +265,22 @@ impl OutlinePanel {
         let cs = scale(28, dpi);
         let close = rect(frame.right - scale(10, dpi) - cs, frame.top + (title_h - cs) / 2, frame.right - scale(10, dpi), frame.top + (title_h - cs) / 2 + cs);
         let body = rect(frame.left + 1, frame.top + title_h + 1, frame.right - 1, frame.bottom - 1);
-        self.geo = Some(Geo { frame, title, close, body });
+        // The status bar: Show nodes on the left, Units Per eM in the middle,
+        // the zoom, its up-down buttons and its reset button on the right.
+        let status = rect(body.left, body.bottom - scale(36, dpi), body.right, body.bottom);
+        let mid = (status.top + status.bottom) / 2;
+        let bs = scale(28, dpi);
+        let zoom_reset = rect(status.right - scale(12, dpi) - bs, mid - bs / 2, status.right - scale(12, dpi), mid - bs / 2 + bs);
+        let (uw, uh) = (scale(18, dpi), scale(13, dpi));
+        let ux = zoom_reset.left - scale(10, dpi) - uw;
+        let zoom_in = rect(ux, mid - uh, ux + uw, mid);
+        let zoom_out = rect(ux, mid, ux + uw, mid + uh);
+        // The page buttons at the sides, in the middle of the drawing.
+        let ps = scale(36, dpi);
+        let pm = (body.top + status.top) / 2;
+        let prev = rect(body.left + scale(12, dpi), pm - ps / 2, body.left + scale(12, dpi) + ps, pm - ps / 2 + ps);
+        let next = rect(body.right - scale(12, dpi) - ps, pm - ps / 2, body.right - scale(12, dpi), pm - ps / 2 + ps);
+        self.geo = Some(Geo { frame, title, close, body, status, zoom_in, zoom_out, zoom_reset, prev, next });
     }
 
     /// Is (x, y) over the open panel (the page under it takes no mouse)?
@@ -227,48 +288,106 @@ impl OutlinePanel {
         self.open && self.geo.is_some_and(|g| in_rect(&g.frame, x, y))
     }
 
-    /// The Show Nodes switch: at the bottom left of the drawing.
+    /// The Show Nodes switch: at the left of the status bar.
     fn nodes_rect(&self) -> Option<RECT> {
         let g = self.geo?;
-        let (l, b) = (g.body.left + (g.body.right - g.body.left).min(17), g.body.bottom - 12);
-        Some(rect(l, b - 28, l + self.nodes_w.max(1), b))
+        let l = g.status.left + 17.min(g.status.right - g.status.left);
+        Some(rect(l, g.status.top + 4, l + self.nodes_w.max(1), g.status.bottom - 4))
     }
 
+    /// The mouse moved; true: something changed (draw again).
     pub fn hover_at(&mut self, x: i32, y: i32) -> bool {
-        let h = self.open && self.geo.is_some_and(|g| in_rect(&g.close, x, y));
-        let n = self.open && self.nodes_rect().is_some_and(|r| in_rect(&r, x, y));
-        let changed = h != self.hover_close || n != self.hover_nodes;
-        (self.hover_close, self.hover_nodes) = (h, n);
+        let Some(g) = self.geo.filter(|_| self.open) else { return false };
+        let at = |r: &RECT| in_rect(r, x, y);
+        let h = if at(&g.close) {
+            PHover::Close
+        } else if self.nodes_rect().is_some_and(|r| at(&r)) {
+            PHover::Nodes
+        } else if at(&g.zoom_in) {
+            PHover::ZoomIn
+        } else if at(&g.zoom_out) {
+            PHover::ZoomOut
+        } else if at(&g.zoom_reset) {
+            PHover::ZoomReset
+        } else if at(&g.prev) {
+            PHover::Prev
+        } else if at(&g.next) {
+            PHover::Next
+        } else {
+            PHover::None
+        };
+        // Near a side of the drawing (above the status bar): its button.
+        let reach = 100.min((g.body.right - g.body.left) / 3);
+        let inside = y >= g.body.top && y < g.status.top;
+        let near = if inside && x >= g.body.left && x < g.body.left + reach {
+            -1
+        } else if inside && x < g.body.right && x >= g.body.right - reach {
+            1
+        } else {
+            0
+        };
+        let changed = h != self.hover || near != self.near;
+        (self.hover, self.near) = (h, near);
         changed
     }
 
     /// Is the mouse over a button of the panel (the hand cursor)?
     pub fn is_button(&self) -> bool {
-        self.hover_close || self.hover_nodes
+        self.hover != PHover::None
     }
 
-    /// A click on the panel; true: it closed.
-    pub fn click(&mut self, x: i32, y: i32) -> bool {
-        if self.open && self.geo.is_some_and(|g| in_rect(&g.close, x, y)) {
-            return self.close();
+    pub fn click(&mut self, x: i32, y: i32) -> Click {
+        if !self.open {
+            return Click::None;
         }
-        false
+        self.hover_at(x, y);
+        match self.hover {
+            PHover::Close => {
+                self.close();
+                Click::Closed
+            }
+            PHover::Nodes => Click::Nodes,
+            PHover::ZoomIn => {
+                self.zoom(Some(1), None);
+                Click::Zoomed
+            }
+            PHover::ZoomOut => {
+                self.zoom(Some(-1), None);
+                Click::Zoomed
+            }
+            PHover::ZoomReset => {
+                self.zoom(None, None);
+                Click::Zoomed
+            }
+            PHover::Prev => Click::Prev,
+            PHover::Next => Click::Next,
+            PHover::None => Click::None,
+        }
     }
 
-    /// A click on Show Nodes: true when it was there.
-    pub fn click_nodes(&mut self, x: i32, y: i32) -> bool {
-        self.open && self.nodes_rect().is_some_and(|r| in_rect(&r, x, y))
+    /// The side of the page button clicked last: -1 previous, 1 next.
+    pub fn click_side(&self) -> i32 {
+        if self.hover == PHover::Prev { -1 } else { 1 }
     }
 
     pub fn tip(&self) -> Option<(usize, String)> {
-        self.hover_close.then(|| (6 << 28 | 1, tr("CloseTip")))
+        let key = match self.hover {
+            PHover::Close => "CloseTip",
+            PHover::ZoomIn => "ZoomInTip",
+            PHover::ZoomOut => "ZoomOutTip",
+            PHover::ZoomReset => "ZoomResetTip",
+            PHover::Prev => "PrevGlyphTip",
+            PHover::Next => "NextGlyphTip",
+            _ => return None,
+        };
+        Some((6 << 28 | self.hover as usize, tr(key)))
     }
 
     /// Zoom by `steps` (×1.25 each) keeping the point under (x, y) (None:
     /// the middle); None steps: the whole drawing again.
     pub fn zoom(&mut self, steps: Option<i32>, at: Option<(i32, i32)>) {
         let Some(steps) = steps else {
-            self.zoom = ZOOM_START;
+            self.zoom = self.zoom_default;
             self.at = None;
             return;
         };
@@ -300,7 +419,18 @@ impl OutlinePanel {
             _ => return,
         };
         let mv = |r: RECT| rect(r.left, r.top + dy, r.right, r.bottom + dy);
-        let g = Geo { frame: mv(g0.frame), title: mv(g0.title), close: mv(g0.close), body: mv(g0.body) };
+        let g = Geo {
+            frame: mv(g0.frame),
+            title: mv(g0.title),
+            close: mv(g0.close),
+            body: mv(g0.body),
+            status: mv(g0.status),
+            zoom_in: mv(g0.zoom_in),
+            zoom_out: mv(g0.zoom_out),
+            zoom_reset: mv(g0.zoom_reset),
+            prev: mv(g0.prev),
+            next: mv(g0.next),
+        };
         let fr = g.frame;
         let band = scale(16, dpi);
         gdi::flush();
@@ -318,20 +448,25 @@ impl OutlinePanel {
             draw_text(dc, &shown.title, &g.title, gdi::LINE);
         });
         fill(dc, &rect(fr.left + 1, g.body.top - 1, fr.right - 1, g.body.top), pal.line);
-        if self.hover_close {
+        let close_hot = self.hover == PHover::Close;
+        if close_hot {
             fill(dc, &g.close, pal.hover);
         }
         gdi::flush();
-        widgets::icon(canvas, icons::X, &g.close, scale(16, dpi), if self.hover_close { pal.text } else { pal.dim }, &fr);
-        self.paint_body(dc, canvas, pal, dpi, glyphs, shown, &g.body, label, info, ui);
+        widgets::icon(canvas, icons::X, &g.close, scale(16, dpi), if close_hot { pal.text } else { pal.dim }, &fr);
+        let upem = self.paint_body(dc, canvas, pal, dpi, glyphs, shown, &g, label, ui);
+        self.paint_status(dc, canvas, pal, dpi, &g, info, ui, upem);
         if let Some(kept) = kept {
             gdi::flush();
             widgets::fade_over(canvas, &area, &kept, alpha);
         }
     }
 
+    /// The drawing; returns Units Per eM (None: nothing drawn).
     #[allow(clippy::too_many_arguments)]
-    fn paint_body(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, glyphs: Option<&mut Glyphs>, shown: &Shown, body: &RECT, small: HFONT, info: HFONT, ui: HFONT) {
+    fn paint_body(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, glyphs: Option<&mut Glyphs>, shown: &Shown, g: &Geo, small: HFONT, ui: HFONT) -> Option<i32> {
+        // The drawing ends at the status bar.
+        let body = &rect(g.body.left, g.body.top, g.body.right, g.status.top);
         let message = |key: &str| {
             with_font(dc, ui, || {
                 gdi::text_color(dc, pal.dim);
@@ -339,10 +474,34 @@ impl OutlinePanel {
                 draw_text(dc, &tr(key), &rect(body.left + p, body.top + p, body.right - p, body.bottom - p), gdi::WRAP);
             });
         };
-        let Some(gl) = glyphs else { return };
-        let Some(gid) = shown.gid else { return message("OutlineNoGlyph") };
-        let Some(o) = gl.outline(gid) else { return message("OutlineBitmap") };
+        let gl = glyphs?;
+        let Some(gid) = shown.gid else {
+            message("OutlineNoGlyph");
+            return None;
+        };
         let m = gl.metrics;
+        let upem = m.upem.max(1);
+        gl.set_foreground(pal.text);
+        // A colour glyph: its picture (at 64 px to find out, then at the size
+        // drawn); its box and advance from the picture when it has no outline.
+        let color = gl.render(gid, 64).filter(|b| !b.bgra.is_empty()).is_some();
+        let mut o = match gl.outline(gid) {
+            Some(o) => o,
+            None if color => outline::Outline::default(),
+            None => {
+                message("OutlineBitmap");
+                return Some(m.upem);
+            }
+        };
+        if color && o.contours.is_empty() {
+            if let Some(b) = gl.render(gid, 256) {
+                let k = upem as f32 / 256.0;
+                o.image_box = Some((b.left as f32 * k, (b.top - b.h as i32) as f32 * k, (b.left + b.w as i32) as f32 * k, b.top as f32 * k));
+                if o.advance == 0.0 {
+                    o.advance = b.advance as f32 * k;
+                }
+            }
+        }
         let rgb = |c: u32| (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16) & 0xFF;
         // Metric lines: (name, font y).
         let mut metrics: Vec<(&str, i32)> = vec![("ascender", m.ascender)];
@@ -351,11 +510,11 @@ impl OutlinePanel {
         metrics.push(("baseline", 0));
         metrics.push(("descender", m.descender));
         // Room around the drawing: the metric labels on the left, the
-        // dimensions below and on the right, the UPM above.
+        // dimensions below and on the right.
         let lh = with_font(dc, small, || line_height(dc));
         let label_w = with_font(dc, small, || metrics.iter().map(|(n, v)| text_width(dc, &format!("{}  {v}", crate::glyphs_page::tr_metric(n)))).max().unwrap_or(0));
         let (w, h) = (body.right - body.left, body.bottom - body.top);
-        let (left, right, top, bottom) = (label_w + scale(28, dpi), scale(110, dpi), lh + scale(20, dpi), 2 * lh + scale(56, dpi));
+        let (left, right, top, bottom) = (label_w + scale(28, dpi), scale(110, dpi), lh + scale(20, dpi), 2 * lh + scale(40, dpi));
         let area = (left as f32, top as f32, (w - right).max(left + 10) as f32, (h - bottom).max(top + 10) as f32);
         let bb = o.bbox();
         let fb = (
@@ -374,26 +533,22 @@ impl OutlinePanel {
         let names = [tr("DimLsb"), tr("DimBounds"), tr("DimRsb"), tr("DimAdvance")];
         let dims = outline::dims(&o, &v, row, (lh + scale(12, dpi)) as f32, col, [&names[0], &names[1], &names[2], &names[3]]);
         let lines: Vec<(f32, bool)> = metrics.iter().map(|(n, y)| (*y as f32, *n == "baseline")).collect();
-        let colors = Colors {
-            back: rgb(pal.back),
-            text: rgb(pal.text),
-            dim: rgb(pal.dim),
-            line: rgb(pal.line),
-            accent: rgb(pal.accent),
-            fill: self.fill,
-        };
+        let colors = Colors { back: rgb(pal.back), text: rgb(pal.text), dim: rgb(pal.dim), line: rgb(pal.line), accent: rgb(pal.accent), fill: self.fill };
         // Nodes as large as when the em is 700 px and more, smaller below.
         let hair = dpi as f32 / 96.0;
-        let node_k = (m.upem.max(1) as f32 * v.k / (700.0 * hair)).min(1.0);
-        let mode = outline::Mode { hair, solid: self.solid, nodes: self.nodes, node_k };
+        let node_k = (upem as f32 * v.k / (700.0 * hair)).min(1.0);
+        let mode = outline::Mode { hair, solid: self.solid, nodes: self.nodes, node_k, fill: !color };
         gdi::flush();
+        if color {
+            draw_picture(canvas, gl, gid, &v, upem, body);
+        }
         let part = (body.left.max(0) as usize, body.top.max(0) as usize, (body.right.min(canvas.w) - body.left.max(0)).max(0) as usize, (body.bottom.min(canvas.h) - body.top.max(0)).max(0) as usize);
         let bits = unsafe { std::slice::from_raw_parts_mut(canvas.bits, (canvas.w * canvas.h) as usize) };
         outline::with_pixmap(bits, canvas.w as usize, part, |pm| {
             outline::draw(pm, &o, &v, &Guides { metrics: &lines, from: (left - scale(6, dpi)) as f32, dims: &dims }, &colors, &mode);
         });
         // Labels: the metrics at the left edge (pushed apart when lines are
-        // close), the dimensions, the UPM.
+        // close; on plates with room around the text), the dimensions.
         gdi::clip(dc, body);
         with_font(dc, small, || {
             let mut placed: Vec<(i32, &str, i32)> = metrics.iter().map(|(n, y)| (body.top + v.y(*y as f32).round() as i32 - lh / 2, *n, *y)).collect();
@@ -402,9 +557,10 @@ impl OutlinePanel {
                 placed[i].0 = placed[i].0.max(placed[i - 1].0 + lh);
             }
             let (l, r) = (body.left + scale(12, dpi), body.left + left - scale(12, dpi));
+            let (px, pb) = (scale(3, dpi), scale(2, dpi));
             for (t, n, y) in placed {
                 let lr = rect(l, t, r, t + lh);
-                fill(dc, &lr, pal.back);
+                fill(dc, &rect(l - px, t, r + px, t + lh + pb), pal.back);
                 gdi::text_color(dc, pal.dim);
                 draw_text(dc, &crate::glyphs_page::tr_metric(n), &lr, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
                 gdi::text_color(dc, pal.text);
@@ -432,31 +588,96 @@ impl OutlinePanel {
                 draw_text(dc, &d.text, &r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
             }
         });
-        // Units Per eM at the top right, the zoom at the bottom right: the
-        // zoom is pixels per font unit (100 %: a unit is a pixel).
-        with_font(dc, info, || {
-            gdi::text_color(dc, pal.dim);
-            let ih = line_height(dc);
-            let (pr, pt) = (scale(20, dpi), scale(14, dpi));
-            if m.upem > 0 {
-                let r = rect(body.left, body.top + pt, body.right - pr, body.top + pt + ih);
-                fill(dc, &rect(r.right - text_width(dc, &crate::i18n::trf("UnitsPerEmValue", &[&m.upem.to_string()])) - 4, r.top, r.right + 2, r.bottom), pal.back);
-                draw_text(dc, &crate::i18n::trf("UnitsPerEmValue", &[&m.upem.to_string()]), &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
-            }
-            let pct = v.k * 100.0;
-            let zoom = if pct < 10.0 { format!("{pct:.1}") } else { format!("{}", pct.round() as i64) };
-            let text = crate::i18n::trf("ZoomValue", &[&zoom]);
-            let r = rect(body.left, body.bottom - pt - ih, body.right - pr, body.bottom - pt);
-            fill(dc, &rect(r.right - text_width(dc, &text) - 4, r.top, r.right + 2, r.bottom), pal.back);
-            draw_text(dc, &text, &r, DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
-        });
         gdi::unclip(dc);
-        // Show Nodes at the bottom left.
+        // The page buttons: when the mouse is near a side.
+        for (side, r, shape, hv) in [(-1, g.prev, icons::CHEVRON_LEFT, PHover::Prev), (1, g.next, icons::CHEVRON_RIGHT, PHover::Next)] {
+            if self.near != side && self.hover != hv {
+                continue;
+            }
+            let hot = self.hover == hv;
+            fill(dc, &r, pal.line);
+            fill(dc, &rect(r.left + 1, r.top + 1, r.right - 1, r.bottom - 1), if hot { pal.hover } else { pal.back });
+            gdi::flush();
+            widgets::icon(canvas, shape, &r, scale(20, dpi), if hot { pal.text } else { pal.dim }, body);
+        }
+        Some(m.upem)
+    }
+
+    /// The status bar over the bottom of the drawing.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_status(&mut self, dc: HDC, canvas: Canvas, pal: &Palette, dpi: i32, g: &Geo, info: HFONT, ui: HFONT, upem: Option<i32>) {
+        let s = g.status;
+        fill(dc, &s, pal.back);
+        fill(dc, &rect(s.left, s.top, s.right, s.top + 1), pal.line);
         self.nodes_w = widgets::switch_width(dc, ui, dpi, &tr("ShowNodes"));
         if let Some(r) = self.nodes_rect() {
-            let r = rect(r.left, r.top - (self.geo.map_or(0, |g| g.body.bottom) - body.bottom), r.right, r.bottom - (self.geo.map_or(0, |g| g.body.bottom) - body.bottom));
-            fill(dc, &r, pal.back);
-            widgets::switch(dc, canvas, ui, pal, dpi, &r, self.nodes, true, &tr("ShowNodes"), self.hover_nodes);
+            let dy = s.top - self.geo.map_or(s.top, |g0| g0.status.top);
+            let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
+            widgets::switch(dc, canvas, ui, pal, dpi, &r, self.nodes, true, &tr("ShowNodes"), self.hover == PHover::Nodes);
+        }
+        with_font(dc, info, || {
+            gdi::text_color(dc, pal.dim);
+            if let Some(u) = upem.filter(|&u| u > 0) {
+                draw_text(dc, &crate::i18n::trf("UnitsPerEmValue", &[&u.to_string()]), &s, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            let pct = self.zoom * 100.0;
+            let zoom = if pct < 10.0 { format!("{pct:.1}") } else { format!("{}", pct.round() as i64) };
+            draw_text(dc, &crate::i18n::trf("ZoomValue", &[&zoom]), &rect(s.left, s.top, g.zoom_in.left - scale(8, dpi), s.bottom), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        });
+        // The up-down buttons and the reset button of the zoom.
+        for (r, hv) in [(g.zoom_in, PHover::ZoomIn), (g.zoom_out, PHover::ZoomOut), (g.zoom_reset, PHover::ZoomReset)] {
+            if self.hover == hv {
+                fill(dc, &r, pal.hover);
+            }
+        }
+        gdi::flush();
+        let col = |hv: PHover| if self.hover == hv { pal.text } else { pal.dim };
+        widgets::icon(canvas, icons::CHEVRON_UP, &g.zoom_in, scale(14, dpi), col(PHover::ZoomIn), &s);
+        widgets::icon(canvas, icons::CHEVRON_DOWN, &g.zoom_out, scale(14, dpi), col(PHover::ZoomOut), &s);
+        widgets::icon(canvas, icons::ROTATE_CCW, &g.zoom_reset, scale(16, dpi), col(PHover::ZoomReset), &s);
+    }
+}
+
+/// A colour glyph (its picture from `Glyphs::render`) at the view: drawn at
+/// the em size of the view (at most 1024 px, then enlarged smoothly).
+fn draw_picture(canvas: Canvas, gl: &mut Glyphs, gid: u32, v: &View, upem: i32, clip: &RECT) {
+    let em = upem as f32 * v.k;
+    let px = em.round().clamp(8.0, 1024.0) as u32;
+    let Some(b) = gl.render(gid, px) else { return };
+    if b.bgra.is_empty() || b.w == 0 || b.h == 0 {
+        return;
+    }
+    // Picture pixels per screen pixel.
+    let f = em / px as f32;
+    let (ox, oy) = (clip.left as f32 + v.x(0.0) + b.left as f32 * f, clip.top as f32 + v.y(0.0) - b.top as f32 * f);
+    let (x0, y0) = (ox.floor().max(clip.left as f32) as i32, oy.floor().max(clip.top as f32) as i32);
+    let (x1, y1) = ((ox + b.w as f32 * f).ceil().min(clip.right as f32) as i32, (oy + b.h as f32 * f).ceil().min(clip.bottom as f32) as i32);
+    let at = |x: i32, y: i32| -> [f32; 4] {
+        let (x, y) = (x.clamp(0, b.w as i32 - 1) as usize, y.clamp(0, b.h as i32 - 1) as usize);
+        let o = (y * b.w + x) * 4;
+        [b.bgra[o] as f32, b.bgra[o + 1] as f32, b.bgra[o + 2] as f32, b.bgra[o + 3] as f32]
+    };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            // Bilinear: premultiplied pixels mix without dark edges.
+            let (sx, sy) = ((x as f32 + 0.5 - ox) / f - 0.5, (y as f32 + 0.5 - oy) / f - 0.5);
+            if sx < -1.0 || sy < -1.0 || sx > b.w as f32 || sy > b.h as f32 {
+                continue;
+            }
+            let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
+            let (tx, ty) = (sx - ix as f32, sy - iy as f32);
+            let outside = |x: i32, y: i32| x < 0 || y < 0 || x >= b.w as i32 || y >= b.h as i32;
+            let px = |x: i32, y: i32| if outside(x, y) { [0.0; 4] } else { at(x, y) };
+            let (p00, p10, p01, p11) = (px(ix, iy), px(ix + 1, iy), px(ix, iy + 1), px(ix + 1, iy + 1));
+            let mut c = [0u32; 4];
+            for k in 0..4 {
+                let top = p00[k] + (p10[k] - p00[k]) * tx;
+                let bot = p01[k] + (p11[k] - p01[k]) * tx;
+                c[k] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u32;
+            }
+            if c[3] > 0 {
+                canvas.blend_premul(x, y, c[0], c[1], c[2], c[3], clip);
+            }
         }
     }
 }
