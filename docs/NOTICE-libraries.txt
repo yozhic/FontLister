@@ -30,3 +30,6 @@ https://github.com/fonttools/fontspector). The weights of the xAvgCharWidth
 check are those of the OpenType specification (OS/2 table, versions 0 to 2).
 
 Data: see NOTICE-data.txt. Icons: see LICENSE-Lucide.txt.
+Cursors (cursors\capitaine-*.svg): Capitaine cursors by Keefer Rourke,
+based on KDE Breeze, LGPL-3.0: see LICENSE-Capitaine.txt and LICENSE-GPL-3.0.txt.
+https://github.com/keeferrourke/capitaine-cursors

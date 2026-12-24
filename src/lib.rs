@@ -39,6 +39,8 @@ mod outline_panel;
 #[cfg(windows)]
 mod plugin;
 #[cfg(windows)]
+mod popup_menu;
+#[cfg(windows)]
 mod specimen_page;
 #[cfg(windows)]
 mod typetester_page;

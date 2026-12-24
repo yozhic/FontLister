@@ -5,7 +5,7 @@
 //! between-horizontal-end, panel-right-open, panel-right-close,
 //! line-height, letter-spacing, list-restart, chevrons-down, chevrons-up,
 //! hand, hand-grab, panel-top-close, panel-top-open, chevron-left,
-//! rotate-ccw.
+//! rotate-ccw, clipboard-copy.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -205,6 +205,17 @@ pub const ROTATE_CCW: Icon = &[
         (12.0, 3.0), (10.1, 3.19), (8.28, 3.75), (6.6, 4.66), (5.26, 5.74), (3.0, 8.0),
     ],
     &[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)],
+];
+/// clipboard-copy: `<path d="m15 11-3 3 3 3"/><path d="M16 4h2a2 2 0 0 1 2
+/// 2v4"/><path d="M20 14h-8"/><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2
+/// 2h12a2 2 0 0 0 2-2v-2"/><rect x="8" y="2" width="8" height="4" rx="1"/>`;
+/// corners as two segments, radius 1 cut.
+pub const CLIPBOARD_COPY: Icon = &[
+    &[(15.0, 11.0), (12.0, 14.0), (15.0, 17.0)],
+    &[(16.0, 4.0), (18.0, 4.0), (19.41, 4.59), (20.0, 6.0), (20.0, 10.0)],
+    &[(20.0, 14.0), (12.0, 14.0)],
+    &[(8.0, 4.0), (6.0, 4.0), (4.59, 4.59), (4.0, 6.0), (4.0, 20.0), (4.59, 21.41), (6.0, 22.0), (18.0, 22.0), (19.41, 21.41), (20.0, 20.0), (20.0, 18.0)],
+    &[(9.0, 2.0), (15.0, 2.0), (16.0, 3.0), (16.0, 5.0), (15.0, 6.0), (9.0, 6.0), (8.0, 5.0), (8.0, 3.0), (9.0, 2.0)],
 ];
 /// panel-right-open: the frame and `<path d="m10 15-3-3 3-3"/>`
 pub const PANEL_RIGHT_OPEN: Icon = &[PANEL_FRAME, &[(15.0, 3.0), (15.0, 21.0)], &[(10.0, 15.0), (7.0, 12.0), (10.0, 9.0)]];

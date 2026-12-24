@@ -26,6 +26,7 @@ use crate::info_page::{self, Ctx, FoldKey, Fonts, HoverAt, Layout};
 use std::collections::HashSet;
 use crate::ini::{self, Store};
 use crate::keyhook;
+use crate::popup_menu;
 use crate::plugin::*;
 use crate::wide::wide;
 
@@ -444,6 +445,10 @@ pub fn close(hwnd: HWND) {
 
 /// Keyboard hook: plugin shortcuts that Lister / TC would take first.
 pub fn hook_key(vk: u16) -> bool {
+    // Our pop-up menu is open: the keys are its own.
+    if popup_menu::ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     // The focus is in our window or in a filter field inside it.
     let focus = unsafe { GetFocus() };
     let Some(v) = viewer_of(focus).or_else(|| viewer_of(unsafe { GetParent(focus) })) else { return false };
@@ -530,6 +535,9 @@ pub fn hook_key(vk: u16) -> bool {
 
 /// Keyboard hook, a key released: Space ends the solid fill of the outline panel.
 pub fn hook_key_up(vk: u16) -> bool {
+    if popup_menu::ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     if vk != VK_SPACE {
         return false;
     }
@@ -1214,16 +1222,23 @@ impl Viewer {
         if let Some(n) = field("Glyphs").and_then(|g| g.parse::<u64>().ok()) {
             sub.push(trf("NGlyphs", &[&crate::coverage::grouped(n)]));
         }
+        // Faces of the file (a collection, named instances), a variable font.
+        if self.file.face_count() > 1 {
+            sub.push(trf("NFaces", &[&self.file.face_count().to_string()]));
+        }
+        if self.sv.has_axes() {
+            sub.push(tr("VariableFont"));
+        }
         self.sv.set_texts(charmap, pangrams, custom, self.doc.title.clone(), sub.join("  \u{b7}  "));
     }
 
     fn ensure_specimen(&mut self) {
-        self.specimen_texts();
         if self.sv.face != Some(self.face) {
             let g = crate::render::Glyphs::of(&self.file, self.face);
             let inst = self.file.slot(self.face).and_then(|s| s.inst.as_ref()).map(|i| i.coords.clone());
             self.sv.set_font(g, self.face, inst.as_deref());
         }
+        self.specimen_texts();
         self.layout_specimen();
     }
 
@@ -1481,20 +1496,39 @@ impl Viewer {
     fn shown_glyph(&self) -> Shown {
         let gl = self.gv.glyphs.as_ref();
         match self.gv.sel {
+            // "Latin Capital Letter A · U+0041"; without a name the code alone.
             Some(glyphs_page::Sel::Cp(c)) => {
                 let name = crate::unicode::ucd().title_name(c).filter(|n| !n.trim().is_empty());
-                Shown { title: name.unwrap_or_else(|| format!("U+{c:04X}")), gid: gl.and_then(|g| g.gid(c)) }
+                let title = match name {
+                    Some(n) => format!("{n} \u{b7} U+{c:04X}"),
+                    None => format!("U+{c:04X}"),
+                };
+                Shown { title, gid: gl.and_then(|g| g.gid(c)) }
             }
             Some(glyphs_page::Sel::Gid(g)) => Shown { title: gl.and_then(|gl| gl.glyph_name(g)).unwrap_or_else(|| format!("#{g}")), gid: Some(g) },
             None => Shown { title: String::new(), gid: None },
         }
     }
 
-    /// The outline panel: the previous (-1) or the next (1) glyph.
+    /// The outline panel: the previous (-1) or the next (1) glyph; cells of
+    /// characters the font lacks (Not covered) are passed over.
     fn outline_step(&mut self, by: i32) {
-        if self.gv.step(by, 0) {
+        let was = self.gv.sel;
+        let mut moved = false;
+        for _ in 0..200_000 {
+            if !self.gv.step(by, 0) {
+                break;
+            }
+            if self.shown_glyph().gid.is_some() {
+                moved = true;
+                break;
+            }
+        }
+        if moved {
             self.op.new_glyph();
             self.show_selected();
+        } else {
+            self.gv.sel = was;
         }
         self.invalidate();
     }
@@ -2097,12 +2131,22 @@ impl Viewer {
         unsafe { SetCursor(if c.is_null() { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) } else { c }) };
     }
 
-    /// The hand cursors (Lucide hand, hand-grab: black on a white rim),
-    /// made once.
+    /// The hand cursors, made once: Capitaine (cursors\capitaine-
+    /// openhand.svg, capitaine-grabbing.svg next to the plugin, drawn at the
+    /// size of the Windows cursor); without the files, Lucide hand and
+    /// hand-grab (black on a white rim).
     fn hand_cursor(&mut self, grab: bool) -> HCURSOR {
         let i = grab as usize;
         if self.hands[i].is_null() {
-            self.hands[i] = make_cursor(if grab { crate::icons::HAND_GRAB } else { crate::icons::HAND });
+            let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
+            let file = if grab { "capitaine-grabbing.svg" } else { "capitaine-openhand.svg" };
+            // Capitaine: a 24 grid, the cursor of 32 px draws it 24 px large;
+            // the hot spot in the middle of the grid.
+            let px = (size * 3 / 4) as u32;
+            let svg = ini::plugin_dir().and_then(|d| std::fs::read(d.join("cursors").join(file)).ok());
+            let theme = svg.and_then(|doc| crate::color::svg_cursor_image(&doc, size as u32, px)).map(|img| (img, px as i32 / 2));
+            let (image, hot) = theme.unwrap_or_else(|| (crate::icons::cursor_image(if grab { crate::icons::HAND_GRAB } else { crate::icons::HAND }, size, size * 5 / 8, 1.5 * size as f32 / 32.0), size / 2));
+            self.hands[i] = make_cursor(&image, size, hot);
         }
         self.hands[i]
     }
@@ -2213,6 +2257,10 @@ impl Viewer {
     }
 
     fn context_menu(&mut self, screen: Option<(i32, i32)>) {
+        if self.tab == TAB_GLYPHS {
+            self.glyph_menu(screen);
+            return;
+        }
         if self.tab != TAB_INFO {
             return;
         }
@@ -2268,6 +2316,89 @@ impl Viewer {
         }
     }
 
+    /// Names and codes of the selected glyph, as the side panel shows them:
+    /// "Copyright Sign", "U+00A9", "&copy;", "copyright", "169".
+    fn glyph_copies(&self) -> Vec<String> {
+        let u = crate::unicode::ucd();
+        let gl = self.gv.glyphs.as_ref();
+        let name_of = |g: u32| gl.and_then(|gl| gl.glyph_name(g));
+        let mut out: Vec<String> = Vec::new();
+        match self.gv.sel {
+            Some(glyphs_page::Sel::Cp(c)) => {
+                out.extend(u.title_name(c));
+                out.push(format!("U+{c:04X}"));
+                out.push(u.html(c));
+                out.extend(gl.and_then(|g| g.gid(c)).and_then(name_of));
+                out.push(c.to_string());
+            }
+            Some(glyphs_page::Sel::Gid(g)) => out.extend(name_of(g)),
+            None => {}
+        }
+        let mut seen = Vec::new();
+        out.retain(|t| !t.trim().is_empty() && !seen.contains(t) && {
+            seen.push(t.clone());
+            true
+        });
+        out
+    }
+
+    /// Right click on a cell of the Glyphs table (it is selected first) or
+    /// on the names and codes in the side panel: a menu to copy them.
+    fn glyph_menu(&mut self, screen: Option<(i32, i32)>) {
+        let (sx, sy) = match screen {
+            Some((sx, sy)) => {
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe { ScreenToClient(self.hwnd, &mut pt) };
+                let (cx, cy) = (pt.x, pt.y);
+                let g = self.geo();
+                let names = rect(g.panel.left + 1, g.preview.bottom, g.panel.right, g.info_bottom);
+                match self.glyph_hover(cx, cy) {
+                    GHover::Cell(..) => {
+                        self.glyph_click(cx, cy);
+                        unsafe { UpdateWindow(self.hwnd) };
+                    }
+                    GHover::None if gdi::in_rect(&names, cx, cy) && !self.op.covers(cx, cy) => {}
+                    _ => return,
+                }
+                (sx, sy)
+            }
+            // The menu key: at the names of the side panel.
+            None => {
+                if self.outline_covers() {
+                    return;
+                }
+                let g = self.geo();
+                let mut pt = POINT { x: g.panel.left + scale(14, self.dpi), y: g.preview.bottom + scale(20, self.dpi) };
+                unsafe { ClientToScreen(self.hwnd, &mut pt) };
+                (pt.x, pt.y)
+            }
+        };
+        let texts = self.glyph_copies();
+        if texts.is_empty() {
+            return;
+        }
+        let items = texts.iter().map(|t| popup_menu::Item { icon: Some(crate::icons::CLIPBOARD_COPY), text: t.clone() }).collect();
+        let pt = POINT { x: sx, y: sy };
+        let chosen = match popup_menu::show(self.hwnd, pt, items, &self.pal, self.fonts.ui, self.dpi) {
+            Ok(c) => c,
+            // No window of our own: the menu of Windows, without icons.
+            Err(()) => unsafe {
+                let menu = CreatePopupMenu();
+                for (i, t) in texts.iter().enumerate() {
+                    let w = wide(&t.replace('&', "&&"));
+                    AppendMenuW(menu, MF_STRING, i + 1, w.as_ptr());
+                }
+                let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, sx, sy, 0, self.hwnd, std::ptr::null());
+                DestroyMenu(menu);
+                (cmd as usize).checked_sub(1)
+            },
+        };
+        if let Some(t) = chosen.and_then(|i| texts.get(i)) {
+            gdi::set_clipboard(self.hwnd, t);
+        }
+        self.invalidate();
+    }
+
     fn on_key(&mut self, vk: u16) {
         if self.tab == TAB_COVERAGE {
             self.coverage_key(vk);
@@ -2275,14 +2406,10 @@ impl Viewer {
         }
         // The outline panel: Left and Right, the previous and the next glyph.
         if self.tab == TAB_GLYPHS && self.op.is_open() {
-            let moved = match vk {
-                VK_LEFT => self.gv.step(-1, 0),
-                VK_RIGHT => self.gv.step(1, 0),
-                _ => false,
-            };
-            if moved {
-                self.op.new_glyph();
-                self.show_selected();
+            match vk {
+                VK_LEFT => self.outline_step(-1),
+                VK_RIGHT => self.outline_step(1),
+                _ => {}
             }
             return;
         }
@@ -2555,12 +2682,12 @@ fn ctrl_down() -> bool {
     unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
 }
 
-/// A cursor from a Lucide icon: black strokes, white inside, a white rim
-/// (icons::cursor_image); the system cursor size, the icon at 5/8 of it,
-/// the hot spot in the middle.
-fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
-    let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
-    let image = crate::icons::cursor_image(icon, size, size * 5 / 8, 1.5 * size as f32 / 32.0);
+/// A cursor from a picture of `size`×`size` pixels (0xAARRGGBB, straight
+/// alpha), the hot spot at (`hot`, `hot`).
+fn make_cursor(image: &[u32], size: i32, hot: i32) -> HCURSOR {
+    if image.len() != (size * size) as usize {
+        return std::ptr::null_mut();
+    }
     unsafe {
         let mut bi: BITMAPINFO = std::mem::zeroed();
         bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -2588,7 +2715,7 @@ fn make_cursor(icon: crate::icons::Icon) -> HCURSOR {
             }
         }
         let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
-        let info = ICONINFO { fIcon: 0, xHotspot: (size / 2) as u32, yHotspot: (size / 2) as u32, hbmMask: mask, hbmColor: color };
+        let info = ICONINFO { fIcon: 0, xHotspot: hot as u32, yHotspot: hot as u32, hbmMask: mask, hbmColor: color };
         let c = CreateIconIndirect(&info);
         DeleteObject(color);
         DeleteObject(mask);

@@ -379,6 +379,10 @@ SecPangrams=Pangrams
 SecCustom=Custom Text
 ; %1 glyphs
 NGlyphs=%1 glyphs
+; %1 faces
+NFaces=%1 faces
+; Variable
+VariableFont=Variable
 ; Specimen size
 SpecimenSize=Specimen size
 ; Custom Text size

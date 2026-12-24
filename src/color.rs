@@ -375,6 +375,29 @@ fn matching_paren(s: &str) -> Option<usize> {
     None
 }
 
+/// A cursor picture from an SVG document (a cursor theme drawn on a grid,
+/// 24 for Capitaine): the grid drawn `px` pixels large at the top left of a
+/// `size`×`size` square; 0xAARRGGBB pixels, straight alpha.
+pub fn svg_cursor_image(doc: &[u8], size: u32, px: u32) -> Option<Vec<u32>> {
+    let tree = usvg::Tree::from_data(doc, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
+    let grid = tree.size().width().max(tree.size().height()).max(1.0);
+    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
+    let k = px as f32 / grid;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+    Some(
+        pixmap
+            .data()
+            .chunks_exact(4)
+            .map(|p| {
+                let a = p[3] as u32;
+                // Premultiplied to straight.
+                let un = |c: u8| if a == 0 { 0 } else { (c as u32 * 255 + a / 2) / a }.min(255);
+                a << 24 | un(p[0]) << 16 | un(p[1]) << 8 | un(p[2])
+            })
+            .collect(),
+    )
+}
+
 /// No external files, no fonts, no images: a glyph document stands alone.
 fn parse(doc: &[u8], upem: f32) -> Option<usvg::Tree> {
     let opt = usvg::Options {

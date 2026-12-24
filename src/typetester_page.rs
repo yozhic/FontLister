@@ -1043,7 +1043,7 @@ impl TypetesterView {
             let t = rect(t.left + dx, t.top, t.right + dx, t.bottom);
             let hot = matches!(self.hover, Hover::Scroll) || matches!(self.drag, Some(Drag::Scroll(..)));
             gdi::flush();
-            let w = if hot { scale(8, dpi) } else { scale(4, dpi) };
+            let w = if hot { scale(6, dpi) } else { scale(4, dpi) };
             let x = (t.right - w) as f32;
             canvas.round_rect(x, t.top as f32, t.right as f32, t.bottom as f32, w as f32 / 2.0, if hot { pal.dim } else { pal.line }, &pr);
         }

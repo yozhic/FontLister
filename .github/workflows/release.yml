@@ -53,10 +53,13 @@ jobs:
           Copy-Item -Recurse langs dist\
           Copy-Item README.md, docs\DEVMEMO.md dist\docs\
           # Optional files: copied when they exist.
-          foreach ($f in "LICENSE.txt", "docs\README_RU.md", "docs\LICENSE-Lucide.txt", "docs\LICENSE-Unicode.txt", "docs\NOTICE-data.txt", "docs\NOTICE-libraries.txt", "docs\LICENSE-Hyperglot.txt") { if (Test-Path $f) { Copy-Item $f dist\docs\ } }
+          foreach ($f in "LICENSE.txt", "docs\README_RU.md", "docs\LICENSE-Lucide.txt", "docs\LICENSE-Unicode.txt", "docs\NOTICE-data.txt", "docs\NOTICE-libraries.txt", "docs\LICENSE-Hyperglot.txt", "docs\LICENSE-Capitaine.txt", "docs\LICENSE-GPL-3.0.txt") { if (Test-Path $f) { Copy-Item $f dist\docs\ } }
           # The config folder: every file but its README (for developers).
           New-Item -ItemType Directory -Force dist\config | Out-Null
           Get-ChildItem config -File | Where-Object { $_.Name -ne "README.md" } | Copy-Item -Destination dist\config\
+          # The cursors folder: the SVG cursors and their README (license).
+          New-Item -ItemType Directory -Force dist\cursors | Out-Null
+          Copy-Item cursors\* dist\cursors\
           foreach ($f in "charmap.cfg", "pangrams.cfg", "custom.cfg", "typetester.cfg") {
             if (-not (Test-Path "dist\config\$f")) { throw "config\$f is not in the package" }
           }

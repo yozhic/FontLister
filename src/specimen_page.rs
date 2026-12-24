@@ -268,6 +268,11 @@ impl SpecimenView {
         }
     }
 
+    /// The face is variable (it has axes).
+    pub fn has_axes(&self) -> bool {
+        !self.axes.is_empty()
+    }
+
     /// The texts of the .cfg files, the font name and the line under it.
     pub fn set_texts(&mut self, charmap: Vec<String>, pangrams: Vec<String>, custom: Vec<CfgText>, title: String, sub: String) {
         (self.charmap, self.pangrams, self.custom, self.title, self.sub) = (charmap, pangrams, custom, title, sub);

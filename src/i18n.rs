@@ -188,6 +188,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Specimen", "SecPangrams", "Pangrams"),
     ("Specimen", "SecCustom", "Custom Text"),
     ("Specimen", "NGlyphs", "%1 glyphs"),
+    ("Specimen", "NFaces", "%1 faces"),
+    ("Specimen", "VariableFont", "Variable"),
     ("Specimen", "SpecimenSize", "Specimen size"),
     ("Specimen", "CustomTextSize", "Custom Text size"),
     ("Specimen", "RowMenuTip", "Choose the text of the row"),
