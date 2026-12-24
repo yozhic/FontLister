@@ -616,3 +616,26 @@ Specimen: кнопка панели осей синяя; заголовок Vari
 - Лицензия самого плагина не выбрана (файла LICENSE нет) — решение владельца.
 
 Проверено: 87 тестов; check x86_64/i686 без предупреждений; программная отрисовка: меню (96 dpi светлая и тёмная, 144 dpi с неактивной строкой) рядом со снимком системного; SVG и PNG для Noto COLRv1 U+26A0, EmojiOne U+1F600 и шрифта с общим документом, Inter «g», Noto Color Emoji U+1F600 (PNG; SVG нет) — SVG отрисованы resvg; панель глифа с Noto Color Emoji. Не проверено: в TC на Windows (слоистое окно меню, диалог сохранения, файлы в браузере и редакторах).
+
+**24.12 (вечер) — версия 0.6.7 (номер — по слову владельца).**
+
+Проверка владельца 0.6.6: меню ПКМ и новые пункты, эмодзи крупными пикселями, цвет полосы прокрутки — в порядке.
+
+Решения владельца (24.12): лапки Capitaine остаются, DMZ не берём; лицензия плагина — MIT, если её позволяют лапки Capitaine в нашем виде (отдельные файлы со всеми упоминаниями), иначе GPL-3.0; Volantes (GPL-2.0) берём, если они не мешают выбранной лицензии; старый архив 20261223_223929 удалить (удалён 24.12, в корзине Диска 30 дней).
+
+Разбор лицензий (тексты: docs\LICENSE-GPL-3.0.txt, docs\LICENSE-Capitaine.txt, GPL-2.0 из репозитория Volantes; не юридическое заключение):
+- GPL-3.0 §5 (на ней стоит LGPL-3.0): «Inclusion of a covered work in an aggregate does not cause this License to apply to the other parts of the aggregate.» LGPL-3.0 §4 даже для Combined Work разрешает «terms of your choice» при уведомлении и копиях лицензий.
+- GPL-2.0 §2: «mere aggregation of another work not based on the Program with the Program … on a volume of a storage or distribution medium does not bring the other work under the scope of this License.»
+- Курсоры — отдельные SVG-файлы, не изменены (только переименованы), читаются при работе, заменяются любыми SVG через INI, без них плагин рисует свою лапку: код плагина на них не основан. Итог: MIT для плагина; Capitaine — LGPL-3.0, Volantes — GPL-2.0, каждый под своей лицензией, тексты в docs\, источники и авторы в cursors\README.md и NOTICE-libraries.txt; исходник SVG — сам файл.
+- Volantes: в репозитории лицензия GPL-2.0 (текст без «or later» в README — считаем «только 2.0»), автор курсоров — Alexey Varfolomeev (AUTHORS); там же «Build script … Moded … from capitaine-cursors» — про сценарий сборки. Лапки Volantes на вид другие, чем у Capitaine (сравнение отрисовок) — не доказательство происхождения. Смешивать Capitaine и Volantes в одном файле нельзя (LGPL-3.0 и GPL-2.0-only несовместимы для одного произведения); отдельными файлами — можно.
+- LICENSE.txt — MIT, правообладатель «The FontLister authors» (уточнить у владельца); Cargo.toml license = "MIT".
+
+Сделано:
+- Glyphs: Show Metrics → Metrics.
+- Picture to file: размер — [Glyphs] PictureSize (512, 256, 128, 64, 32, 16; другое — 512), около стольких пикселей от ascender до descender (выше и ниже — больше); в меню `Picture to file (≈ N px)`; цветные растровые — strike, ближайший к нужному em; растровые шрифты — свой размер.
+- Панель глифа: Show nodes → Nodes; переключатель Fill ([Cache] GlyphFill) — заливка цветом текста, Nodes серый, узлов нет; Space переворачивает заливку (при Fill — контур с узлами по положению Nodes).
+- Кнопка «Лапка» (Lucide hand) слева от `Zoom`: нажата — перетаскивание мышью; при Space иконка синяя; отпущенный Space выключает и кнопку. Курсор-лапка — только над чертежом (не над строкой состояния). Подсказка — HandTip. Кнопки листания по краям при лапке не начинают перетаскивание.
+- Лапки: файлы переименованы (capitaine-handopen.svg, capitaine-handgrabbing.svg), добавлены volantes-black-* и volantes-white-* (Volantes b13a4bb, openhand.svg и dnd-move.svg, без изменений), docs\LICENSE-Volantes.txt; [Glyphs] HandCursor, HandGrabbingCursor (имя в cursors\ или полный путь). Курсор — в размере файла × масштаб экрана (раньше — ¾ размера курсора Windows), горячая точка — середина рисунка; внешние картинки в SVG не загружаются.
+- README.md — файл владельца (по алфавиту) + строка Volantes; CRLF.
+
+Проверено: 87 тестов (новые проверки — в прежних тестах: PictureSize, HandCursor, GlyphFill в INI; PNG 256 и 16 px по высоте); check x86_64/i686 без предупреждений; программная отрисовка: панель с Fill (Nodes серый), Fill+Space (контур, синяя лапка), нажатая кнопка; курсоры Capitaine 24 px и Volantes 32 px на светлом и тёмном. Не проверено: в TC на Windows (курсоры не стандартного размера, кнопка, Space).

@@ -34,9 +34,6 @@ const CLASS_NAME: &str = "FontListerWindow";
 static LIVE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
-/// The em of a glyph saved as a picture, pixels.
-const GLYPH_PNG_EM: u32 = 512;
-
 const CMD_COPY_VALUE: usize = 1;
 const CMD_COPY_ROW: usize = 2;
 const CMD_COPY_SECTION: usize = 3;
@@ -470,8 +467,8 @@ pub fn hook_key(vk: u16) -> bool {
             return true;
         }
         if vk == VK_SPACE && v.op.is_open() {
-            if !v.op.solid {
-                v.op.solid = true;
+            if !v.op.space {
+                v.op.space = true;
                 v.set_outline_cursor();
                 v.invalidate();
             }
@@ -546,10 +543,9 @@ pub fn hook_key_up(vk: u16) -> bool {
     }
     let focus = unsafe { GetFocus() };
     let Some(v) = viewer_of(focus) else { return false };
-    if v.op.solid {
-        v.op.solid = false;
-        // Space let go while moving: moving ends.
-        if v.op.pan_end() {
+    if v.op.space {
+        // Space let go: the fill back, the Hand button off, moving over.
+        if v.op.space_up() {
             unsafe { ReleaseCapture() };
         }
         v.set_outline_cursor();
@@ -1657,6 +1653,7 @@ impl Viewer {
             ("GlyphCellSize", old.glyph_cell != s.glyph_cell, s.glyph_cell.to_string()),
             ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
             ("GlyphNodes", old.glyph_nodes != s.glyph_nodes, b(s.glyph_nodes).to_string()),
+            ("GlyphFill", old.glyph_fill != s.glyph_fill, b(s.glyph_fill).to_string()),
             ("OutlineZoom", (old.outline_zoom - s.outline_zoom).abs() > 1e-4, format!("{:.1}", s.outline_zoom * 100.0).trim_end_matches(".0").to_string()),
             ("InfoChecks", old.info_checks != s.info_checks, b(s.info_checks).to_string()),
             ("InfoTechSpecs", old.info_tech != s.info_tech, b(s.info_tech).to_string()),
@@ -1770,6 +1767,7 @@ impl Viewer {
                     if self.op.is_open() || self.op.animating() {
                         let shown = self.shown_glyph();
                         self.op.nodes = self.settings.glyph_nodes;
+                        self.op.fill_on = self.settings.glyph_fill;
                         self.op.fill = self.settings.outline_fill[self.dark as usize];
                         self.op.paint(mem, canvas, &self.pal, self.dpi, self.gv.glyphs.as_mut(), &shown, geo.toolbar.top);
                     }
@@ -2130,25 +2128,27 @@ impl Viewer {
         if !self.op.panning() && !self.op.over_body(pt.x, pt.y) {
             return;
         }
-        let c = if self.op.solid { self.hand_cursor(self.op.panning()) } else { std::ptr::null_mut() };
+        let c = if self.op.hand_ready() && (self.op.panning() || self.op.over_body(pt.x, pt.y)) { self.hand_cursor(self.op.panning()) } else { std::ptr::null_mut() };
         unsafe { SetCursor(if c.is_null() { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) } else { c }) };
     }
 
-    /// The hand cursors, made once: Capitaine (cursors\capitaine-
-    /// openhand.svg, capitaine-grabbing.svg next to the plugin, drawn at the
-    /// size of the Windows cursor); without the files, Lucide hand and
-    /// hand-grab (black on a white rim).
+    /// The hand cursors, made once: the SVG files of [Glyphs] HandCursor
+    /// and HandGrabbingCursor (a name in the cursors folder of the plugin or
+    /// a full path; Capitaine by default), drawn at the size of the file
+    /// times the screen scale, the hot spot in the middle; a file that cannot
+    /// be read: Lucide hand and hand-grab (black on a white rim) at the size
+    /// of the Windows cursor.
     fn hand_cursor(&mut self, grab: bool) -> HCURSOR {
         let i = grab as usize;
         if self.hands[i].is_null() {
-            let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
-            let file = if grab { "capitaine-grabbing.svg" } else { "capitaine-openhand.svg" };
-            // Capitaine: a 24 grid, the cursor of 32 px draws it 24 px large;
-            // the hot spot in the middle of the grid.
-            let px = (size * 3 / 4) as u32;
-            let svg = ini::plugin_dir().and_then(|d| std::fs::read(d.join("cursors").join(file)).ok());
-            let theme = svg.and_then(|doc| crate::color::svg_cursor_image(&doc, size as u32, px)).map(|img| (img, px as i32 / 2));
-            let (image, hot) = theme.unwrap_or_else(|| (crate::icons::cursor_image(if grab { crate::icons::HAND_GRAB } else { crate::icons::HAND }, size, size * 5 / 8, 1.5 * size as f32 / 32.0), size / 2));
+            let name = std::path::PathBuf::from(&self.settings.hand_cursors[i]);
+            let path = if name.is_absolute() { Some(name) } else { ini::plugin_dir().map(|d| d.join("cursors").join(name)) };
+            let svg = path.and_then(|p| std::fs::read(p).ok());
+            let theme = svg.and_then(|doc| crate::color::svg_cursor_image(&doc, self.dpi as f32 / 96.0));
+            let (image, size, hot) = theme.unwrap_or_else(|| {
+                let size = unsafe { GetSystemMetrics(SM_CXCURSOR) }.clamp(16, 128);
+                (crate::icons::cursor_image(if grab { crate::icons::HAND_GRAB } else { crate::icons::HAND }, size, size * 5 / 8, 1.5 * size as f32 / 32.0), size, (size / 2, size / 2))
+            });
             self.hands[i] = make_cursor(&image, size, hot);
         }
         self.hands[i]
@@ -2185,6 +2185,16 @@ impl Viewer {
                 }
                 crate::outline_panel::Click::Nodes => {
                     self.settings.glyph_nodes = !self.settings.glyph_nodes;
+                    self.invalidate();
+                    return;
+                }
+                crate::outline_panel::Click::Fill => {
+                    self.settings.glyph_fill = !self.settings.glyph_fill;
+                    self.invalidate();
+                    return;
+                }
+                crate::outline_panel::Click::Hand => {
+                    self.set_outline_cursor();
                     self.invalidate();
                     return;
                 }
@@ -2410,7 +2420,7 @@ impl Viewer {
             acts.push(None);
             items.push(popup_menu::Item::new(crate::icons::SAVE, tr("SaveSvg")).enabled(svg.is_some()));
             acts.push(Some(Act::SaveSvg));
-            items.push(popup_menu::Item::new(crate::icons::SAVE, tr("SavePng")).enabled(gid.is_some()));
+            items.push(popup_menu::Item::new(crate::icons::SAVE, trf("SavePng", &[&self.settings.picture_size.to_string()])).enabled(gid.is_some()));
             acts.push(Some(Act::SavePng));
         }
         if !items.iter().any(|i| i.enabled) {
@@ -2450,7 +2460,8 @@ impl Viewer {
                 }
             }
             Act::SavePng => {
-                let png = gid.and_then(|g| self.gv.glyphs.as_mut().and_then(|gl| gl.glyph_png(g, GLYPH_PNG_EM)));
+                let size = self.settings.picture_size;
+                let png = gid.and_then(|g| self.gv.glyphs.as_mut().and_then(|gl| gl.glyph_png(g, size)));
                 self.invalidate();
                 match png {
                     Some(p) => self.save_glyph_file("png", &p),
@@ -2486,7 +2497,7 @@ impl Viewer {
         let name: Vec<u16> = format!("{}.{ext}", self.glyph_file_name()).encode_utf16().take(1000).collect();
         buf[..name.len()].copy_from_slice(&name);
         let def_ext = wide(ext);
-        let title = wide(&tr(if ext == "svg" { "SaveSvg" } else { "SavePng" }));
+        let title = wide(&if ext == "svg" { tr("SaveSvg") } else { trf("SavePng", &[&self.settings.picture_size.to_string()]) });
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = self.hwnd;
@@ -2799,7 +2810,7 @@ fn ctrl_down() -> bool {
 
 /// A cursor from a picture of `size`×`size` pixels (0xAARRGGBB, straight
 /// alpha), the hot spot at (`hot`, `hot`).
-fn make_cursor(image: &[u32], size: i32, hot: i32) -> HCURSOR {
+fn make_cursor(image: &[u32], size: i32, hot: (i32, i32)) -> HCURSOR {
     if image.len() != (size * size) as usize {
         return std::ptr::null_mut();
     }
@@ -2830,7 +2841,7 @@ fn make_cursor(image: &[u32], size: i32, hot: i32) -> HCURSOR {
             }
         }
         let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
-        let info = ICONINFO { fIcon: 0, xHotspot: hot as u32, yHotspot: hot as u32, hbmMask: mask, hbmColor: color };
+        let info = ICONINFO { fIcon: 0, xHotspot: hot.0.clamp(0, size - 1) as u32, yHotspot: hot.1.clamp(0, size - 1) as u32, hbmMask: mask, hbmColor: color };
         let c = CreateIconIndirect(&info);
         DeleteObject(color);
         DeleteObject(mask);
@@ -2974,7 +2985,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 ScreenToClient(hwnd, &mut pt);
             }
             // Space held over the outline drawing: the hand that moves it.
-            if v.tab == TAB_GLYPHS && v.op.solid && v.op.over_body(pt.x, pt.y) {
+            if v.tab == TAB_GLYPHS && v.op.hand_ready() && v.op.over_body(pt.x, pt.y) {
                 v.set_outline_cursor();
                 return Some(1);
             }

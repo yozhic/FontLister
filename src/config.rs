@@ -335,6 +335,11 @@ pub const OUTLINE_FILL: [u32; 2] = [0xC7DEF1, 0x30596F];
 
 /// Default zoom of the outline panel: half the drawing fitted to it.
 pub const OUTLINE_ZOOM: f32 = 0.5;
+/// The sizes of a glyph saved as a picture ([Glyphs] PictureSize), the default.
+pub const PICTURE_SIZES: [u32; 6] = [512, 256, 128, 64, 32, 16];
+pub const PICTURE_SIZE: u32 = 512;
+/// The hand cursors in the cursors folder ([Glyphs] HandCursor, HandGrabbingCursor).
+pub const HAND_CURSORS: [&str; 2] = ["capitaine-handopen.svg", "capitaine-handgrabbing.svg"];
 
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
@@ -383,6 +388,17 @@ pub struct Settings {
     /// default ([Glyphs] OutlineZoom, percent) and now ([Cache] OutlineZoom).
     pub outline_zoom_default: f32,
     pub outline_zoom: f32,
+    /// The outline panel: the glyph filled with the colour of the text
+    /// ([Cache] GlyphFill).
+    pub glyph_fill: bool,
+    /// A glyph saved as a picture: about this many pixels from the
+    /// ascender to the descender ([Glyphs] PictureSize: 512, 256, 128, 64,
+    /// 32, 16).
+    pub picture_size: u32,
+    /// The hand cursors of the outline panel, SVG files: a name in the
+    /// cursors folder of the plugin or a full path ([Glyphs] HandCursor,
+    /// HandGrabbingCursor).
+    pub hand_cursors: [String; 2],
     /// Specimen tab: headings, rows of the sample texts, text sizes.
     pub specimen: SpecimenSettings,
     pub typetester: TypetesterSettings,
@@ -433,6 +449,9 @@ impl Default for Settings {
             outline_fill: OUTLINE_FILL,
             outline_zoom_default: OUTLINE_ZOOM,
             outline_zoom: OUTLINE_ZOOM,
+            glyph_fill: false,
+            picture_size: PICTURE_SIZE,
+            hand_cursors: [HAND_CURSORS[0].to_string(), HAND_CURSORS[1].to_string()],
             specimen: SpecimenSettings::default(),
             typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
@@ -577,6 +596,19 @@ impl Settings {
         if let Some(v) = flag("GlyphNodes") {
             s.glyph_nodes = v;
         }
+        if let Some(v) = flag("GlyphFill") {
+            s.glyph_fill = v;
+        }
+        if let Some(v) = get(SEC_GLYPHS, "PictureSize").and_then(|v| v.trim().trim_end_matches("px").trim().parse::<u32>().ok()) {
+            if PICTURE_SIZES.contains(&v) {
+                s.picture_size = v;
+            }
+        }
+        for (i, key) in ["HandCursor", "HandGrabbingCursor"].iter().enumerate() {
+            if let Some(v) = get(SEC_GLYPHS, key) {
+                s.hand_cursors[i] = v.trim().trim_matches('"').to_string();
+            }
+        }
         let zoom = |sec: &str| get(sec, "OutlineZoom").and_then(|v| v.trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok()).filter(|v| (5.0..=6400.0).contains(v)).map(|v| v / 100.0);
         if let Some(z) = zoom(SEC_GLYPHS) {
             (s.outline_zoom_default, s.outline_zoom) = (z, z);
@@ -704,6 +736,13 @@ mod tests {
         assert_eq!((s.glyph_ranges, s.glyph_not_covered, s.glyph_cell, s.glyph_metrics, s.glyph_nodes), (false, false, 36, true, true));
         assert_eq!(s.outline_fill, OUTLINE_FILL, "sample = defaults");
         assert_eq!((s.outline_zoom_default, s.outline_zoom), (OUTLINE_ZOOM, OUTLINE_ZOOM), "sample = defaults");
+        assert_eq!((s.glyph_fill, s.picture_size), (false, PICTURE_SIZE), "sample = defaults");
+        assert_eq!(s.hand_cursors, Settings::default().hand_cursors, "sample = defaults");
+        let ini = IniFile::parse("[Glyphs]\nPictureSize=128\nHandCursor=volantes-white-handopen.svg\n[Cache]\nGlyphFill=1\n");
+        let p = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!((p.picture_size, p.glyph_fill, p.hand_cursors[0].as_str(), p.hand_cursors[1].as_str()), (128, true, "volantes-white-handopen.svg", HAND_CURSORS[1]));
+        let ini = IniFile::parse("[Glyphs]\nPictureSize=100\n");
+        assert_eq!(Settings::from_lookup(|a, b| ini.get_raw(a, b)).picture_size, PICTURE_SIZE, "not one of the sizes");
         let ini = IniFile::parse("[Glyphs]\nOutlineZoom=80\n[Cache]\nOutlineZoom=125.5\n");
         let z = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!((z.outline_zoom_default, z.outline_zoom), (0.8, 1.255));

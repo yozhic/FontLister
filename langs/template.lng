@@ -121,8 +121,8 @@ AllGlyphs=All Glyphs: %1
 CopySvg=SVG code
 ; SVG code to file
 SaveSvg=SVG code to file
-; Picture to file
-SavePng=Picture to file
+; Picture to file (≈ %1 px)
+SavePng=Picture to file (≈ %1 px)
 ; SVG image
 SvgFiles=SVG image
 ; PNG image
@@ -143,8 +143,8 @@ UnicodeRanges=Unicode Ranges
 NotCoveredSwitch=Not covered
 ; Cell Size
 CellSize=Cell Size
-; Show Metrics
-ShowMetrics=Show Metrics
+; Metrics
+ShowMetrics=Metrics
 ; Unicode Ranges is off
 RangesOff=Unicode Ranges is off
 ; Filter
@@ -485,14 +485,18 @@ OutlineBitmap=This glyph has no outline (a bitmap font or a bitmap glyph).
 UnitsPerEmValue=Units Per eM: %1
 ; Zoom: %1%
 ZoomValue=Zoom: %1%
-; Show nodes
-ShowNodes=Show nodes
+; Nodes
+ShowNodes=Nodes
+; Fill
+FillSwitch=Fill
 ; Zoom in (Ctrl+plus)
 ZoomInTip=Zoom in (Ctrl+plus)
 ; Zoom out (Ctrl+minus)
 ZoomOutTip=Zoom out (Ctrl+minus)
 ; Default zoom (Ctrl+0)
 ZoomResetTip=Default zoom (Ctrl+0)
+; Hand: move the drawing with the mouse (or hold Space)
+HandTip=Hand: move the drawing with the mouse (or hold Space)
 ; Previous glyph (Left)
 PrevGlyphTip=Previous glyph (Left)
 ; Next glyph (Right)

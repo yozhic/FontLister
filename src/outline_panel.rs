@@ -6,9 +6,11 @@
 //! button close it; Left and Right go to the previous and the next glyph;
 //! the buttons at the sides (shown when the mouse comes near) too;
 //! Ctrl+wheel, Ctrl+plus/minus/0 and the buttons of the status bar zoom;
-//! Space held fills the glyph solid and, with the left button, moves the
-//! drawing. The status bar at the bottom: Show nodes, Units Per eM, the
-//! zoom. Colour glyphs (COLR, SVG, CBDT, sbix) are drawn as images under
+//! the Fill switch fills the glyph with the colour of the text, Space held
+//! turns the fill over (filled / drawing with nodes); Space held or the
+//! Hand button: the left button moves the drawing (letting Space go turns
+//! the Hand button off too). The status bar at the bottom: Nodes, Fill,
+//! Units Per eM, the Hand button, the zoom. Colour glyphs (COLR, SVG, CBDT, sbix) are drawn as images under
 //! the guides.
 
 use windows_sys::Win32::Foundation::RECT;
@@ -36,6 +38,8 @@ pub enum PHover {
     None,
     Close,
     Nodes,
+    Fill,
+    Hand,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -49,6 +53,8 @@ pub enum Click {
     None,
     Closed,
     Nodes,
+    Fill,
+    Hand,
     Zoomed,
     Prev,
     Next,
@@ -101,9 +107,14 @@ pub struct OutlinePanel {
     /// The view of the last drawing and the middle of its area: zoom keeps
     /// the point under the mouse.
     view: Option<(View, (f32, f32))>,
-    /// Space held: the glyph filled solid, without its points; the left
-    /// button moves the drawing.
-    pub solid: bool,
+    /// Space held: the fill turned over (see `fill_on`); the left button
+    /// moves the drawing.
+    pub space: bool,
+    /// The Fill switch: the glyph filled with the colour of the text, without
+    /// its points ([Cache] GlyphFill).
+    pub fill_on: bool,
+    /// The Hand button pressed: the left button moves the drawing.
+    pub hand_on: bool,
     /// Moving: the mouse and the font point in the middle where it began.
     pan: Option<((i32, i32), (f32, f32))>,
     pub hover: PHover,
@@ -115,6 +126,9 @@ pub struct OutlinePanel {
     /// at the left of the status bar, its width known once drawn.
     pub nodes: bool,
     nodes_w: i32,
+    fill_w: i32,
+    /// The Hand button: left of the zoom text, placed when drawn.
+    hand: Option<RECT>,
     /// The colour of the glyph, 0xRRGGBB ([Glyphs] OutlineFill…Color).
     pub fill: u32,
     geo: Option<Geo>,
@@ -123,7 +137,7 @@ pub struct OutlinePanel {
 
 impl Default for OutlinePanel {
     fn default() -> OutlinePanel {
-        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, solid: false, pan: None, hover: PHover::None, near: 0, zoom_default: ZOOM_START, nodes: true, nodes_w: 0, fill: 0xC7DEF1, geo: None, fonts: None }
+        OutlinePanel { open: false, animate: false, anim: None, zoom: ZOOM_START, at: None, view: None, space: false, fill_on: false, hand_on: false, pan: None, hover: PHover::None, near: 0, zoom_default: ZOOM_START, nodes: true, nodes_w: 0, fill_w: 0, hand: None, fill: 0xC7DEF1, geo: None, fonts: None }
     }
 }
 
@@ -167,7 +181,8 @@ impl OutlinePanel {
             return false;
         }
         self.open = false;
-        self.solid = false;
+        self.space = false;
+        self.hand_on = false;
         self.pan = None;
         self.hover = PHover::None;
         self.near = 0;
@@ -179,7 +194,8 @@ impl OutlinePanel {
     pub fn reset(&mut self) {
         self.open = false;
         self.anim = None;
-        self.solid = false;
+        self.space = false;
+        self.hand_on = false;
     }
 
     /// Another glyph: in the middle again, at the same zoom.
@@ -196,14 +212,35 @@ impl OutlinePanel {
         self.zoom = z.clamp(ZOOM_MIN, ZOOM_MAX);
     }
 
-    /// Is (x, y) over the drawing (under the title row)?
+    /// Is (x, y) over the drawing (under the title row, above the status bar)?
     pub fn over_body(&self, x: i32, y: i32) -> bool {
-        self.open && self.geo.is_some_and(|g| in_rect(&g.body, x, y))
+        self.open && self.geo.is_some_and(|g| in_rect(&g.body, x, y) && y < g.status.top)
     }
 
-    /// Space and the left button down over the drawing: moving begins.
+    /// The glyph is drawn filled: the Fill switch, turned over by Space.
+    pub fn solid(&self) -> bool {
+        self.fill_on != self.space
+    }
+
+    /// The left button moves the drawing: Space held or the Hand button.
+    pub fn hand_ready(&self) -> bool {
+        self.space || self.hand_on
+    }
+
+    /// Space let go: the fill back, the Hand button off, moving over;
+    /// true: moving was going on.
+    pub fn space_up(&mut self) -> bool {
+        self.space = false;
+        self.hand_on = false;
+        self.pan_end()
+    }
+
+    /// The left button down over the drawing with Space or the Hand
+    /// button: moving begins.
     pub fn pan_start(&mut self, x: i32, y: i32) -> bool {
-        if !self.solid || !self.over_body(x, y) {
+        // Not on the page buttons at the sides.
+        self.hover_at(x, y);
+        if !self.hand_ready() || !self.over_body(x, y) || self.hover != PHover::None {
             return false;
         }
         let Some((v, mid)) = self.view else { return false };
@@ -288,11 +325,18 @@ impl OutlinePanel {
         self.open && self.geo.is_some_and(|g| in_rect(&g.frame, x, y))
     }
 
-    /// The Show Nodes switch: at the left of the status bar.
+    /// The Nodes switch: at the left of the status bar.
     fn nodes_rect(&self) -> Option<RECT> {
         let g = self.geo?;
         let l = g.status.left + 17.min(g.status.right - g.status.left);
         Some(rect(l, g.status.top + 4, l + self.nodes_w.max(1), g.status.bottom - 4))
+    }
+
+    /// The Fill switch: right of Nodes.
+    fn fill_rect(&self) -> Option<RECT> {
+        let n = self.nodes_rect()?;
+        let l = n.right + 24;
+        Some(rect(l, n.top, l + self.fill_w.max(1), n.bottom))
     }
 
     /// The mouse moved; true: something changed (draw again).
@@ -301,8 +345,12 @@ impl OutlinePanel {
         let at = |r: &RECT| in_rect(r, x, y);
         let h = if at(&g.close) {
             PHover::Close
-        } else if self.nodes_rect().is_some_and(|r| at(&r)) {
+        } else if self.nodes_rect().is_some_and(|r| at(&r)) && !self.fill_on {
             PHover::Nodes
+        } else if self.fill_rect().is_some_and(|r| at(&r)) {
+            PHover::Fill
+        } else if self.hand.is_some_and(|r| at(&r)) {
+            PHover::Hand
         } else if at(&g.zoom_in) {
             PHover::ZoomIn
         } else if at(&g.zoom_out) {
@@ -347,6 +395,11 @@ impl OutlinePanel {
                 Click::Closed
             }
             PHover::Nodes => Click::Nodes,
+            PHover::Fill => Click::Fill,
+            PHover::Hand => {
+                self.hand_on = !self.hand_on;
+                Click::Hand
+            }
             PHover::ZoomIn => {
                 self.zoom(Some(1), None);
                 Click::Zoomed
@@ -376,6 +429,7 @@ impl OutlinePanel {
             PHover::ZoomIn => "ZoomInTip",
             PHover::ZoomOut => "ZoomOutTip",
             PHover::ZoomReset => "ZoomResetTip",
+            PHover::Hand => "HandTip",
             PHover::Prev => "PrevGlyphTip",
             PHover::Next => "NextGlyphTip",
             _ => return None,
@@ -537,7 +591,7 @@ impl OutlinePanel {
         // Nodes as large as when the em is 700 px and more, smaller below.
         let hair = dpi as f32 / 96.0;
         let node_k = (upem as f32 * v.k / (700.0 * hair)).min(1.0);
-        let mode = outline::Mode { hair, solid: self.solid, nodes: self.nodes, node_k, fill: !color };
+        let mode = outline::Mode { hair, solid: self.solid(), nodes: self.nodes, node_k, fill: !color };
         gdi::flush();
         if color {
             draw_picture(canvas, gl, gid, &v, upem, body);
@@ -610,19 +664,41 @@ impl OutlinePanel {
         fill(dc, &s, pal.back);
         fill(dc, &rect(s.left, s.top, s.right, s.top + 1), pal.line);
         self.nodes_w = widgets::switch_width(dc, ui, dpi, &tr("ShowNodes"));
+        self.fill_w = widgets::switch_width(dc, ui, dpi, &tr("FillSwitch"));
+        // While opening or closing the status bar moves with the panel.
+        let dy = s.top - self.geo.map_or(s.top, |g0| g0.status.top);
+        let moved = |r: RECT| rect(r.left, r.top + dy, r.right, r.bottom + dy);
         if let Some(r) = self.nodes_rect() {
-            let dy = s.top - self.geo.map_or(s.top, |g0| g0.status.top);
-            let r = rect(r.left, r.top + dy, r.right, r.bottom + dy);
-            widgets::switch(dc, canvas, ui, pal, dpi, &r, self.nodes, true, &tr("ShowNodes"), self.hover == PHover::Nodes);
+            // Filled: no nodes, the switch grey.
+            widgets::switch(dc, canvas, ui, pal, dpi, &moved(r), self.nodes, !self.fill_on, &tr("ShowNodes"), self.hover == PHover::Nodes);
+        }
+        if let Some(r) = self.fill_rect() {
+            widgets::switch(dc, canvas, ui, pal, dpi, &moved(r), self.fill_on, true, &tr("FillSwitch"), self.hover == PHover::Fill);
+        }
+        let pct = self.zoom * 100.0;
+        let zoom = if pct < 10.0 { format!("{pct:.1}") } else { format!("{}", pct.round() as i64) };
+        let zoom = crate::i18n::trf("ZoomValue", &[&zoom]);
+        // The Hand button left of the zoom text.
+        let zoom_right = g.zoom_in.left - scale(8, dpi);
+        let zw = with_font(dc, info, || text_width(dc, &zoom));
+        let bs = g.zoom_reset.bottom - g.zoom_reset.top;
+        let hl = zoom_right - zw - scale(10, dpi) - bs;
+        // `g` moves with the panel; the mouse is matched with its place when open.
+        let hand = rect(hl, g.zoom_reset.top, hl + bs, g.zoom_reset.bottom);
+        self.hand = Some(rect(hand.left, hand.top - dy, hand.right, hand.bottom - dy));
+        if self.hand_on {
+            // Pressed: a darker plate with a frame.
+            fill(dc, &hand, pal.line);
+            fill(dc, &rect(hand.left + 1, hand.top + 1, hand.right - 1, hand.bottom - 1), icons::mix(pal.hover, pal.line, 128));
+        } else if self.hover == PHover::Hand {
+            fill(dc, &hand, pal.hover);
         }
         with_font(dc, info, || {
             gdi::text_color(dc, pal.dim);
             if let Some(u) = upem.filter(|&u| u > 0) {
                 draw_text(dc, &crate::i18n::trf("UnitsPerEmValue", &[&u.to_string()]), &s, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
-            let pct = self.zoom * 100.0;
-            let zoom = if pct < 10.0 { format!("{pct:.1}") } else { format!("{}", pct.round() as i64) };
-            draw_text(dc, &crate::i18n::trf("ZoomValue", &[&zoom]), &rect(s.left, s.top, g.zoom_in.left - scale(8, dpi), s.bottom), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            draw_text(dc, &zoom, &rect(s.left, s.top, zoom_right, s.bottom), DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         });
         // The up-down buttons and the reset button of the zoom.
         for (r, hv) in [(g.zoom_in, PHover::ZoomIn), (g.zoom_out, PHover::ZoomOut), (g.zoom_reset, PHover::ZoomReset)] {
@@ -635,6 +711,9 @@ impl OutlinePanel {
         widgets::icon(canvas, icons::CHEVRON_UP, &g.zoom_in, scale(14, dpi), col(PHover::ZoomIn), &s);
         widgets::icon(canvas, icons::CHEVRON_DOWN, &g.zoom_out, scale(14, dpi), col(PHover::ZoomOut), &s);
         widgets::icon(canvas, icons::ROTATE_CCW, &g.zoom_reset, scale(16, dpi), col(PHover::ZoomReset), &s);
+        // The hand: blue while Space is held.
+        let hand_col = if self.space { pal.accent } else if self.hand_on || self.hover == PHover::Hand { pal.text } else { pal.dim };
+        widgets::icon(canvas, icons::HAND, &hand, scale(16, dpi), hand_col, &s);
     }
 }
 

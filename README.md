@@ -47,23 +47,24 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
 
 ## Acknowledgements
 
-- [read-fonts](https://github.com/googlefonts/fontations) — OpenType tables.
-- [wuff](https://github.com/nicoburns/wuff) — WOFF and WOFF2 decoding.
+- [Capitaine cursors](https://github.com/keeferrourke/capitaine-cursors) by Keefer Rourke — the hand cursor of the glyph panel.
+- [eot-parse](https://github.com/kiedtl/eot-rs) — EOT (Embedded OpenType) fonts.
+- [fontspector](https://github.com/fonttools/fontspector) — the idea and limits of the checks of the Info tab.
 - [FreeType](https://freetype.org) — Type 1 and Windows fonts. Portions of this software are copyright © 2023 The FreeType Project (www.freetype.org). All rights reserved.
+- [HarfRust](https://github.com/harfbuzz/harfrust) — text shaping for the Coverage checks (a Rust port of HarfBuzz).
+- [Hyperglot](https://github.com/rosettatype/hyperglot) by Rosetta Type — languages of the Coverage tab.
+- [IANA Language Subtag Registry](https://www.iana.org/assignments/language-subtag-registry) — names of languages, scripts and regions.
+- [kurbo](https://github.com/linebender/kurbo) — curves of the glyph panel, SVG code of glyphs.
 - libpng and zlib, built into FreeType.
+- [Lucide](https://lucide.dev) — icons.
+- [miniz_oxide](https://github.com/Frommi/miniz_oxide) — zlib data.
+- [read-fonts](https://github.com/googlefonts/fontations) — OpenType tables.
 - [resvg and usvg](https://github.com/linebender/resvg) — OpenType-SVG and COLR v1 colour glyphs.
 - [tiny-skia](https://github.com/linebender/tiny-skia) — anti-aliased drawing, PNG pictures of glyphs.
-- [kurbo](https://github.com/linebender/kurbo) — curves of the glyph panel, SVG code of glyphs.
-- [HarfRust](https://github.com/harfbuzz/harfrust) — text shaping for the Coverage checks (a Rust port of HarfBuzz).
-- [eot-parse](https://github.com/kiedtl/eot-rs) — EOT (Embedded OpenType) fonts.
-- [miniz_oxide](https://github.com/Frommi/miniz_oxide) — zlib data.
-- [windows-rs](https://github.com/microsoft/windows-rs) (windows-sys) — Windows API.
-- [fontspector](https://github.com/fonttools/fontspector) — the idea and limits of the checks of the Info tab.
-- [Hyperglot](https://github.com/rosettatype/hyperglot) by Rosetta Type — languages of the Coverage tab.
 - [Unicode Character Database](https://www.unicode.org/ucd/) — character names and blocks.
+- [Volantes cursors](https://github.com/varlesh/volantes-cursors) by Alexey Varfolomeev — other hand cursors of the glyph panel (in `cursors`, chosen in `FontLister.ini`).
 - [WHATWG HTML entities](https://html.spec.whatwg.org/entities.json) — HTML names of characters.
-- [IANA Language Subtag Registry](https://www.iana.org/assignments/language-subtag-registry) — names of languages, scripts and regions.
-- [Lucide](https://lucide.dev) — icons.
-- [Capitaine cursors](https://github.com/keeferrourke/capitaine-cursors) by Keefer Rourke — the hand cursor of the glyph panel.
+- [windows-rs](https://github.com/microsoft/windows-rs) (windows-sys) — Windows API.
+- [wuff](https://github.com/nicoburns/wuff) — WOFF and WOFF2 decoding.
 
 Licenses and notices: `docs\NOTICE-libraries.txt`, `docs\NOTICE-data.txt` and the `docs\LICENSE-*.txt` files.

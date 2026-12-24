@@ -454,27 +454,34 @@ fn matching_paren(s: &str) -> Option<usize> {
     None
 }
 
-/// A cursor picture from an SVG document (a cursor theme drawn on a grid,
-/// 24 for Capitaine): the grid drawn `px` pixels large at the top left of a
-/// `size`×`size` square; 0xAARRGGBB pixels, straight alpha.
-pub fn svg_cursor_image(doc: &[u8], size: u32, px: u32) -> Option<Vec<u32>> {
-    let tree = usvg::Tree::from_data(doc, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
-    let grid = tree.size().width().max(tree.size().height()).max(1.0);
-    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
-    let k = px as f32 / grid;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
-    Some(
-        pixmap
-            .data()
-            .chunks_exact(4)
-            .map(|p| {
-                let a = p[3] as u32;
-                // Premultiplied to straight.
-                let un = |c: u8| if a == 0 { 0 } else { (c as u32 * 255 + a / 2) / a }.min(255);
-                a << 24 | un(p[0]) << 16 | un(p[1]) << 8 | un(p[2])
-            })
-            .collect(),
-    )
+/// A cursor from an SVG file: drawn at the size of the file times `scale`
+/// (the screen scale), in a square of the larger side; straight-alpha
+/// 0xAARRGGBB pixels, the side of the square and the middle of the drawing
+/// (the hot spot). Images and fonts the file refers to are not loaded.
+pub fn svg_cursor_image(doc: &[u8], scale: f32) -> Option<(Vec<u32>, i32, (i32, i32))> {
+    let opt = usvg::Options { resources_dir: None, ..usvg::Options::default() };
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) },
+    };
+    let tree = usvg::Tree::from_data(doc, &opt, &resolvers).ok()?;
+    let (w, h) = (tree.size().width() * scale, tree.size().height() * scale);
+    let side = w.max(h).ceil() as i32;
+    if !(1..=256).contains(&side) {
+        return None;
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(side as u32, side as u32)?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    let image = pixmap
+        .data()
+        .chunks_exact(4)
+        .map(|p| {
+            let a = p[3] as u32;
+            // Premultiplied to straight.
+            let un = |c: u8| if a == 0 { 0 } else { (c as u32 * 255 + a / 2) / a }.min(255);
+            a << 24 | un(p[0]) << 16 | un(p[1]) << 8 | un(p[2])
+        })
+        .collect();
+    Some((image, side, ((w / 2.0) as i32, (h / 2.0) as i32)))
 }
 
 /// No external files, no fonts, no images: a glyph document stands alone.

@@ -445,11 +445,20 @@ impl Glyphs {
     /// font, not rescaled, and the pixels per em of that strike. None: the
     /// glyph is not a colour bitmap.
     pub fn strike(&mut self, gid: u32) -> Option<(Rc<Bitmap>, u32)> {
+        self.strike_near(gid, None)
+    }
+
+    /// As `strike`, the strike nearest to `ppem` pixels per em (None: the largest).
+    pub fn strike_near(&mut self, gid: u32, ppem: Option<u32>) -> Option<(Rc<Bitmap>, u32)> {
         let Source::Ft { face, scalable: false, has_color: true, .. } = &self.source else { return None };
         if self.color.as_ref().is_some_and(|c| c.handles(gid)) {
             return None;
         }
-        let ppem = largest_strike_px(face)?;
+        let sizes = strike_sizes(face);
+        let ppem = match ppem {
+            Some(want) => sizes.iter().copied().min_by_key(|&p| (p as i64 - want as i64).abs())?,
+            None => sizes.iter().copied().max()?,
+        };
         let b = self.render(gid, ppem)?;
         (!b.bgra.is_empty()).then_some((b, ppem))
     }
@@ -505,15 +514,18 @@ impl Glyphs {
         ))
     }
 
-    /// The glyph as a PNG picture on a transparent background: an em of
-    /// `em_px` pixels (colour bitmaps: their largest strike; bitmap fonts:
-    /// their own size), the box as in `glyph_svg`; black, colour glyphs in
-    /// their colours.
-    pub fn glyph_png(&mut self, gid: u32, em_px: u32) -> Option<Vec<u8>> {
+    /// The glyph as a PNG picture on a transparent background, about
+    /// `size` pixels from the ascender to the descender (more when the
+    /// glyph goes beyond them; colour bitmaps: their strike nearest to it;
+    /// bitmap fonts: their own size), the box as in `glyph_svg`; black,
+    /// colour glyphs in their colours.
+    pub fn glyph_png(&mut self, gid: u32, size: u32) -> Option<Vec<u8>> {
         let old = self.fg_color;
         self.set_foreground(0);
         let upem = self.metrics.upem.max(1) as f32;
-        let drawn = if let Some((b, ppem)) = self.strike(gid) {
+        let span = (self.metrics.ascender - self.metrics.descender).max(1) as f32;
+        let em_px = ((size.max(1) as f32 * upem / span).round() as u32).max(1);
+        let drawn = if let Some((b, ppem)) = self.strike_near(gid, Some(em_px)) {
             Some((b, ppem as f32 / upem))
         } else if self.is_bitmap() {
             self.render(gid, 0).map(|b| (b, 1.0))
@@ -664,15 +676,15 @@ pub fn resolve_metrics(
     Metrics { upem, ascender: asc, descender: desc, cap_height, x_height }
 }
 
-/// Pixels per em of the largest fixed-size strike.
-fn largest_strike_px(face: &Face) -> Option<u32> {
+/// Pixels per em of the fixed-size strikes.
+fn strike_sizes(face: &Face) -> Vec<u32> {
     let raw = face.raw();
     let n = raw.num_fixed_sizes;
     if n <= 0 || raw.available_sizes.is_null() {
-        return None;
+        return Vec::new();
     }
     let sizes = unsafe { std::slice::from_raw_parts(raw.available_sizes, n as usize) };
-    sizes.iter().map(|s| if (s.y_ppem >> 6) > 0 { (s.y_ppem >> 6) as u32 } else { s.height.max(0) as u32 }).max().filter(|&p| p > 0)
+    sizes.iter().map(|s| if (s.y_ppem >> 6) > 0 { (s.y_ppem >> 6) as u32 } else { s.height.max(0) as u32 }).filter(|&p| p > 0).collect()
 }
 
 /// Pick the fixed-size strike index closest to `px` (smallest strike >= `px`,
@@ -1011,8 +1023,11 @@ mod tests {
         assert!(!g.glyph_svg(sp).unwrap().contains("<path"));
         let png = g.glyph_png(a, 256).unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
-        let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-        assert_eq!(w, (1401.0f32 * 256.0 / 2048.0).round() as u32);
+        // About 256 px from the ascender to the descender; A stays inside them.
+        let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert!((255..=257).contains(&h), "{h}");
+        let small = g.glyph_png(a, 16).unwrap();
+        assert!((15..=17).contains(&u32::from_be_bytes([small[20], small[21], small[22], small[23]])));
     }
 
     #[test]
