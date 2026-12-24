@@ -441,6 +441,114 @@ impl Glyphs {
         }
     }
 
+    /// A colour bitmap glyph (CBDT, sbix) at the largest strike of the
+    /// font, not rescaled, and the pixels per em of that strike. None: the
+    /// glyph is not a colour bitmap.
+    pub fn strike(&mut self, gid: u32) -> Option<(Rc<Bitmap>, u32)> {
+        let Source::Ft { face, scalable: false, has_color: true, .. } = &self.source else { return None };
+        if self.color.as_ref().is_some_and(|c| c.handles(gid)) {
+            return None;
+        }
+        let ppem = largest_strike_px(face)?;
+        let b = self.render(gid, ppem)?;
+        (!b.bgra.is_empty()).then_some((b, ppem))
+    }
+
+    /// The glyph as an SVG file: font units, the box from the left side
+    /// bearing (or 0) to the advance and from the ascender to the descender
+    /// (wider when the drawing is larger); colour glyphs in their colours
+    /// (currentColor black). None: a bitmap glyph (no vector drawing).
+    pub fn glyph_svg(&mut self, gid: u32) -> Option<String> {
+        let upem = self.metrics.upem.max(1) as f32;
+        let fmt = |v: f32| {
+            let v = (v * 100.0).round() / 100.0;
+            if v == v.trunc() { format!("{}", v as i64) } else { format!("{v}") }
+        };
+        let color = self.color.as_ref().filter(|c| c.handles(gid)).and_then(|c| c.export_svg(gid, 0));
+        let color = color.or_else(|| self.sfnt.as_ref().and_then(|(d, i)| crate::color::colr_v0_export_svg(d, *i, gid, 0)));
+        let (body, bounds, advance) = match color {
+            Some(elem) => {
+                let probe = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{elem}</svg>"#);
+                let bounds = crate::color::svg_bounds(&probe, upem);
+                let adv = self.outline(gid).map(|o| o.advance).or_else(|| self.advance(gid).map(|a| a as f32)).unwrap_or(upem);
+                (elem, bounds, adv)
+            }
+            None => {
+                if self.is_bitmap() || matches!(&self.source, Source::Ft { scalable: false, .. }) {
+                    return None;
+                }
+                let o = self.outline(gid)?;
+                let mut path = o.path();
+                path.apply_affine(kurbo::Affine::FLIP_Y);
+                let bounds = (!o.contours.is_empty()).then(|| {
+                    let b = kurbo::Shape::bounding_box(&path);
+                    (b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32)
+                });
+                let d = path.to_svg();
+                (if d.is_empty() { String::new() } else { format!(r#"<path d="{d}"/>"#) }, bounds, o.advance)
+            }
+        };
+        let m = self.metrics;
+        let (mut x0, mut y0, mut x1, mut y1) = (0f32, -(m.ascender as f32), advance.max(0.0), -(m.descender as f32));
+        if let Some((l, t, r, b)) = bounds {
+            (x0, y0, x1, y1) = (x0.min(l).floor(), y0.min(t).floor(), x1.max(r).ceil(), y1.max(b).ceil());
+        }
+        let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        Some(format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"{} {} {} {}\" width=\"{}\" height=\"{}\">\n{body}\n</svg>\n",
+            fmt(x0),
+            fmt(y0),
+            fmt(w),
+            fmt(h),
+            fmt(w),
+            fmt(h)
+        ))
+    }
+
+    /// The glyph as a PNG picture on a transparent background: an em of
+    /// `em_px` pixels (colour bitmaps: their largest strike; bitmap fonts:
+    /// their own size), the box as in `glyph_svg`; black, colour glyphs in
+    /// their colours.
+    pub fn glyph_png(&mut self, gid: u32, em_px: u32) -> Option<Vec<u8>> {
+        let old = self.fg_color;
+        self.set_foreground(0);
+        let upem = self.metrics.upem.max(1) as f32;
+        let drawn = if let Some((b, ppem)) = self.strike(gid) {
+            Some((b, ppem as f32 / upem))
+        } else if self.is_bitmap() {
+            self.render(gid, 0).map(|b| (b, 1.0))
+        } else {
+            self.render(gid, em_px.max(1)).map(|b| (b, em_px.max(1) as f32 / upem))
+        };
+        self.set_foreground(old);
+        let (b, k) = drawn?;
+        let m = self.metrics;
+        let (asc, desc) = ((m.ascender as f32 * k).round() as i32, (m.descender as f32 * k).round() as i32);
+        let left = 0.min(b.left);
+        let right = b.advance.max(b.left + b.w as i32).max(left + 1);
+        let top = asc.max(b.top);
+        let bottom = desc.min(b.top - b.h as i32).min(top - 1);
+        let (w, h) = ((right - left) as usize, (top - bottom) as usize);
+        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+            return None;
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        let (ox, oy) = ((b.left - left) as usize, (top - b.top) as usize);
+        for y in 0..b.h {
+            for x in 0..b.w {
+                let o = ((oy + y) * w + ox + x) * 4;
+                if !b.bgra.is_empty() {
+                    let s = (y * b.w + x) * 4;
+                    rgba[o..o + 4].copy_from_slice(&[b.bgra[s + 2], b.bgra[s + 1], b.bgra[s], b.bgra[s + 3]]);
+                } else {
+                    rgba[o + 3] = b.alpha[y * b.w + x];
+                }
+            }
+        }
+        let size = tiny_skia::IntSize::from_wh(w as u32, h as u32)?;
+        tiny_skia::Pixmap::from_vec(rgba, size)?.encode_png().ok()
+    }
+
     /// The glyph drawn with an em of `px` pixels (pixel bitmap fonts: own size, `px` ignored).
     pub fn render(&mut self, gid: u32, px: u32) -> Option<Rc<Bitmap>> {
         let key = (gid, if self.is_bitmap() { 0 } else { px.max(1) });
@@ -554,6 +662,17 @@ pub fn resolve_metrics(
     }
 
     Metrics { upem, ascender: asc, descender: desc, cap_height, x_height }
+}
+
+/// Pixels per em of the largest fixed-size strike.
+fn largest_strike_px(face: &Face) -> Option<u32> {
+    let raw = face.raw();
+    let n = raw.num_fixed_sizes;
+    if n <= 0 || raw.available_sizes.is_null() {
+        return None;
+    }
+    let sizes = unsafe { std::slice::from_raw_parts(raw.available_sizes, n as usize) };
+    sizes.iter().map(|s| if (s.y_ppem >> 6) > 0 { (s.y_ppem >> 6) as u32 } else { s.height.max(0) as u32 }).max().filter(|&p| p > 0)
 }
 
 /// Pick the fixed-size strike index closest to `px` (smallest strike >= `px`,
@@ -873,6 +992,30 @@ mod tests {
     }
 
     #[test]
+    fn dejavu_svg_and_png() {
+        let p = std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        if !p.exists() {
+            return;
+        }
+        let f = crate::font::load(p).unwrap();
+        let mut g = Glyphs::of(&f, 0);
+        let a = g.gid('A' as u32).unwrap();
+        let svg = g.glyph_svg(a).unwrap();
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{svg}");
+        assert!(svg.contains("<path d=\"M"), "{svg}");
+        // The box: the advance (1401) and ascender to descender.
+        let m = g.metrics;
+        assert!(svg.contains(&format!("viewBox=\"0 {} 1401 {}\"", -m.ascender, m.ascender - m.descender)), "{svg}");
+        // A space: no path, the box still there.
+        let sp = g.gid(' ' as u32).unwrap();
+        assert!(!g.glyph_svg(sp).unwrap().contains("<path"));
+        let png = g.glyph_png(a, 256).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        assert_eq!(w, (1401.0f32 * 256.0 / 2048.0).round() as u32);
+    }
+
+    #[test]
     fn color_emoji_renders_in_color_and_scales() {
         let p = std::path::Path::new("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf");
         if !p.exists() {
@@ -890,6 +1033,12 @@ mod tests {
         assert!(colored, "emoji must be rendered in color, not grayscale");
         let big = g.render(gid, 128).expect("render at 128px");
         assert!(big.w > small.w * 2 && big.h > small.h * 2);
+        // The strike as it is (Noto Color Emoji: 109 px per em); no SVG.
+        let (native, ppem) = g.strike(gid).expect("a colour bitmap");
+        assert_eq!(ppem, 109);
+        assert!(native.w >= 100 && native.w <= 140, "{}", native.w);
+        assert!(g.glyph_svg(gid).is_none());
+        assert!(g.glyph_png(gid, 512).is_some_and(|p| p.starts_with(b"\x89PNG")));
     }
 
     #[test]

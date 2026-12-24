@@ -337,3 +337,70 @@ pub fn slider_t(r: &RECT, dpi: i32, x: i32) -> f32 {
     let (l, rr) = slider_rail(r, dpi);
     ((x - l) as f32 / (rr - l).max(1) as f32).clamp(0.0, 1.0)
 }
+
+/// Pop-up menus (`popup_menu`), sizes at 96 dpi: like the menus of
+/// Windows 11 — corner radius 4.5 px, the shadow 8 px down, blurred over 5 px.
+pub const MENU_RADIUS: f32 = 4.5;
+pub const MENU_SHADOW_DY: f32 = 8.0;
+pub const MENU_SHADOW_BLUR: f32 = 5.0;
+
+/// Margins of the menu shadow around its body: left and right, top, bottom.
+pub fn menu_margins(dpi: i32) -> (i32, i32, i32) {
+    let k = dpi as f32 / 96.0;
+    let side = (3.0 * MENU_SHADOW_BLUR * k).ceil() as i32;
+    (side, (4.0 * k).ceil() as i32, ((MENU_SHADOW_DY + 3.0 * MENU_SHADOW_BLUR) * k).ceil() as i32)
+}
+
+/// Standard normal distribution function (erf after Abramowitz–Stegun 7.1.26).
+fn phi(x: f32) -> f32 {
+    let z = x.abs() / std::f32::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * z);
+    let erf = 1.0 - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t + 0.254_829_6) * t * (-z * z).exp();
+    if x >= 0.0 { 0.5 * (1.0 + erf) } else { 0.5 * (1.0 - erf) }
+}
+
+/// Signed distance from a point to a rounded rectangle (negative inside).
+fn round_rect_sd(px: f32, py: f32, l: f32, t: f32, r: f32, b: f32, rad: f32) -> f32 {
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
+    let (hx, hy) = ((r - l) / 2.0 - rad, (b - t) / 2.0 - rad);
+    let (qx, qy) = ((px - cx).abs() - hx, (py - cy).abs() - hy);
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad
+}
+
+/// The picture of a layered menu window from its drawn body (opaque
+/// 0x00RRGGBB pixels of the whole window, the body at `body` = left, top,
+/// width, height): rounded corners with a 1 px frame in `line`, a soft
+/// shadow, premultiplied alpha (0xAARRGGBB).
+pub fn menu_compose(bits: &mut [u32], w: i32, h: i32, body: (i32, i32, i32, i32), line: u32, dpi: i32, dark: bool) {
+    let k = dpi as f32 / 96.0;
+    let (l, t) = (body.0 as f32, body.1 as f32);
+    let (r, b) = (l + body.2 as f32, t + body.3 as f32);
+    let rad = MENU_RADIUS * k;
+    let (dy, blur) = (MENU_SHADOW_DY * k, MENU_SHADOW_BLUR * k);
+    // Light theme: as Windows 11 (about 11 % black at the lower edge); dark: deeper.
+    let strength = if dark { 0.34 } else { 0.11 };
+    let frame_w = k.max(1.0).floor();
+    let (lr, lg, lb) = ((line & 0xFF) as f32, ((line >> 8) & 0xFF) as f32, ((line >> 16) & 0xFF) as f32);
+    let gx: Vec<f32> = (0..w).map(|x| phi((x as f32 + 0.5 - l) / blur) - phi((x as f32 + 0.5 - r) / blur)).collect();
+    let gy: Vec<f32> = (0..h).map(|y| phi((y as f32 + 0.5 - t - dy) / blur) - phi((y as f32 + 0.5 - b - dy) / blur)).collect();
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) as usize;
+            let d = round_rect_sd(x as f32 + 0.5, y as f32 + 0.5, l, t, r, b, rad);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            let inner = (0.5 - (d + frame_w)).clamp(0.0, 1.0);
+            let shadow = strength * gx[x as usize] * gy[y as usize];
+            let p = bits[i];
+            let (mut cr, mut cg, mut cb) = (((p >> 16) & 0xFF) as f32, ((p >> 8) & 0xFF) as f32, (p & 0xFF) as f32);
+            if cov > 0.0 {
+                let ring = ((cov - inner) / cov).clamp(0.0, 1.0);
+                cr += (lr - cr) * ring;
+                cg += (lg - cg) * ring;
+                cb += (lb - cb) * ring;
+            }
+            let a = cov + shadow * (1.0 - cov);
+            let (pr, pg, pb) = ((cr * cov).round() as u32, (cg * cov).round() as u32, (cb * cov).round() as u32);
+            bits[i] = (((a * 255.0).round() as u32).min(255) << 24) | (pr.min(255) << 16) | (pg.min(255) << 8) | pb.min(255);
+        }
+    }
+}

@@ -117,6 +117,20 @@ No=No
 ; --- Glyphs ---
 ; All Glyphs: %1
 AllGlyphs=All Glyphs: %1
+; SVG code
+CopySvg=SVG code
+; SVG code to file
+SaveSvg=SVG code to file
+; Picture to file
+SavePng=Picture to file
+; SVG image
+SvgFiles=SVG image
+; PNG image
+PngFiles=PNG image
+; The file is not saved: %1
+SaveFailed=The file is not saved: %1
+; the glyph has no picture
+NoPicture=the glyph has no picture
 ; Other code points: %1
 OtherCodes=Other code points: %1
 ; Unencoded glyphs: %1

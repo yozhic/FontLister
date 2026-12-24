@@ -642,6 +642,33 @@ impl OutlinePanel {
 /// the em size of the view (at most 1024 px, then enlarged smoothly).
 fn draw_picture(canvas: Canvas, gl: &mut Glyphs, gid: u32, v: &View, upem: i32, clip: &RECT) {
     let em = upem as f32 * v.k;
+    // A colour bitmap (CBDT, sbix) larger than its largest strike: its own
+    // pixels, enlarged as squares (smoothing would only blur them).
+    if let Some((s, ppem)) = gl.strike(gid) {
+        let f = em / ppem.max(1) as f32;
+        if f >= 1.0 && s.w > 0 && s.h > 0 {
+            let (ox, oy) = (clip.left as f32 + v.x(0.0) + s.left as f32 * f, clip.top as f32 + v.y(0.0) - s.top as f32 * f);
+            let (x0, y0) = (ox.floor().max(clip.left as f32) as i32, oy.floor().max(clip.top as f32) as i32);
+            let (x1, y1) = ((ox + s.w as f32 * f).ceil().min(clip.right as f32) as i32, (oy + s.h as f32 * f).ceil().min(clip.bottom as f32) as i32);
+            for y in y0..y1 {
+                let sy = ((y as f32 + 0.5 - oy) / f).floor() as i32;
+                if sy < 0 || sy >= s.h as i32 {
+                    continue;
+                }
+                for x in x0..x1 {
+                    let sx = ((x as f32 + 0.5 - ox) / f).floor() as i32;
+                    if sx < 0 || sx >= s.w as i32 {
+                        continue;
+                    }
+                    let o = (sy as usize * s.w + sx as usize) * 4;
+                    if s.bgra[o + 3] > 0 {
+                        canvas.blend_premul(x, y, s.bgra[o] as u32, s.bgra[o + 1] as u32, s.bgra[o + 2] as u32, s.bgra[o + 3] as u32, clip);
+                    }
+                }
+            }
+            return;
+        }
+    }
     let px = em.round().clamp(8.0, 1024.0) as u32;
     let Some(b) = gl.render(gid, px) else { return };
     if b.bgra.is_empty() || b.w == 0 || b.h == 0 {

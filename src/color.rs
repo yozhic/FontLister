@@ -170,8 +170,87 @@ impl ColorFont {
 
     /// The COLR v1 paint graph of `gid` as an SVG document.
     fn colr_svg(&self, gid: u32, fg: u32) -> Option<String> {
-        let font = self.colr.as_ref()?;
-        let glyph = font.color_glyphs().get_with_version(GlyphId::new(gid), ColorVersion::V1)?;
+        paint_svg(self.colr.as_ref()?, gid, ColorVersion::V1, fg)
+    }
+
+    /// The glyph for an SVG file: an `<svg>` element in font units, y down,
+    /// origin on the baseline, content beyond its box visible (to nest in
+    /// the root of the file). An OpenType-SVG document with several glyphs
+    /// keeps them in `<defs>` and shows only this one.
+    pub fn export_svg(&self, gid: u32, fg: u32) -> Option<String> {
+        if let Some(((start, len), single)) = self.svg_doc_range(gid) {
+            let doc = gunzip(self.data.get(start..start + len)?)?;
+            let text = String::from_utf8_lossy(&doc);
+            let text = resolve_palette(&text, &self.palette(), fg);
+            let text = em_viewport(&text, self.upem);
+            let root = find_root(&text)?;
+            let elem = visible_overflow(&text[root..])?;
+            if single {
+                return Some(elem);
+            }
+            // <svg …> <defs> the glyphs </defs> <use href="#glyphN"/> </svg>
+            let open = elem.find('>')? + 1;
+            let close = elem.rfind("</svg>")?;
+            if close < open {
+                return None;
+            }
+            let id = format!("#glyph{gid}");
+            return Some(format!(r#"{}<defs>{}</defs><use href="{id}" xlink:href="{id}"/></svg>"#, &elem[..open], &elem[open..close]));
+        }
+        if self.colr_v1_glyph(gid) {
+            return visible_overflow(&self.colr_svg(gid, fg)?);
+        }
+        None
+    }
+}
+
+/// A COLR v0 glyph (layers of outlines in palette colours) as an `<svg>`
+/// element like `ColorFont::export_svg`. None: not a COLR v0 glyph.
+pub fn colr_v0_export_svg(data: &[u8], index: u32, gid: u32, fg: u32) -> Option<String> {
+    let font = FontRef::from_index(data, index).ok()?;
+    if font.colr().is_err() {
+        return None;
+    }
+    let model = ModelFont::new(data.to_vec(), index)?;
+    visible_overflow(&paint_svg(&model, gid, ColorVersion::V0, fg)?)
+}
+
+/// The box of the drawing of an SVG document in its user units (left,
+/// top, right, bottom); None: nothing drawn.
+pub fn svg_bounds(doc: &str, upem: f32) -> Option<(f32, f32, f32, f32)> {
+    let tree = parse(doc.as_bytes(), upem)?;
+    let b = tree.root().abs_bounding_box()?;
+    (b.width() > 0.0 || b.height() > 0.0).then(|| (b.left(), b.top(), b.right(), b.bottom()))
+}
+
+/// The root tag of an SVG element gets overflow="visible" (a nested
+/// `<svg>` cuts its content to its box otherwise).
+fn visible_overflow(elem: &str) -> Option<String> {
+    let len = elem.find('>')?;
+    let mut tag = &elem[..len];
+    let self_closing = tag.ends_with('/');
+    if self_closing {
+        tag = &tag[..tag.len() - 1];
+    }
+    let mut out = String::with_capacity(elem.len() + 24);
+    let mut rest = tag;
+    while let Some((before, _, after)) = next_attr(rest, &["overflow"]) {
+        out.push_str(before);
+        rest = after;
+    }
+    out.push_str(rest);
+    out.push_str(r#" overflow="visible""#);
+    if self_closing {
+        out.push('/');
+    }
+    out.push_str(&elem[len..]);
+    Some(out)
+}
+
+/// The paint graph of a COLR glyph (`version`) as an SVG document.
+fn paint_svg(font: &ModelFont, gid: u32, version: ColorVersion, fg: u32) -> Option<String> {
+    {
+        let glyph = font.color_glyphs().get_with_version(GlyphId::new(gid), version)?;
         let mut p = Painter {
             font,
             svg: String::with_capacity(4096),
@@ -437,7 +516,19 @@ fn draw(tree: &usvg::Tree, node: Option<&usvg::Node>, scale: f32, seen: Option<t
     // node to the corner of its full bounding box.
     let at = |x: f32, y: f32| tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, pad + x * scale, pad + y * scale);
     match node {
-        Some(n) => resvg::render_node(n, at(full.left() - l, full.top() - t), &mut pixmap.as_mut())?,
+        Some(n) => {
+            // render_node applies the node's own transform, not those of its
+            // parents (a viewBox of the document root, outer groups): they
+            // go in here, around the corner of the box.
+            let own = match n {
+                usvg::Node::Group(g) => g.transform(),
+                _ => tiny_skia::Transform::identity(),
+            };
+            let parents = own.invert().map_or(n.abs_transform(), |i| n.abs_transform().pre_concat(i));
+            let (bx, by) = (full.left(), full.top());
+            let t = at(bx - l, by - t).pre_translate(-bx, -by).pre_concat(parents).pre_translate(bx, by);
+            resvg::render_node(n, t, &mut pixmap.as_mut())?
+        }
         None => resvg::render(tree, at(-l, -t), &mut pixmap.as_mut()),
     }
     // tiny-skia: premultiplied RGBA → premultiplied BGRA.
@@ -864,6 +955,25 @@ impl PaintSink for Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One glyph of a document with several, under a root viewBox (64
+    /// units to the em of 1000): drawn at the scale of the document.
+    #[test]
+    fn glyph_of_shared_document_keeps_root_scale() {
+        let doc = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="1000" height="1000"><g id="glyph1"><rect x="0" y="0" width="32" height="32"/></g><g id="glyph2" transform="translate(32 32)"><rect width="32" height="32"/></g></svg>"#;
+        let tree = parse(doc.as_bytes(), 1000.0).unwrap();
+        for id in ["glyph1", "glyph2"] {
+            let img = draw(&tree, tree.node_by_id(id), 0.1, None).unwrap();
+            // 500 units at 0.1 px per unit, and the padding of 1 px.
+            assert!((50..=53).contains(&img.w) && (50..=53).contains(&img.h), "{id}: {}x{}", img.w, img.h);
+        }
+    }
+
+    #[test]
+    fn overflow_visible_on_nested_root() {
+        assert_eq!(visible_overflow(r#"<svg overflow="hidden" id="a"><g/></svg>"#).unwrap(), r#"<svg id="a" overflow="visible"><g/></svg>"#);
+        assert_eq!(visible_overflow("<svg/>").unwrap(), r#"<svg overflow="visible"/>"#);
+    }
 
     #[test]
     fn palette_variables() {

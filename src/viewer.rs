@@ -34,6 +34,9 @@ const CLASS_NAME: &str = "FontListerWindow";
 static LIVE_WINDOWS: AtomicUsize = AtomicUsize::new(0);
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
+/// The em of a glyph saved as a picture, pixels.
+const GLYPH_PNG_EM: u32 = 512;
+
 const CMD_COPY_VALUE: usize = 1;
 const CMD_COPY_ROW: usize = 2;
 const CMD_COPY_SECTION: usize = 3;
@@ -2342,27 +2345,30 @@ impl Viewer {
         out
     }
 
-    /// Right click on a cell of the Glyphs table (it is selected first) or
-    /// on the names and codes in the side panel: a menu to copy them.
+    /// Right click in the Glyphs tab: on a cell (it is selected first) the
+    /// whole menu; on the names and codes of the side panel the copies of
+    /// them; on the preview of the side panel the SVG and picture commands.
     fn glyph_menu(&mut self, screen: Option<(i32, i32)>) {
-        let (sx, sy) = match screen {
+        let (sx, sy, copies, files) = match screen {
             Some((sx, sy)) => {
                 let mut pt = POINT { x: sx, y: sy };
                 unsafe { ScreenToClient(self.hwnd, &mut pt) };
                 let (cx, cy) = (pt.x, pt.y);
                 let g = self.geo();
                 let names = rect(g.panel.left + 1, g.preview.bottom, g.panel.right, g.info_bottom);
+                let free = !self.op.covers(cx, cy);
                 match self.glyph_hover(cx, cy) {
                     GHover::Cell(..) => {
                         self.glyph_click(cx, cy);
                         unsafe { UpdateWindow(self.hwnd) };
+                        (sx, sy, true, true)
                     }
-                    GHover::None if gdi::in_rect(&names, cx, cy) && !self.op.covers(cx, cy) => {}
+                    GHover::None if free && gdi::in_rect(&names, cx, cy) => (sx, sy, true, false),
+                    GHover::None if free && gdi::in_rect(&g.preview, cx, cy) => (sx, sy, false, true),
                     _ => return,
                 }
-                (sx, sy)
             }
-            // The menu key: at the names of the side panel.
+            // The menu key: the whole menu at the names of the side panel.
             None => {
                 if self.outline_covers() {
                     return;
@@ -2370,33 +2376,142 @@ impl Viewer {
                 let g = self.geo();
                 let mut pt = POINT { x: g.panel.left + scale(14, self.dpi), y: g.preview.bottom + scale(20, self.dpi) };
                 unsafe { ClientToScreen(self.hwnd, &mut pt) };
-                (pt.x, pt.y)
+                (pt.x, pt.y, true, true)
             }
         };
-        let texts = self.glyph_copies();
-        if texts.is_empty() {
+        if self.gv.sel.is_none() {
             return;
         }
-        let items = texts.iter().map(|t| popup_menu::Item { icon: Some(crate::icons::CLIPBOARD_COPY), text: t.clone() }).collect();
+        enum Act {
+            Copy(String),
+            CopySvg,
+            SaveSvg,
+            SavePng,
+        }
+        let gid = self.shown_glyph().gid;
+        // The SVG of the glyph, if it has a vector drawing.
+        let svg = if files { gid.and_then(|g| self.gv.glyphs.as_mut().and_then(|gl| gl.glyph_svg(g))) } else { None };
+        let mut acts: Vec<Option<Act>> = Vec::new();
+        let mut items = Vec::new();
+        if copies {
+            for t in self.glyph_copies() {
+                items.push(popup_menu::Item::new(crate::icons::CLIPBOARD_COPY, t.clone()));
+                acts.push(Some(Act::Copy(t)));
+            }
+        }
+        if files {
+            if !items.is_empty() {
+                items.push(popup_menu::Item::separator());
+                acts.push(None);
+            }
+            items.push(popup_menu::Item::new(crate::icons::CLIPBOARD_COPY, tr("CopySvg")).enabled(svg.is_some()));
+            acts.push(Some(Act::CopySvg));
+            items.push(popup_menu::Item::separator());
+            acts.push(None);
+            items.push(popup_menu::Item::new(crate::icons::SAVE, tr("SaveSvg")).enabled(svg.is_some()));
+            acts.push(Some(Act::SaveSvg));
+            items.push(popup_menu::Item::new(crate::icons::SAVE, tr("SavePng")).enabled(gid.is_some()));
+            acts.push(Some(Act::SavePng));
+        }
+        if !items.iter().any(|i| i.enabled) {
+            return;
+        }
         let pt = POINT { x: sx, y: sy };
-        let chosen = match popup_menu::show(self.hwnd, pt, items, &self.pal, self.fonts.ui, self.dpi) {
+        let chosen = match popup_menu::show(self.hwnd, pt, items.iter().map(|i| popup_menu::Item { icon: i.icon, text: i.text.clone(), enabled: i.enabled, separator: i.separator }).collect(), &self.pal, self.dark, self.fonts.ui, self.dpi) {
             Ok(c) => c,
             // No window of our own: the menu of Windows, without icons.
             Err(()) => unsafe {
                 let menu = CreatePopupMenu();
-                for (i, t) in texts.iter().enumerate() {
-                    let w = wide(&t.replace('&', "&&"));
-                    AppendMenuW(menu, MF_STRING, i + 1, w.as_ptr());
+                for (i, it) in items.iter().enumerate() {
+                    if it.separator {
+                        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                    } else {
+                        let w = wide(&it.text.replace('&', "&&"));
+                        AppendMenuW(menu, MF_STRING | if it.enabled { 0 } else { MF_GRAYED }, i + 1, w.as_ptr());
+                    }
                 }
                 let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, sx, sy, 0, self.hwnd, std::ptr::null());
                 DestroyMenu(menu);
                 (cmd as usize).checked_sub(1)
             },
         };
-        if let Some(t) = chosen.and_then(|i| texts.get(i)) {
-            gdi::set_clipboard(self.hwnd, t);
-        }
         self.invalidate();
+        let Some(act) = chosen.and_then(|i| acts.get_mut(i)).and_then(Option::take) else { return };
+        match act {
+            Act::Copy(t) => gdi::set_clipboard(self.hwnd, &t),
+            Act::CopySvg => {
+                if let Some(s) = &svg {
+                    gdi::set_clipboard(self.hwnd, s);
+                }
+            }
+            Act::SaveSvg => {
+                if let Some(s) = &svg {
+                    self.save_glyph_file("svg", s.as_bytes());
+                }
+            }
+            Act::SavePng => {
+                let png = gid.and_then(|g| self.gv.glyphs.as_mut().and_then(|gl| gl.glyph_png(g, GLYPH_PNG_EM)));
+                self.invalidate();
+                match png {
+                    Some(p) => self.save_glyph_file("png", &p),
+                    None => self.message(&trf("SaveFailed", &[&tr("NoPicture")])),
+                }
+            }
+        }
+    }
+
+    /// The name offered for a saved glyph: "<font file> U+00A9" or
+    /// "<font file> <glyph name>" (characters Windows forbids in names: "_").
+    fn glyph_file_name(&self) -> String {
+        let stem = self.file.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let what = match self.gv.sel {
+            Some(glyphs_page::Sel::Cp(c)) => format!("U+{c:04X}"),
+            Some(glyphs_page::Sel::Gid(g)) => self.gv.glyphs.as_ref().and_then(|gl| gl.glyph_name(g)).unwrap_or_else(|| format!("glyph{g}")),
+            None => String::new(),
+        };
+        let name = format!("{stem} {what}").trim().to_string();
+        name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c }).collect()
+    }
+
+    /// Ask where to save (the Save As dialog of Windows) and write `data`.
+    fn save_glyph_file(&mut self, ext: &str, data: &[u8]) {
+        use windows_sys::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
+        let kind = tr(if ext == "svg" { "SvgFiles" } else { "PngFiles" });
+        // "SVG image (*.svg)\0*.svg\0\0"
+        let mut filter: Vec<u16> = format!("{kind} (*.{ext})").encode_utf16().collect();
+        filter.push(0);
+        filter.extend(format!("*.{ext}").encode_utf16());
+        filter.extend([0, 0]);
+        let mut buf = vec![0u16; 1024];
+        let name: Vec<u16> = format!("{}.{ext}", self.glyph_file_name()).encode_utf16().take(1000).collect();
+        buf[..name.len()].copy_from_slice(&name);
+        let def_ext = wide(ext);
+        let title = wide(&tr(if ext == "svg" { "SaveSvg" } else { "SavePng" }));
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = self.hwnd;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrDefExt = def_ext.as_ptr();
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+            return;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+        if let Err(e) = std::fs::write(&path, data) {
+            dlog!("save {} failed: {e}", path.display());
+            self.message(&trf("SaveFailed", &[&e.to_string()]));
+        }
+    }
+
+    /// A message box over the plugin window.
+    fn message(&self, text: &str) {
+        let (t, c) = (wide(text), wide("FontLister"));
+        unsafe { MessageBoxW(self.hwnd, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONWARNING) };
     }
 
     fn on_key(&mut self, vk: u16) {

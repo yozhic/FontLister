@@ -1038,14 +1038,17 @@ impl TypetesterView {
         }
         gdi::unclip(dc);
         widgets::limit(None);
-        // The scroll bar: a thumb to drag, wider and darker under the mouse.
+        // The scroll bar: a thumb to drag, wider under the mouse; the grey of
+        // the scroll bars of Windows (#858585 light, #959595 dark).
         if let Some(t) = self.thumb(g) {
             let t = rect(t.left + dx, t.top, t.right + dx, t.bottom);
             let hot = matches!(self.hover, Hover::Scroll) || matches!(self.drag, Some(Drag::Scroll(..)));
             gdi::flush();
             let w = if hot { scale(6, dpi) } else { scale(4, dpi) };
             let x = (t.right - w) as f32;
-            canvas.round_rect(x, t.top as f32, t.right as f32, t.bottom as f32, w as f32 / 2.0, if hot { pal.dim } else { pal.line }, &pr);
+            let dark = (pal.back & 0xFF) + ((pal.back >> 8) & 0xFF) + ((pal.back >> 16) & 0xFF) < 3 * 0x80;
+            let grey = if dark { gdi::rgb(0x959595) } else { gdi::rgb(0x858585) };
+            canvas.round_rect(x, t.top as f32, t.right as f32, t.bottom as f32, w as f32 / 2.0, grey, &pr);
         }
     }
 
