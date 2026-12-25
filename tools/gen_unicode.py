@@ -5,7 +5,7 @@ Usage: python tools/gen_unicode.py <dir with UnicodeData.txt, Blocks.txt,
 NameAliases.txt, entities.json>
 
 Sources:
-  https://www.unicode.org/Public/17.0.0/ucd/  (Unicode License V3)
+  https://www.unicode.org/Public/18.0.0/ucd/  (Unicode License V3)
   https://html.spec.whatwg.org/entities.json  (HTML Standard, CC BY 4.0)
 
 Output: zlib-compressed UTF-8 text, one record per line:

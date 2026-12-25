@@ -2367,26 +2367,40 @@ impl Viewer {
                 let g = self.geo();
                 let names = rect(g.panel.left + 1, g.preview.bottom, g.panel.right, g.info_bottom);
                 let free = !self.op.covers(cx, cy);
-                match self.glyph_hover(cx, cy) {
-                    GHover::Cell(..) => {
-                        self.glyph_click(cx, cy);
-                        unsafe { UpdateWindow(self.hwnd) };
-                        (sx, sy, true, true)
+                // The drawing of the outline panel: the SVG and picture commands.
+                if self.outline_covers() {
+                    if !self.op.over_body(cx, cy) {
+                        return;
                     }
-                    GHover::None if free && gdi::in_rect(&names, cx, cy) => (sx, sy, true, false),
-                    GHover::None if free && gdi::in_rect(&g.preview, cx, cy) => (sx, sy, false, true),
-                    _ => return,
+                    (sx, sy, false, true)
+                } else {
+                    match self.glyph_hover(cx, cy) {
+                        GHover::Cell(..) => {
+                            self.glyph_click(cx, cy);
+                            unsafe { UpdateWindow(self.hwnd) };
+                            (sx, sy, true, true)
+                        }
+                        GHover::None if free && gdi::in_rect(&names, cx, cy) => (sx, sy, true, false),
+                        GHover::None if free && gdi::in_rect(&g.preview, cx, cy) => (sx, sy, false, true),
+                        _ => return,
+                    }
                 }
             }
-            // The menu key: the whole menu at the names of the side panel.
+            // The menu key: the whole menu at the names of the side panel;
+            // over the outline panel the SVG and picture commands in the
+            // middle of its drawing.
             None => {
                 if self.outline_covers() {
-                    return;
+                    let Some(d) = self.op.drawing() else { return };
+                    let mut pt = POINT { x: (d.left + d.right) / 2, y: (d.top + d.bottom) / 2 };
+                    unsafe { ClientToScreen(self.hwnd, &mut pt) };
+                    (pt.x, pt.y, false, true)
+                } else {
+                    let g = self.geo();
+                    let mut pt = POINT { x: g.panel.left + scale(14, self.dpi), y: g.preview.bottom + scale(20, self.dpi) };
+                    unsafe { ClientToScreen(self.hwnd, &mut pt) };
+                    (pt.x, pt.y, true, true)
                 }
-                let g = self.geo();
-                let mut pt = POINT { x: g.panel.left + scale(14, self.dpi), y: g.preview.bottom + scale(20, self.dpi) };
-                unsafe { ClientToScreen(self.hwnd, &mut pt) };
-                (pt.x, pt.y, true, true)
             }
         };
         if self.gv.sel.is_none() {
@@ -2445,6 +2459,10 @@ impl Viewer {
                 (cmd as usize).checked_sub(1)
             },
         };
+        // Space let go while the menu was open (the menu took the key).
+        if self.op.space && unsafe { GetKeyState(VK_SPACE as i32) } >= 0 && self.op.space_up() {
+            unsafe { ReleaseCapture() };
+        }
         self.invalidate();
         let Some(act) = chosen.and_then(|i| acts.get_mut(i)).and_then(Option::take) else { return };
         match act {

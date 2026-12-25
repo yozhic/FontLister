@@ -33,8 +33,9 @@ hand, light rim), `volantes-white-handopen.svg`,
 
 Source: Volantes Cursors by Alexey Varfolomeev,
 https://github.com/varlesh/volantes-cursors (commit b13a4bb),
-`src/volantes_cursors/openhand.svg`, `src/volantes_cursors/dnd-move.svg`,
-`src/volantes_light_cursors/openhand.svg`,
-`src/volantes_light_cursors/dnd-move.svg`, unchanged (renamed only).
+the 24 px files `src/volantes_cursors/openhand_24.svg`,
+`src/volantes_cursors/dnd-move_24.svg`,
+`src/volantes_light_cursors/openhand_24.svg`,
+`src/volantes_light_cursors/dnd-move_24.svg`, unchanged (renamed only).
 
 License: GNU General Public License, version 2 (`docs/LICENSE-Volantes.txt`).

@@ -1,6 +1,6 @@
 [package]
 name = "fontlister"
-version = "0.6.7"
+version = "0.6.8"
 license = "MIT"
 edition = "2024"
 description = "FontLister: Total Commander Lister plugin (WLX) to view font files."

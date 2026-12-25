@@ -1,7 +1,7 @@
 FontLister embeds data/unicode.z, built by tools/gen_unicode.py from:
 
-1. The Unicode Character Database 17.0.0 (UnicodeData.txt, Blocks.txt,
-   NameAliases.txt), https://www.unicode.org/Public/17.0.0/ucd/
+1. The Unicode Character Database 18.0.0 (UnicodeData.txt, Blocks.txt,
+   NameAliases.txt), https://www.unicode.org/Public/18.0.0/ucd/
    Copyright © Unicode, Inc. Unicode License V3: see
    LICENSE-Unicode.txt.
 

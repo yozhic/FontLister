@@ -217,6 +217,12 @@ impl OutlinePanel {
         self.open && self.geo.is_some_and(|g| in_rect(&g.body, x, y) && y < g.status.top)
     }
 
+    /// The drawing (under the title row, above the status bar), window coordinates.
+    pub fn drawing(&self) -> Option<RECT> {
+        let g = self.geo.filter(|_| self.open)?;
+        Some(rect(g.body.left, g.body.top, g.body.right, g.status.top))
+    }
+
     /// The glyph is drawn filled: the Fill switch, turned over by Space.
     pub fn solid(&self) -> bool {
         self.fill_on != self.space
@@ -682,7 +688,7 @@ impl OutlinePanel {
         let zoom_right = g.zoom_in.left - scale(8, dpi);
         let zw = with_font(dc, info, || text_width(dc, &zoom));
         let bs = g.zoom_reset.bottom - g.zoom_reset.top;
-        let hl = zoom_right - zw - scale(10, dpi) - bs;
+        let hl = zoom_right - zw - scale(16, dpi) - bs;
         // `g` moves with the panel; the mouse is matched with its place when open.
         let hand = rect(hl, g.zoom_reset.top, hl + bs, g.zoom_reset.bottom);
         self.hand = Some(rect(hand.left, hand.top - dy, hand.right, hand.bottom - dy));
