@@ -2,6 +2,7 @@
 //! Font reading (`font`), settings and translations are platform independent
 //! and tested on any system; the window code is Windows only.
 
+pub mod blocks;
 pub mod color;
 pub mod config;
 pub mod coverage;

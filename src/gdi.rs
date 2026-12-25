@@ -91,6 +91,22 @@ pub fn make_font(face: &str, height: i32, weight: i32, underline: bool) -> HFONT
     unsafe { CreateFontIndirectW(&lf) }
 }
 
+/// An italic font.
+pub fn make_font_italic(face: &str, height: i32, weight: i32) -> HFONT {
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfHeight = height;
+    lf.lfWeight = weight;
+    lf.lfItalic = 1;
+    lf.lfCharSet = DEFAULT_CHARSET as _;
+    lf.lfOutPrecision = OUT_DEFAULT_PRECIS as _;
+    lf.lfClipPrecision = CLIP_DEFAULT_PRECIS as _;
+    lf.lfQuality = CLEARTYPE_QUALITY as _;
+    for (i, c) in face.encode_utf16().take(31).enumerate() {
+        lf.lfFaceName[i] = c;
+    }
+    unsafe { CreateFontIndirectW(&lf) }
+}
+
 pub fn delete_font(f: HFONT) {
     if !f.is_null() {
         unsafe { DeleteObject(f) };

@@ -112,6 +112,8 @@ const CIRCLE: &[(f32, f32)] = &[
 ];
 
 /// circle-check: `<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>`
+/// Lucide `info`: a circle, the stem (12,16 to 12,12) and the dot at (12,8).
+pub const INFO: Icon = &[CIRCLE, &[(12.0, 16.0), (12.0, 12.0)], &[(12.0, 8.0), (12.01, 8.0)]];
 pub const CIRCLE_CHECK: Icon = &[CIRCLE, &[(9.0, 12.0), (11.0, 14.0), (15.0, 10.0)]];
 
 /// triangle-alert: `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4

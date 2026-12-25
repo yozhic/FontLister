@@ -165,8 +165,32 @@ MetricDescender=descender
 SourceHyperglot=Hyperglot
 ; Unicode
 SourceUnicode=Unicode
-; Coverage by the scripts of the Unicode Standard comes in a later version: for every script, how many of the characters Unicode assigns to it the font has.\nHyperglot (the button on the left) counts the languages the font can write.
-UnicodeSoon=Coverage by the scripts of the Unicode Standard comes in a later version: for every script, how many of the characters Unicode assigns to it the font has.\nHyperglot (the button on the left) counts the languages the font can write.
+; Unicode Version:
+SumUnicodeVersion=Unicode Version:
+; Blocks in Database:
+SumBlocksDb=Blocks in Database:
+; (without Private Use and Surrogates)
+SumBlocksExcluded=(without Private Use and Surrogates)
+; Characters in Database:
+SumCharsDb=Characters in Database:
+; Fully Covered Blocks:
+SumFullBlocks=Fully Covered Blocks:
+; Partially Covered Blocks:
+SumPartBlocks=Partially Covered Blocks:
+; Start
+ColStart=Start
+; Block
+ColBlock=Block
+; Subblock
+ColSubblock=Subblock
+; Chars
+ColChars=Chars
+; Range:
+PanelRange=Range:
+; Filter by block, subblock or code (U+0410)
+CoverageFilterUnicode=Filter by block, subblock or code (U+0410)
+; Open Block Panel
+OpenBlockTip=Open Block Panel
 ; Language Data:
 SumLanguageData=Language Data:
 ; Covered by font:
@@ -201,8 +225,6 @@ ColLangs=Langs
 ColLanguage=Language
 ; Speakers
 ColSpeakers=Speakers
-; Unsupported scripts
-UnsupportedScripts=Unsupported scripts
 ; Unsupported languages
 UnsupportedLangs=Unsupported languages
 ; Character sets:
@@ -527,9 +549,11 @@ OpenLink=Open Link
 ; --- Messages ---
 ; This tab is not ready yet.
 NotReady=This tab is not ready yet.
+; Nothing to search on this tab.
+NothingToSearch=Nothing to search on this tab.
 ; Unable to read the font: %1
 ErrLoad=Unable to read the font: %1
 
 ; --- About ---
-; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.
-AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names: Unicode 17.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.
+; FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names and blocks: Unicode 18.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.
+AboutText=FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names and blocks: Unicode 18.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector.

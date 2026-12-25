@@ -105,6 +105,9 @@ struct Viewer {
     found: Option<usize>,
     /// Fading highlight after jumping from a `Tables` row to its H3 heading.
     flash: Option<(usize, std::time::Instant)>,
+    /// A note under the tab bar ("Nothing to search on this tab"), shown
+    /// for a while, then fading.
+    notice: Option<(String, std::time::Instant)>,
     wheel_rest: i32,
     /// Glyphs tab state.
     gv: GlyphsView,
@@ -123,6 +126,10 @@ struct Viewer {
 const TIMER_FLASH: usize = 1;
 /// Opening and closing of the language panel (Coverage).
 const TIMER_ANIM: usize = 2;
+/// The note under the tab bar: shown, then fading.
+const TIMER_NOTICE: usize = 3;
+const NOTICE_HOLD_MS: u128 = 2500;
+const NOTICE_FADE_MS: u128 = 500;
 const FLASH_HOLD_MS: u128 = 300;
 const FLASH_FADE_MS: u128 = 900;
 
@@ -365,6 +372,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         tracking_leave: false,
         found: None,
         flash: None,
+        notice: None,
         wheel_rest: 0,
         gv: GlyphsView::new(0),
         cv: CoverageView::default(),
@@ -553,6 +561,36 @@ pub fn hook_key_up(vk: u16) -> bool {
         return true;
     }
     false
+}
+
+/// Lister's search keys (see plugin::ListSearchDialog): true when the tab
+/// takes them.
+pub fn search_dialog(hwnd: HWND, _find_next: bool) -> bool {
+    let Some(v) = viewer_of(hwnd) else { return false };
+    match v.tab {
+        TAB_SPECIMEN | TAB_TYPETESTER => {
+            v.show_notice(tr("NothingToSearch"));
+            true
+        }
+        TAB_COVERAGE => {
+            // The filter field shows under the list; the panel over it closes.
+            if v.cv.close_panel() {
+                v.start_anim();
+                v.layout_coverage();
+            }
+            v.place_cov_edit();
+            if v.cv.filter_rect().is_some() && !v.cov_edit.is_null() {
+                unsafe {
+                    SetFocus(v.cov_edit);
+                    SendMessageW(v.cov_edit, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1);
+                }
+            } else {
+                v.show_notice(tr("NothingToSearch"));
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
@@ -1187,6 +1225,12 @@ impl Viewer {
     }
 
     fn layout_coverage(&mut self) {
+        // The hint of the filter field: what the source can be filtered by.
+        if !self.cov_edit.is_null() {
+            let key = if self.settings.coverage.source == crate::coverage::Source::Unicode { "CoverageFilterUnicode" } else { "CoverageFilter" };
+            let cue = wide(&tr(key));
+            unsafe { SendMessageW(self.cov_edit, EM_SETCUEBANNER, 0, cue.as_ptr() as LPARAM) };
+        }
         let (c, f, sb) = (self.client(), self.page_fonts(), self.sb_width());
         let dc = unsafe { GetDC(self.hwnd) };
         self.cv.layout(dc, &f, &c, self.bar_h, self.dpi, sb, &self.settings.coverage);
@@ -1578,6 +1622,7 @@ impl Viewer {
     fn set_tab(&mut self, tab: usize) {
         if tab != self.tab && tab < TABS.len() {
             self.tab = tab;
+            self.stop_notice();
             if tab != TAB_INFO {
                 self.stop_flash();
             }
@@ -1711,7 +1756,7 @@ impl Viewer {
         if c.source != o.source {
             self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
         }
-        for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs)] {
+        for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs), ("CoverageBlockSort", c.blocks, o.blocks)] {
             if new != was {
                 self.store.set(SEC_CACHE, k, &new.to_text());
             }
@@ -1792,6 +1837,7 @@ impl Viewer {
             if self.tab == TAB_INFO {
                 self.paint_info_bar(mem, canvas);
             }
+            self.paint_notice(mem, canvas);
             BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
             SelectObject(mem, old_bmp);
             DeleteObject(bmp);
@@ -1954,7 +2000,73 @@ impl Viewer {
         Some((bi, a))
     }
 
+    fn show_notice(&mut self, text: String) {
+        self.notice = Some((text, std::time::Instant::now()));
+        unsafe { SetTimer(self.hwnd, TIMER_NOTICE, 30, None) };
+        self.invalidate();
+    }
+
+    /// The note and how much of it shows (1: all, then fading to 0).
+    fn notice_alpha(&self) -> Option<(&str, f32)> {
+        let (text, start) = self.notice.as_ref()?;
+        let ms = start.elapsed().as_millis();
+        if ms >= NOTICE_HOLD_MS + NOTICE_FADE_MS {
+            return None;
+        }
+        let a = if ms <= NOTICE_HOLD_MS || !gdi::animations_on() { 1.0 } else { 1.0 - (ms - NOTICE_HOLD_MS) as f32 / NOTICE_FADE_MS as f32 };
+        Some((text, a))
+    }
+
+    fn stop_notice(&mut self) {
+        if self.notice.take().is_some() {
+            unsafe { KillTimer(self.hwnd, TIMER_NOTICE) };
+            self.invalidate();
+        }
+    }
+
+    /// The note: a plate under the tab bar, in the middle, an info icon
+    /// before the text, a light shadow.
+    fn paint_notice(&self, dc: HDC, canvas: gdi::Canvas) {
+        let Some((text, alpha)) = self.notice_alpha() else { return };
+        let c = self.client();
+        let dpi = self.dpi;
+        let tw = gdi::with_font(dc, self.fonts.ui, || text_width(dc, text));
+        let (pad, icon) = (scale(14, dpi), scale(16, dpi));
+        let w = (pad + icon + scale(10, dpi) + tw + pad).min(c.right - scale(40, dpi)).max(scale(120, dpi));
+        let h = scale(36, dpi);
+        let left = (c.right - w) / 2;
+        let top = self.bar_h + scale(12, dpi);
+        let r = rect(left, top, left + w, top + h);
+        let band = scale(12, dpi);
+        let area = rect(r.left - band, r.top - band, r.right + band, r.bottom + band);
+        unsafe { GdiFlush() };
+        let kept = (alpha < 1.0).then(|| crate::widgets::snapshot(canvas, &area));
+        let page = rect(0, 0, c.right, c.bottom);
+        crate::widgets::shadow(canvas, &r, band, if self.dark { 70 } else { 18 }, &page);
+        let (f, b) = (r.left as f32, r.top as f32);
+        let rad = scale(6, dpi) as f32;
+        canvas.round_rect(f, b, r.right as f32, r.bottom as f32, rad, crate::icons::mix(self.pal.back, self.pal.accent, 110), &page);
+        canvas.round_rect(f + 1.0, b + 1.0, r.right as f32 - 1.0, r.bottom as f32 - 1.0, rad - 1.0, crate::icons::mix(self.pal.back, self.pal.accent, 28), &page);
+        let ir = rect(r.left + pad, r.top, r.left + pad + icon, r.bottom);
+        crate::widgets::icon(canvas, crate::icons::INFO, &ir, icon, self.pal.accent, &page);
+        gdi::with_font(dc, self.fonts.ui, || {
+            gdi::text_color(dc, self.pal.text);
+            draw_text(dc, text, &rect(ir.right + scale(10, dpi), r.top, r.right - pad, r.bottom), gdi::LINE);
+        });
+        if let Some(kept) = kept {
+            unsafe { GdiFlush() };
+            crate::widgets::fade_over(canvas, &area, &kept, alpha);
+        }
+    }
+
     fn on_timer(&mut self, id: usize) {
+        if id == TIMER_NOTICE {
+            if self.notice_alpha().is_none() {
+                self.stop_notice();
+            }
+            self.invalidate();
+            return;
+        }
         if id == TIMER_ANIM {
             let was = self.op.animating();
             let (a, b, c, d) = (self.cv.tick(), self.op.tick(), self.sv.tick(), self.tv.tick());

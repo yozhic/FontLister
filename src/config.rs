@@ -57,7 +57,6 @@ pub const COVERAGE_KEYS: [(&str, &str); crate::coverage::FLAGS] = [
     (SEC_COVERAGE, "ShowVerified"),
     (SEC_COVERAGE, "ShowPreliminary"),
     (SEC_COVERAGE, "ShowDraft"),
-    (SEC_CACHE, "CoverageUnsupportedScripts"),
     (SEC_CACHE, "CoverageUnsupportedLangs"),
     (SEC_CACHE, "CoverageAllSets"),
 ];
@@ -649,6 +648,12 @@ impl Settings {
         if let Some(v) = get(SEC_CACHE, "CoverageLangSort").and_then(|v| crate::coverage::Sort::parse(&v)) {
             s.coverage.langs = v;
         }
+        if let Some(v) = get(SEC_CACHE, "CoverageBlockSort").and_then(|v| crate::coverage::Sort::parse(&v)) {
+            s.coverage.blocks = v;
+        }
+        if let Some(v) = int(SEC_COVERAGE, "BlockColumnWidth", crate::coverage::BLOCK_WIDTH_MIN as i32, crate::coverage::BLOCK_WIDTH_MAX as i32) {
+            s.coverage.block_width = v as u32;
+        }
         // Present but empty: no H3.
         s.glyph_count_text = raw(SEC_GLYPHS, "H3Text");
         s.glyph_show_reserved = int(SEC_GLYPHS, "ShowReserved", 0, 1) == Some(1);
@@ -698,10 +703,10 @@ mod tests {
         assert_eq!(s.glyph_controls_always, [0x09, 0x0A, 0x1C, 0x1D, 0x1E]);
         assert_eq!(s.coverage, crate::coverage::State::default());
         let ini = IniFile::parse(
-            "[Cache]\nCoverageHistorical=1\nCoverageAllSets=1\nCoverageUnsupportedScripts=0\nCoverageScriptSort=name-up\nCoverageSource=Unicode\n[Coverage]\nShowDraft=0\n",
+            "[Cache]\nCoverageHistorical=1\nCoverageAllSets=1\nCoverageUnsupportedLangs=0\nCoverageScriptSort=name-up\nCoverageSource=Unicode\n[Coverage]\nShowDraft=0\n",
         );
         let c = Settings::from_lookup(|a, b| ini.get_raw(a, b)).coverage;
-        assert!(c.options.historical && c.options.all_sets && !c.options.secondary && c.unsupported_langs && !c.unsupported_scripts);
+        assert!(c.options.historical && c.options.all_sets && !c.options.secondary && !c.unsupported_langs);
         assert!(!c.options.draft && c.options.preliminary && c.options.verified);
         assert_eq!(c.source, crate::coverage::Source::Unicode);
         let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\nCustom=3\nNotDef=Box\n[Cache]\nSpecimenSize=48\nCustomTextSize=0\n");

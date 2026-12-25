@@ -1,6 +1,6 @@
 //! Unicode data for the Glyphs tab: blocks, character names, HTML character
 //! references. Built by tools/gen_unicode.py into data/unicode.z (Unicode
-//! 17.0 Character Database, Unicode License V3; WHATWG entities.json,
+//! 18.0 Character Database, Unicode License V3; WHATWG entities.json,
 //! CC BY 4.0). Decompressed on first use. Platform independent.
 
 use std::collections::HashMap;

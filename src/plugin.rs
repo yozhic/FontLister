@@ -125,6 +125,19 @@ pub extern "system" fn ListSearchTextW(list_win: HWND, search_string: *const u16
     })
 }
 
+/// Ctrl+F, F7 (find_next 0) and F3 (1): Specimen and Typetester have
+/// nothing to search (a note says so), Coverage takes the keys to its filter
+/// field; on the other tabs Lister shows its own dialog (LISTPLUGIN_ERROR)
+/// and calls ListSearchText.
+#[unsafe(no_mangle)]
+pub extern "system" fn ListSearchDialog(list_win: HWND, find_next: i32) -> i32 {
+    guard(LISTPLUGIN_ERROR, || {
+        let r = if viewer::search_dialog(list_win, find_next != 0) { LISTPLUGIN_OK } else { LISTPLUGIN_ERROR };
+        dlog!("ListSearchDialog win={list_win:?} next={find_next} -> {r}");
+        r
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn ListSendCommand(list_win: HWND, command: i32, parameter: i32) -> i32 {
     guard(LISTPLUGIN_ERROR, || {

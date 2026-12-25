@@ -12,6 +12,14 @@ FontLister embeds data/unicode.z, built by tools/gen_unicode.py from:
    https://creativecommons.org/licenses/by/4.0/
    Change: only single-character references are kept, one name per character.
 
+FontLister also embeds data/subblocks.z, built by tools/gen_subblocks.py
+from the same Unicode Character Database 18.0.0 (NamesList.txt, Blocks.txt,
+UnicodeData.txt): the subblocks (subheadings) of the blocks, their notes
+and characters, for the Unicode part of the Coverage tab. Unicode License
+V3: see LICENSE-Unicode.txt.
+Change: a subblock broken off in the names list is one; controls, private
+use and surrogates are left out.
+
 FontLister also embeds data/langs.z, built by tools/gen_langs.py from:
 
 3. The IANA Language Subtag Registry (File-Date 2026-11-30),

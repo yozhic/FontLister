@@ -306,38 +306,48 @@ pub enum Source {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct State {
     pub options: Options,
-    /// Show the scripts and the languages the font does not support.
-    pub unsupported_scripts: bool,
+    /// Show the languages the font does not support (and the scripts with
+    /// only such languages).
     pub unsupported_langs: bool,
     pub scripts: Sort,
     pub langs: Sort,
     pub source: Source,
+    /// Unicode: the sort of the blocks ([Cache] CoverageBlockSort) and the
+    /// width of the Block column, percent of the table ([Coverage] BlockColumnWidth).
+    pub blocks: Sort,
+    pub block_width: u32,
 }
 
 impl Default for State {
     fn default() -> State {
         State {
             options: Options::default(),
-            unsupported_scripts: true,
             unsupported_langs: true,
             scripts: Sort::default(),
             langs: Sort::default(),
             source: Source::Hyperglot,
+            blocks: crate::blocks::default_sort(),
+            block_width: BLOCK_WIDTH,
         }
     }
 }
 
+/// The width of the Block column of the Unicode list, percent of the table
+/// (default, least, most).
+pub const BLOCK_WIDTH: u32 = 35;
+pub const BLOCK_WIDTH_MIN: u32 = 15;
+pub const BLOCK_WIDTH_MAX: u32 = 70;
+
 /// The yes/no settings of the tab, by number (see `State::flag`).
-pub const FLAGS: usize = 9;
+pub const FLAGS: usize = 8;
 pub const HISTORICAL: usize = 0;
 pub const CONSTRUCTED: usize = 1;
 pub const SECONDARY: usize = 2;
 pub const VERIFIED: usize = 3;
 pub const PRELIMINARY: usize = 4;
 pub const DRAFT: usize = 5;
-pub const UNSUPPORTED_SCRIPTS: usize = 6;
-pub const UNSUPPORTED_LANGS: usize = 7;
-pub const ALL_SETS: usize = 8;
+pub const UNSUPPORTED_LANGS: usize = 6;
+pub const ALL_SETS: usize = 7;
 
 impl State {
     fn flags(&mut self) -> [&mut bool; FLAGS] {
@@ -349,7 +359,6 @@ impl State {
             &mut o.verified,
             &mut o.preliminary,
             &mut o.draft,
-            &mut self.unsupported_scripts,
             &mut self.unsupported_langs,
             &mut o.all_sets,
         ]
@@ -1029,9 +1038,9 @@ pub fn sort_langs(db: &Db, rows: &mut [LangRow], sort: &Sort) {
 /// Scripts to show for the filter text: (script, whether the filter opens
 /// it). A script found by its name keeps all its languages; otherwise the
 /// languages found by name, autonym or ISO code stay. Without
-/// `unsupported_scripts` / `unsupported_langs` the ones without a single
-/// character of their own script go.
-pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_scripts: bool, unsupported_langs: bool) -> Vec<(ScriptRow, bool)> {
+/// `unsupported_langs` the languages without a single character of their own
+/// script go, and so the scripts with only such languages.
+pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_langs: bool) -> Vec<(ScriptRow, bool)> {
     let query = query.trim();
     let lang_score = |r: &LangRow| {
         let l = &db.langs[r.lang];
@@ -1050,7 +1059,7 @@ pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_scripts: 
         best.max(1)
     };
     let mut out = Vec::new();
-    for s in scripts.iter().filter(|s| unsupported_scripts || s.share.supported) {
+    for s in scripts {
         let mut langs: Vec<LangRow> = s.langs.iter().filter(|r| unsupported_langs || r.count.supported()).cloned().collect();
         let mut open = false;
         if !query.is_empty() && crate::fuzzy::score(&s.name, query).is_none_or(|v| v > limit) {
@@ -1283,11 +1292,11 @@ mod tests {
     fn filtering() {
         let f = CharSet::new((0x20..0x250).chain([0x2BC]));
         let r = report(db(), &Options::default(), &f, None);
-        let names = |q: &str, unc: bool| filter(db(), &r.scripts, q, true, unc);
+        let names = |q: &str, unc: bool| filter(db(), &r.scripts, q, unc);
         assert_eq!(names("", true).len(), r.scripts.len());
         // Only Latin letters: other scripts have nothing of their own.
         assert!(names("", false).iter().all(|(s, _)| s.langs.iter().all(|l| l.count.supported())));
-        let scripts = filter(db(), &r.scripts, "", false, true);
+        let scripts = filter(db(), &r.scripts, "", false);
         assert!(scripts.iter().any(|(s, _)| s.name == "Latin") && !scripts.iter().any(|(s, _)| s.name == "Bengali"));
         // Bengali still shows the apostrophe U+02BC of Assamese: shared, 1 %.
         let beng = r.scripts.iter().find(|s| s.name == "Bengali").unwrap();
