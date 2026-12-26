@@ -59,6 +59,7 @@ pub const COVERAGE_KEYS: [(&str, &str); crate::coverage::FLAGS] = [
     (SEC_COVERAGE, "ShowDraft"),
     (SEC_CACHE, "CoverageUnsupportedLangs"),
     (SEC_CACHE, "CoverageAllSets"),
+    (SEC_CACHE, "CoverageUnsupportedBlocks"),
 ];
 
 pub fn tab_index(name: &str) -> Option<usize> {
@@ -133,6 +134,9 @@ pub struct SpecimenSettings {
     pub pangrams: Vec<usize>,
     /// The text of custom.cfg shown: number of its heading, from 0.
     pub custom: usize,
+    /// Custom Text edited in place ([Cache] CustomText, base64 of UTF-8;
+    /// [Specimen] Custom=0): shown instead of custom.cfg.
+    pub custom_own: Option<String>,
     /// Specimen size (Character Map, Pangrams) and Custom Text size, points;
     /// Custom Text size 0: the section is off.
     pub size: i32,
@@ -158,6 +162,7 @@ impl Default for SpecimenSettings {
             charmap: vec![0, 1, 2],
             pangrams: vec![0],
             custom: 0,
+            custom_own: None,
             size: SPECIMEN_SIZE,
             custom_size: CUSTOM_SIZE,
             size_default: SPECIMEN_SIZE,
@@ -545,8 +550,16 @@ impl Settings {
             if let Some(v) = int(SEC_CACHE, "SpecimenAxes", 0, 1) {
                 sp.axes_open = v == 1;
             }
-            if let Some(v) = int(SEC_SPECIMEN, "Custom", 1, 9999) {
-                sp.custom = v as usize - 1;
+            match int(SEC_SPECIMEN, "Custom", 0, 9999) {
+                // 0: the text edited in place, if [Cache] has it.
+                Some(0) => {
+                    sp.custom_own = get(SEC_CACHE, "CustomText")
+                        .and_then(|v| crate::specimen::base64_decode(&v))
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .filter(|t| !t.trim().is_empty());
+                }
+                Some(v) => sp.custom = v as usize - 1,
+                None => {}
             }
             match get(SEC_SPECIMEN, "NotDef").map(|v| v.to_ascii_lowercase()).as_deref() {
                 Some("font") => sp.notdef = NotDef::Font,
@@ -712,6 +725,12 @@ mod tests {
         let ini = IniFile::parse("[Specimen]\nCharMap=4,5\nPangrams=\nH2=Georgia, 14\nH2DarkBackColor=#202830\nH2Border=0\nCustom=3\nNotDef=Box\n[Cache]\nSpecimenSize=48\nCustomTextSize=0\n");
         let sp = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
         assert_eq!((sp.charmap, sp.pangrams, sp.size, sp.custom_size, sp.custom, sp.notdef), (vec![3, 4, 2], vec![0], 48, 0, 2, NotDef::Box));
+        let own = crate::specimen::base64_encode("Two\nlines\twith a tab".as_bytes());
+        let ini = IniFile::parse(&format!("[Specimen]\nCustom=0\n[Cache]\nCustomText={own}\n"));
+        assert_eq!(Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen.custom_own.as_deref(), Some("Two\nlines\twith a tab"));
+        let ini = IniFile::parse(&format!("[Specimen]\nCustom=2\n[Cache]\nCustomText={own}\n"));
+        let sp2 = Settings::from_lookup(|a, b| ini.get_raw(a, b)).specimen;
+        assert_eq!((sp2.custom, sp2.custom_own), (1, None), "a heading chosen: the cache text is not used");
         let ini = IniFile::parse(
             "[Cache]\nCustomTextSize=5\nTypetesterAlign=justify\nTypetesterSize=30\nTypetesterLeading=999\nTypetesterIndent=1,46\nTypetesterSpaceAfter=x\nTypetesterFeatures=0\n[Typetester]\nText=2\nLeading=120\nAlign=right\nSpaceAfter=1\n[Specimen]\nSpecimenSize=24\nCustomTextSize=0\n",
         );

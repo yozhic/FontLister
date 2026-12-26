@@ -669,3 +669,21 @@ Specimen: кнопка панели осей синяя; заголовок Vari
 - О программе: «Character names and blocks: Unicode 18.0».
 
 Проверено: 89 тестов (blocks: база 172 808 / 347, Latin-1 Supplement, фильтр, сортировка); check x86_64/i686 без предупреждений; программная отрисовка (harness cov): Unicode — список с открытым блоком, панель Latin-1 Supplement, фильтр «cyrillic ext» (тёмная тема), сортировка Coverage ↑; Hyperglot с одним переключателем; плашка (note) светлая и тёмная. Не проверено: в TC на Windows (ListSearchDialog в 32 и 64 бит, фокус фильтра, плашка, курсив примечаний — в программной отрисовке курсива нет).
+
+**26.12 — сборка 0.7.0 (номер — по слову владельца: «0.7.0», он не менялся).**
+
+Проверка владельца 0.7.0: Unicode в целом хорошо; поиск Lister (Coverage — фокус в фильтр, Specimen и Typetester — плашка; x86 и x64), BlockColumnWidth, сортировка, фильтр, курсив — в порядке. Согласованы: 347 блоков, 172 808 символов, без C0/C1 controls, одна строка для блоков без поддиапазонов, кнопка панели у поддиапазонов.
+
+- Плашка: светлые уголки за скруглением (тень обходила прямоугольник) — тень теперь по скруглённой форме (`widgets::shadow_round`).
+- Шрифт IDAutomationHC39M.ttf не открывался в Coverage (OTF — открывался): в TTF нет Unicode-таблицы cmap, только Mac Roman (1,0) и Windows Symbol (3,0); FreeType брал первую (Mac Roman) и плагин считал коды не Unicode. Теперь (render.rs): Unicode-таблица; иначе Symbol (3,0) как в Windows — коды 0020–00FF и F020–F0FF = символы 0020–00FF; иначе Mac Roman, переведённая в Unicode (`mac_roman_char`); иначе первая как есть. TTF и OTF дают одно и то же (Basic Latin 95/95, Latin-1 Supplement 2/96). Действует на все вкладки.
+- README.md: таблица всех сочетаний клавиш и мыши (HTML, по вкладкам), вместо прежней маленькой; по-английски, как остальной README.
+- Specimen, Custom Text на месте: двойной щелчок по тексту — поле EDIT поверх (не ниже 6 строк, рамка цвета акцента), кнопка Apply справа внизу (подсказка ApplyTip), Ctrl+Enter — применить, Esc — отменить, Tab — символ табуляции, Ctrl+A — весь текст. Применённый текст — [Cache] CustomText (base64 UTF-8), [Specimen] Custom=0; custom.cfg не меняется; в меню custom.cfg ни один пункт не отмечен; выбранный пункт заменяет текст, ключ в [Cache] очищается, Custom = номер. Пустой текст при Apply — назад к custom.cfg. Поле скрыто, когда оно не помещается целиком на странице или открыта другая вкладка (текст не теряется). Табуляции в образцах: шаг — 4 пробела, рисуется пробелом (`specimen::layout`, Glyph.tab).
+- Coverage, Unicode:
+  - [Coverage] BlockColumnWidth по умолчанию 20.
+  - Сводка: заголовки колонок Database и Font (полужирный, серый), числа обычным кеглем; Blocks in DB: 347 (w/o Private Use, Surrogates); Characters in DB: 172,808 (w/o controls, Private Use, Surrogates); Font: Fully Covered Blocks, Partially Covered Blocks, Database Characters N (% от 172 808), Private Use Characters N (% от 137 468 кодов Private Use).
+  - Список: колонка Chars (n/m) справа, без сортировки; у поддиапазонов — % в конце полосы.
+  - Панель из строки поддиапазона (кнопка или двойной щелчок): его заголовок подсвечен, как найденное во вкладке Info (pal.found); если он не виден сразу — панель прокручивается к нему.
+  - Панель блока: Range и Coverage — числа крупным кеглем (Part::Figures); Range с hair-пробелами: 0080 .. 00FF.
+  - Панель инструментов: переключатель Unsupported blocks ([Cache] CoverageUnsupportedBlocks) — блоки, где у шрифта нет ни одного символа.
+
+Проверено: 91 тест (base64, шаг табуляции, CustomText в INI, Unsupported blocks); check x86_64/i686 без предупреждений; программная отрисовка: плашка (уголки), Unicode (сводка, Chars, %, панель с подсветкой и прокруткой, Figures, Unsupported blocks); Coverage TTF = OTF (harness cov). Не проверено: в TC на Windows (редактор Custom Text, кнопка Apply, табуляции, сохранение в INI).

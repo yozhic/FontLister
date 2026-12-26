@@ -98,7 +98,7 @@ pub fn next_row(rows: &[usize], lines: usize) -> usize {
 /// A glyph of shaped text, pixels: its number (0 = the font has no glyph
 /// for the character), the cluster (byte offset in the shaped text), the
 /// advance and the offsets (dy up). `space`: set by `layout` for the glyphs
-/// of spaces (justified lines widen them).
+/// of spaces (justified lines widen them); `tab`: a tab (to the next stop).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u32,
@@ -107,13 +107,17 @@ pub struct Glyph {
     pub dx: f32,
     pub dy: f32,
     pub space: bool,
+    pub tab: bool,
 }
 
 impl Glyph {
     pub fn new(id: u32, cluster: usize, advance: f32, dx: f32, dy: f32) -> Glyph {
-        Glyph { id, cluster, advance, dx, dy, space: false }
+        Glyph { id, cluster, advance, dx, dy, space: false, tab: false }
     }
 }
+
+/// Tab stops: every four spaces.
+pub const TAB_SPACES: f32 = 4.0;
 
 /// A line of text: glyphs with their pen position from the left edge.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -146,9 +150,12 @@ pub fn is_rtl(text: &str) -> bool {
 /// breaks), then by words (each word shaped with the spaces after it); a
 /// word wider than the line breaks between its clusters. The first line of
 /// a paragraph is `indent` pixels shorter. A right-to-left paragraph puts
-/// its words from the right.
+/// its words from the right. A tab goes to the next stop (every
+/// `TAB_SPACES` spaces), drawn as a space.
 pub fn layout(text: &str, width: f32, indent: f32, shape: &mut dyn FnMut(&str) -> Vec<Glyph>) -> Vec<Line> {
     let mut out = Vec::new();
+    let space = if text.contains('\t') { shape(" ").first().copied() } else { None };
+    let tab_w = space.map_or(width * 0.05, |g| g.advance * TAB_SPACES).max(1.0);
     for para in text.split('\n') {
         let para = para.trim_end_matches('\r');
         let rtl = is_rtl(para);
@@ -158,7 +165,15 @@ pub fn layout(text: &str, width: f32, indent: f32, shape: &mut dyn FnMut(&str) -
         for word in words(para) {
             let mut glyphs = shape(word);
             for g in &mut glyphs {
-                g.space = word.get(g.cluster..).and_then(|t| t.chars().next()).is_some_and(is_space);
+                let c = word.get(g.cluster..).and_then(|t| t.chars().next());
+                g.space = c.is_some_and(is_space);
+                if c == Some('\t') {
+                    // Measured as a whole stop; placed at the next stop below.
+                    (g.tab, g.space, g.advance) = (true, false, tab_w);
+                    if let Some(sp) = space {
+                        g.id = sp.id;
+                    }
+                }
             }
             let w: f32 = glyphs.iter().map(|g| g.advance).sum();
             // Spaces at the end of a line may stick out.
@@ -195,7 +210,10 @@ pub fn layout(text: &str, width: f32, indent: f32, shape: &mut dyn FnMut(&str) -
             }
             let mut line = Line { rtl, first: i == 0, last: i + 1 == n, ..Line::default() };
             let mut x = 0.0;
-            for g in words.into_iter().flatten() {
+            for mut g in words.into_iter().flatten() {
+                if g.tab {
+                    g.advance = ((x / tab_w).floor() + 1.0) * tab_w - x;
+                }
                 line.glyphs.push((g, x));
                 x += g.advance;
             }
@@ -426,5 +444,71 @@ mod tests {
         let l = &layout("אב גד", 100.0, 10.0, &mut fake)[0];
         assert_eq!(xs(l, 100.0, 10.0, Align::Justify)[0], 50.0);
         assert_eq!(Align::parse("Justify"), Some(Align::Justify));
+    }
+}
+
+/// Base64 (RFC 4648, with padding): a text of several lines on one line of
+/// the ini file.
+pub fn base64_encode(data: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let body: Vec<u8> = bytes.iter().copied().take_while(|&c| c != b'=').collect();
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    for c in body.chunks(4) {
+        let mut n = 0u32;
+        for (i, &b) in c.iter().enumerate() {
+            n |= (val(b)? as u32) << (18 - 6 * i);
+        }
+        if c.len() == 1 {
+            return None;
+        }
+        for i in 0..c.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::*;
+
+    #[test]
+    fn base64() {
+        for (t, e) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64_encode(t.as_bytes()), e);
+            assert_eq!(base64_decode(e).unwrap(), t.as_bytes());
+        }
+        let text = "Line one\n\tТаб — «кавычки»\r\n🙂";
+        assert_eq!(base64_decode(&base64_encode(text.as_bytes())).unwrap(), text.as_bytes());
+        assert!(base64_decode("Zm9v!").is_none());
+    }
+
+    #[test]
+    fn tab_stops() {
+        // Every character 10 px wide; a tab goes to the next 40 px stop.
+        let mut shape = |w: &str| w.char_indices().map(|(i, _)| Glyph::new(1, i, 10.0, 0.0, 0.0)).collect::<Vec<_>>();
+        let lines = layout("ab\tc\t\td", 1000.0, 0.0, &mut shape);
+        let xs: Vec<f32> = lines[0].glyphs.iter().map(|(_, x)| *x).collect();
+        assert_eq!(xs, [0.0, 10.0, 20.0, 40.0, 50.0, 80.0, 120.0]);
     }
 }

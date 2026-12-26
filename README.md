@@ -35,11 +35,208 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
 
 ## Keyboard shortcuts
 
-| Keys | Action |
-| --- | --- |
-| <kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+Shift+Tab</kbd> | Next / previous tab |
-| <kbd>Ctrl+PgDn</kbd>, <kbd>Ctrl+PgUp</kbd> | Next / previous face of a collection |
-| <kbd>Ctrl+C</kbd> | Copy the Info tab as text |
+<table>
+    <tr>
+        <th>Keys</th>
+        <th>Action</th>
+    </tr>
+    <tr>
+        <th colspan="2">All tabs</th>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+Tab</kbd>, <kbd>Ctrl+Shift+Tab</kbd></td>
+        <td>Next / previous tab.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+PgDn</kbd>, <kbd>Ctrl+PgUp</kbd></td>
+        <td>Next / previous face of a collection (TTC, OTC, DFONT).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+C</kbd></td>
+        <td>Copy the tab as text (Info, Coverage, Specimen, Typetester).</td>
+    </tr>
+    <tr>
+        <td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd>, mouse wheel</td>
+        <td>Scroll the page (Glyphs, Coverage: move the selection).</td>
+    </tr>
+    <tr>
+        <td><kbd>Esc</kbd></td>
+        <td>Close the open panel (glyph panel, language or block panel); in a filter field: clear it, again: leave it. Otherwise Lister closes.</td>
+    </tr>
+    <tr>
+        <td>Right click, <kbd>Menu</kbd></td>
+        <td>Copy menu (Info; Glyphs, see below).</td>
+    </tr>
+    <tr>
+        <th colspan="2">Specimen</th>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+wheel, <kbd>Ctrl++</kbd>, <kbd>Ctrl+−</kbd></td>
+        <td>Size of the text under the mouse (Custom Text, or Character Map and Pangrams).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+0</kbd></td>
+        <td>That size back to its default.</td>
+    </tr>
+    <tr>
+        <td>Wheel over a slider</td>
+        <td>Change the value of the slider.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+click on a slider</td>
+        <td>The factory value of the slider.</td>
+    </tr>
+    <tr>
+        <td>Double click on Custom Text</td>
+        <td>Edit the text in place (several lines, <kbd>Tab</kbd> types a tab).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+Enter</kbd>, the Apply button</td>
+        <td>Keep the edited Custom Text.</td>
+    </tr>
+    <tr>
+        <td><kbd>Esc</kbd> in the Custom Text editor</td>
+        <td>Leave the text as it was.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+F</kbd>, <kbd>F7</kbd>, <kbd>F3</kbd></td>
+        <td>A note: there is nothing to search on this tab.</td>
+    </tr>
+    <tr>
+        <th colspan="2">Typetester</th>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+wheel, <kbd>Ctrl++</kbd>, <kbd>Ctrl+−</kbd>, <kbd>Ctrl+0</kbd></td>
+        <td>Text size; <kbd>Ctrl+0</kbd>: its default.</td>
+    </tr>
+    <tr>
+        <td>Wheel over a slider</td>
+        <td>Change the value of the slider; over the side panel: scroll it.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+click on a slider or an axis</td>
+        <td>The factory value.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+F</kbd>, <kbd>F7</kbd>, <kbd>F3</kbd></td>
+        <td>A note: there is nothing to search on this tab.</td>
+    </tr>
+    <tr>
+        <th colspan="2">Glyphs</th>
+    </tr>
+    <tr>
+        <td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd></td>
+        <td>Move the selection in the table.</td>
+    </tr>
+    <tr>
+        <td><kbd>Enter</kbd>, double click on a glyph</td>
+        <td>Open the glyph panel.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+wheel</td>
+        <td>Cell size (by 4 px); the wheel over the size slider: by 1 px.</td>
+    </tr>
+    <tr>
+        <td>Right click on a cell, <kbd>Menu</kbd></td>
+        <td>Menu: copy the names and codes, the SVG code; save SVG code or a picture to a file.</td>
+    </tr>
+    <tr>
+        <td>Right click on the names and codes of the side panel</td>
+        <td>Menu: copy the names and codes.</td>
+    </tr>
+    <tr>
+        <td>Right click on the preview of the side panel</td>
+        <td>Menu: SVG code, SVG code to file, picture to file.</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+F</kbd>, <kbd>F7</kbd> / <kbd>F3</kbd></td>
+        <td>Find a glyph by its name or code (Lister search) / find next.</td>
+    </tr>
+    <tr>
+        <td><kbd>Enter</kbd> in the Unicode Ranges filter</td>
+        <td>Go to the first range found.</td>
+    </tr>
+    <tr>
+        <th colspan="2">Glyph panel</th>
+    </tr>
+    <tr>
+        <td><kbd>←</kbd> <kbd>→</kbd>, the buttons at the sides</td>
+        <td>Previous / next glyph (with Not covered on: characters the font lacks are passed over).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl</kbd>+wheel, <kbd>Ctrl++</kbd>, <kbd>Ctrl+−</kbd></td>
+        <td>Zoom (the wheel: at the mouse).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+0</kbd>, the reset button</td>
+        <td>Default zoom.</td>
+    </tr>
+    <tr>
+        <td><kbd>Space</kbd> held</td>
+        <td>Turn the fill over (Fill switch on: the outline with its nodes; off: filled).</td>
+    </tr>
+    <tr>
+        <td><kbd>Space</kbd> held + drag</td>
+        <td>Move the drawing. Letting <kbd>Space</kbd> go also turns the Hand button off.</td>
+    </tr>
+    <tr>
+        <td>The Hand button + drag</td>
+        <td>Move the drawing without the keyboard.</td>
+    </tr>
+    <tr>
+        <td>Right click on the drawing, <kbd>Menu</kbd></td>
+        <td>Menu: SVG code, SVG code to file, picture to file.</td>
+    </tr>
+    <tr>
+        <td><kbd>Esc</kbd>, the close button</td>
+        <td>Close the panel.</td>
+    </tr>
+    <tr>
+        <th colspan="2">Coverage</th>
+    </tr>
+    <tr>
+        <td>Click on a script or block</td>
+        <td>Open / close its languages or subblocks.</td>
+    </tr>
+    <tr>
+        <td><kbd>→</kbd> / <kbd>←</kbd></td>
+        <td>Open / close the selected script or block; on a language or subblock: open its panel / back to its script or block.</td>
+    </tr>
+    <tr>
+        <td>Double click on a language or subblock, the button left of it</td>
+        <td>Open the language or block panel (from a subblock: its heading lit).</td>
+    </tr>
+    <tr>
+        <td><kbd>Enter</kbd> in the filter field</td>
+        <td>Open the panel of the only language or subblock found.</td>
+    </tr>
+    <tr>
+        <td>Click on a column head</td>
+        <td>Sort by the column (Coverage: down, up, off).</td>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+F</kbd>, <kbd>F7</kbd>, <kbd>F3</kbd></td>
+        <td>Go to the filter field (an open panel closes).</td>
+    </tr>
+    <tr>
+        <th colspan="2">Info</th>
+    </tr>
+    <tr>
+        <td><kbd>Ctrl+F</kbd>, <kbd>F7</kbd> / <kbd>F3</kbd></td>
+        <td>Find text (Lister search) / find next.</td>
+    </tr>
+    <tr>
+        <td>Right click</td>
+        <td>Menu: copy the value, the row, the subsection, the section, everything; open a link.</td>
+    </tr>
+    <tr>
+        <th colspan="2">Menus of the plugin</th>
+    </tr>
+    <tr>
+        <td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd>, <kbd>Enter</kbd>, <kbd>Esc</kbd></td>
+        <td>Move, choose, close.</td>
+    </tr>
+</table>
 
 ## Settings
 

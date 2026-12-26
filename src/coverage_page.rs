@@ -21,6 +21,22 @@ use crate::shaping::FontShaper;
 use crate::unicode::ucd;
 use crate::widgets::{self, Segmented};
 
+/// The private use areas and the number of their code points.
+const PUA: [(u32, u32); 3] = [(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
+const PUA_TOTAL: usize = 6400 + 65534 + 65534;
+
+/// A share in percent: "37%", "2.5%", "<0.1%".
+fn share(n: usize, total: usize) -> String {
+    let v = n as f64 * 100.0 / total.max(1) as f64;
+    match v {
+        _ if n == 0 => "0%".to_string(),
+        v if v < 0.1 => "<0.1%".to_string(),
+        v if v < 10.0 => format!("{v:.1}%"),
+        v if v > 99.0 && n < total => "99%".to_string(),
+        v => format!("{}%", v.round()),
+    }
+}
+
 /// The check boxes of the summary, two columns of three: (flag, label).
 const CHECKS: [(usize, &str); 6] = [
     (coverage::HISTORICAL, "IncHistorical"),
@@ -33,6 +49,8 @@ const CHECKS: [(usize, &str); 6] = [
 
 /// The switches of the tool bar: (flag, label).
 const SWITCHES: [(usize, &str); 1] = [(coverage::UNSUPPORTED_LANGS, "UnsupportedLangs")];
+/// Unicode: the switches of the tool bar.
+const USWITCHES: [(usize, &str); 1] = [(coverage::UNSUPPORTED_BLOCKS, "UnsupportedBlocks")];
 
 /// Longest list of failed items the panel shows.
 const MAX_ITEMS: usize = 12;
@@ -117,6 +135,8 @@ struct OwnFonts {
     title: HFONT,
     /// Notes of the subblocks.
     italic: HFONT,
+    /// Unicode: the heads of the summary columns.
+    semi: HFONT,
 }
 
 enum Part {
@@ -130,6 +150,8 @@ enum Part {
     Text(String),
     /// A note in italics (of a subblock).
     Note(String),
+    /// (label, runs): runs of text, numbers (true) in the large font.
+    Figures(Vec<(String, Vec<(String, bool)>)>),
     /// Text with web addresses as links, laid out by `rich_layout`; a
     /// bullet before it (Sources).
     Rich(Rich),
@@ -165,6 +187,10 @@ enum PanelKind {
 
 struct Panel {
     kind: PanelKind,
+    /// A block opened from a subblock: the part of its heading (lit), and
+    /// whether the panel still has to scroll to it.
+    mark: Option<usize>,
+    mark_scroll: bool,
     /// (y, height, part), body coordinates (0 = top of the content).
     parts: Vec<(i32, i32, Part)>,
 }
@@ -228,7 +254,8 @@ struct Geo {
     lang: Cols,
 }
 
-/// Columns of a block row: the chevron, Start, Block, the bar and percent.
+/// Columns of a block row: the chevron, Start, Block, the bar and percent,
+/// Chars.
 #[derive(Clone, Copy, Default)]
 struct UCols {
     start: i32,
@@ -237,6 +264,7 @@ struct UCols {
     bar: i32,
     bar_end: i32,
     percent_end: i32,
+    chars_end: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -285,6 +313,8 @@ pub struct CoverageView {
     uclosed: HashSet<u32>,
     /// Widths of block names (by block) and subblock names (block, subblock).
     uname_w: HashMap<(usize, usize), i32>,
+    /// Private use characters of the font.
+    pua: usize,
 }
 
 fn pad(dpi: i32) -> i32 {
@@ -335,6 +365,7 @@ impl Default for CoverageView {
             uopen: HashSet::new(),
             uclosed: HashSet::new(),
             uname_w: HashMap::new(),
+            pua: 0,
         }
     }
 }
@@ -371,6 +402,7 @@ impl CoverageView {
         self.all_sets = st.options.all_sets;
         self.report = coverage::report(db(), &st.options, chars, self.shaper());
         self.ureport = blocks::report(chars);
+        self.pua = PUA.iter().map(|&(a, b)| (a..=b).filter(|&c| chars.has(c)).count()).sum();
         self.arrange(st);
         // The panel keeps its language if it still counts.
         if let Some(Panel { kind: PanelKind::Lang { script, row }, .. }) = &mut self.panel {
@@ -391,7 +423,7 @@ impl CoverageView {
         self.shown = coverage::filter(db(), &self.report.scripts, &self.filter, st.unsupported_langs);
         self.unicode = st.source == Source::Unicode;
         blocks::sort(&mut self.ureport, &st.blocks);
-        self.ushown = blocks::filter(&self.ureport, &self.filter);
+        self.ushown = blocks::filter(&self.ureport, &self.filter, st.unsupported_blocks);
         self.make_rows();
     }
 
@@ -459,11 +491,29 @@ impl CoverageView {
         self.make_rows();
     }
 
-    /// The panel of a block: all its subblocks (the filter does not cut them).
-    fn open_block(&mut self, b: usize) {
+    /// The panel of a block: all its subblocks (the filter does not cut
+    /// them); from a subblock row (`sub`: its row) that heading is lit and
+    /// scrolled to.
+    fn open_block(&mut self, b: usize, sub: Option<usize>) {
         let block = self.ushown[b].0.block;
         let Some(row) = self.ureport.iter().find(|r| r.block == block).cloned() else { return };
+        let target = sub.and_then(|k| self.ushown[b].0.subs.get(k)).map(|s| s.sub);
+        // Pairs, the bar, then per subblock: its heading, its note, its cells.
+        let mark = target.and_then(|t| {
+            let d = &blocks::db().blocks[block];
+            let mut i = 2;
+            for s in &row.subs {
+                if s.sub == t {
+                    return Some(i);
+                }
+                i += if d.subs[s.sub].note.is_empty() { 2 } else { 3 };
+            }
+            None
+        });
         self.show_panel(PanelKind::Block(row));
+        if let Some(p) = &mut self.panel {
+            (p.mark, p.mark_scroll) = (mark, mark.is_some());
+        }
     }
 
     fn open_lang(&mut self, s: usize, l: usize) {
@@ -472,7 +522,7 @@ impl CoverageView {
     }
 
     fn show_panel(&mut self, kind: PanelKind) {
-        self.panel = Some(Panel { kind, parts: Vec::new() });
+        self.panel = Some(Panel { kind, mark: None, mark_scroll: false, parts: Vec::new() });
         self.panel_top = 0;
         self.hover = Hover::None;
         self.anim = self.animate.then(|| Anim { opening: true, start: std::time::Instant::now(), closing: None });
@@ -527,7 +577,7 @@ impl CoverageView {
         let found: Vec<Row> = self.rows.iter().filter(|r| matches!(r, Row::Lang(..) | Row::Sub(..))).copied().collect();
         match found[..] {
             [Row::Lang(s, l)] => self.open_lang(s, l),
-            [Row::Sub(b, _)] => self.open_block(b),
+            [Row::Sub(b, k)] => self.open_block(b, Some(k)),
             _ => return false,
         }
         true
@@ -579,12 +629,13 @@ impl CoverageView {
             num: make_font(face, -(h * 4 / 3), 400, false),
             title: make_font(face, -(h * 3 / 2), 400, false),
             italic: gdi::make_font_italic(face, ui_h, 400),
+            semi: make_font(face, ui_h, 600, false),
         });
     }
 
     pub fn delete_fonts(&mut self) {
         if let Some(f) = self.fonts.take() {
-            for h in [f.cell, f.badge, f.code, f.sign, f.num, f.title, f.italic] {
+            for h in [f.cell, f.badge, f.code, f.sign, f.num, f.title, f.italic, f.semi] {
                 gdi::delete_font(h);
             }
         }
@@ -610,7 +661,8 @@ impl CoverageView {
         let unicode = st.source == Source::Unicode && listing;
 
         // From the bottom: the tool bar, the filter row.
-        let sw: Vec<i32> = SWITCHES.iter().map(|(_, k)| widgets::switch_width(dc, f.ui, dpi, &tr(k))).collect();
+        let switch_list = if unicode { &USWITCHES } else { &SWITCHES };
+        let sw: Vec<i32> = switch_list.iter().map(|(_, k)| widgets::switch_width(dc, f.ui, dpi, &tr(k))).collect();
         let sets_w = with_font(dc, f.ui, || text_width(dc, &tr("CharacterSets")));
         let line = scale(30, dpi);
         let gap = scale(36, dpi);
@@ -681,21 +733,20 @@ impl CoverageView {
             rect(x, mid - size / 2, x + size, mid - size / 2 + size)
         });
         let sum_bottom = row_y((col3_row + 3).max(3));
-        // Unicode: two columns of facts, the second on the right or below.
+        // Unicode: two columns of facts under their heads (Database, Font),
+        // the second on the right or below.
         let (mut sum_value_x, mut sum_bottom, mut u_col2) = (sum_value_x, sum_bottom, (0, 0, 0));
         if unicode {
-            let l1 = ["SumUnicodeVersion", "SumBlocksDb", "SumCharsDb"].map(|k| tr(k));
-            let l2 = ["SumFullBlocks", "SumPartBlocks"].map(|k| tr(k));
-            let lw1 = with_font(dc, f.ui, || l1.iter().map(|l| text_width(dc, l)).max().unwrap_or(0));
-            let lw2 = with_font(dc, f.ui, || l2.iter().map(|l| text_width(dc, l)).max().unwrap_or(0));
-            sum_value_x = p + lw1 + scale(24, dpi);
-            let num_w = with_font(dc, own.num, || text_width(dc, &coverage::grouped(blocks::db().chars as u64)));
-            let words = with_font(dc, f.ui, || text_width(dc, &format!(" {}", tr("SumBlocksExcluded"))));
-            let col1_end = sum_value_x + num_w + words;
-            let v2_w = with_font(dc, own.num, || text_width(dc, "888"));
+            let rows = self.usummary_rows();
+            let width_of = |font: HFONT, t: &str| with_font(dc, font, || text_width(dc, t));
+            let lw = |col: &[(String, String, String)]| col.iter().map(|(l, _, _)| width_of(f.ui, l)).max().unwrap_or(0);
+            let vw = |col: &[(String, String, String)]| col.iter().map(|(_, v, w)| width_of(f.ui, &format!("{v} {w}"))).max().unwrap_or(0);
+            sum_value_x = p + lw(&rows.0) + scale(24, dpi);
+            let col1_end = (sum_value_x + vw(&rows.0)).max(p + width_of(own.semi, &tr("SumHeadDatabase")));
             let lx = col1_end + scale(40, dpi);
-            u_col2 = if lx + lw2 + scale(24, dpi) + v2_w <= width - p { (lx, lx + lw2 + scale(24, dpi), 0) } else { (p, p + lw2.max(lw1) + scale(24, dpi), 3) };
-            sum_bottom = row_y((u_col2.2 + 2).max(3));
+            let (lw2, vw2) = (lw(&rows.1), vw(&rows.1));
+            u_col2 = if lx + lw2 + scale(24, dpi) + vw2 <= width - p { (lx, lx + lw2 + scale(24, dpi), 0) } else { (p, p + lw2.max(lw(&rows.0)) + scale(24, dpi), rows.0.len() as i32 + 1) };
+            sum_bottom = row_y((u_col2.2 + rows.1.len() as i32 + 1).max(rows.0.len() as i32 + 1));
         }
         let head_top = sum_bottom + scale(16, dpi);
         let head = rect(0, head_top, width, head_top + row_h + scale(2, dpi));
@@ -794,22 +845,24 @@ impl CoverageView {
             let name = start + start_w;
             let full = (right - p).max(1);
             let pct = with_font(dc, f.ui, || text_width(dc, "100%"));
-            let name_end = (name + full * st.block_width as i32 / 100).min(right - pct - scale(60, dpi)).max(name + scale(40, dpi));
-            let ub = UCols { start, name, name_end, bar: name_end, bar_end: (right - pct - scale(8, dpi)).max(name_end), percent_end: right };
-            let (mut sw, mut cw) = (with_font(dc, f.bold, || text_width(dc, &tr("ColSubblock"))) + scale(16, dpi), 0);
-            cw = cw.max(with_font(dc, f.bold, || text_width(dc, &tr("ColChars"))) + scale(16, dpi));
+            // Chars: the widest "have/total" of the blocks and subblocks shown.
+            let mut cw = with_font(dc, f.bold, || text_width(dc, &tr("ColChars"))) + scale(16, dpi);
+            let mut sw = with_font(dc, f.bold, || text_width(dc, &tr("ColSubblock"))) + scale(16, dpi);
             with_font(dc, f.ui, || {
                 for (r, _) in &self.ushown {
                     for s in &r.subs {
                         sw = sw.max(self.uname_w.get(&(r.block, s.sub)).copied().unwrap_or(0));
                     }
-                    cw = cw.max(text_width(dc, &format!("{}/{}", r.total, r.total)));
+                    cw = cw.max(text_width(dc, &format!("{}/{}", coverage::grouped(r.total as u64), coverage::grouped(r.total as u64))));
                 }
             });
+            let percent_end = right - cw - cell;
+            let name_end = (name + full * st.block_width as i32 / 100).min(percent_end - pct - scale(60, dpi)).max(name + scale(40, dpi));
+            let ub = UCols { start, name, name_end, bar: name_end, bar_end: (percent_end - pct - scale(8, dpi)).max(name_end), percent_end, chars_end: right };
             let sname = ub.bar;
             let sbar = sname + (sw + cell).min((right - sname) / 2);
-            let send = (right - cw - cell).max(sbar);
-            (ub, Cols { name: sname, bar: sbar, bar_end: send, percent_end: send, count_end: right })
+            let sbar_end = (percent_end - pct - scale(8, dpi)).max(sbar);
+            (ub, Cols { name: sname, bar: sbar, bar_end: sbar_end, percent_end, count_end: right })
         };
         if !listing {
             geo.list = rect(0, line_y + 1, width, client.bottom);
@@ -838,13 +891,26 @@ impl CoverageView {
                 let pg = PanelGeo { frame, title: tr_, close, body, left, right: body.right - inner - bar, value_x: left + lw + scale(16, dpi) };
                 let parts = self.panel_parts(dc, f, &pg, dpi);
                 self.height = parts.last().map_or(0, |(y, h, _)| y + h) + scale(16, dpi);
+                let view = body.bottom - body.top;
                 if let Some(pn) = &mut self.panel {
                     pn.parts = parts;
+                    // Opened from a subblock: its heading near the top, unless
+                    // it shows anyway with a first row of its characters.
+                    if pn.mark_scroll && self.height > view {
+                        let m = pn.mark.unwrap_or(0);
+                        let first_row = pn.parts.get(m + 1).map_or(0, |(y, h, _)| *y + (*h).min(cell_size(dpi).1));
+                        if let Some((y, _, _)) = pn.parts.get(m).filter(|_| first_row > view) {
+                            self.panel_top = (y - scale(10, dpi)).clamp(0, (self.height - view).max(0));
+                        }
+                    }
                 }
                 geo.panel = Some(pg);
                 if self.height <= body.bottom - body.top {
                     break;
                 }
+            }
+            if let Some(pn) = &mut self.panel {
+                pn.mark_scroll = false;
             }
             geo.right = width - p;
             (geo.script, geo.lang) = columns(geo.right);
@@ -955,6 +1021,12 @@ impl CoverageView {
         parts
     }
 
+    /// A line of `Part::Figures`: high enough for the large numbers.
+    fn figure_line_h(&self, dc: HDC, f: &PageFonts) -> i32 {
+        let num = self.fonts.as_ref().map_or(f.ui, |o| o.num);
+        with_font(dc, num, || line_height(dc)).max(with_font(dc, f.ui, || line_height(dc)))
+    }
+
     /// Heights and places of the parts of the panel.
     fn place_parts(&self, dc: HDC, f: &PageFonts, g: &PanelGeo, dpi: i32, width: i32, parts: Vec<Part>) -> Vec<(i32, i32, Part)> {
         let italic = self.fonts.as_ref().map_or(f.ui, |o| o.italic);
@@ -969,7 +1041,7 @@ impl CoverageView {
             .map(|part| {
                 y += match &part {
                     Part::Heading(..) => scale(14, dpi),
-                    Part::Pairs(_) => scale(10, dpi),
+                    Part::Pairs(_) | Part::Figures(_) => scale(10, dpi),
                     _ => 0,
                 };
                 let h = match &part {
@@ -977,6 +1049,7 @@ impl CoverageView {
                     Part::Pairs(rows) => with_font(dc, f.ui, || rows.iter().map(|(_, v)| text_height(dc, v, value_w).max(line_h)).sum()),
                     Part::Text(t) => with_font(dc, f.ui, || text_height(dc, t, width)),
                     Part::Note(t) => with_font(dc, italic, || text_height(dc, t, width)),
+                    Part::Figures(rows) => rows.len() as i32 * self.figure_line_h(dc, f),
                     Part::Rich(r) => r.lines * line_h,
                     Part::Bar(..) => line_h + scale(10, dpi),
                     Part::Heading(..) => line_h + scale(4, dpi),
@@ -1038,7 +1111,10 @@ impl CoverageView {
         }
         if in_rect(&g.toolbar, x, y) {
             if !g.hyperglot {
-                return Hover::None;
+                return match g.switches.iter().position(|r| in_rect(r, x, y)) {
+                    Some(i) => Hover::Flag(USWITCHES[i].0),
+                    None => Hover::None,
+                };
             }
             if let Some(i) = g.switches.iter().position(|r| in_rect(r, x, y)) {
                 return Hover::Flag(SWITCHES[i].0);
@@ -1091,6 +1167,10 @@ impl CoverageView {
             return Hover::Warn;
         }
         if in_rect(&g.head, x, y) {
+            // Unicode: Chars does not sort.
+            if self.unicode && x >= g.ublock.percent_end {
+                return Hover::None;
+            }
             return Hover::Head(false, if self.unicode { ucolumn_at(&g.ublock, x) } else { column_at(&g.script, x) });
         }
         if !in_rect(&g.list, x, y) || x > g.right {
@@ -1248,7 +1328,7 @@ impl CoverageView {
             Some(&Row::Block(b)) => self.u_toggle(b),
             Some(&Row::Sub(b, k)) => {
                 self.sel = Some(Row::Sub(b, k));
-                self.open_block(b);
+                self.open_block(b, Some(k));
             }
             _ => return Action::None,
         }
@@ -1467,6 +1547,9 @@ impl CoverageView {
         fill(dc, &g.toolbar, pal.bar);
         fill(dc, &rect(0, g.toolbar.top, g.toolbar.right, g.toolbar.top + 1), pal.line);
         if self.unicode {
+            for (i, (flag, key)) in USWITCHES.iter().enumerate() {
+                widgets::switch(dc, canvas, f.ui, pal, dpi, &g.switches[i], st.flag(*flag), true, &tr(key), self.hover == Hover::Flag(*flag));
+            }
             self.paint_panel_frame(dc, canvas, f, own, pal, dpi, g, anim, glyphs);
             return;
         }
@@ -1501,45 +1584,56 @@ impl CoverageView {
         }
     }
 
-    /// Unicode: the version, blocks and characters of the database; the
-    /// blocks the font covers fully and partly.
+    /// Unicode: the facts of the summary, (label, value, words after it):
+    /// the database; the font.
+    #[allow(clippy::type_complexity)]
+    fn usummary_rows(&self) -> (Vec<(String, String, String)>, Vec<(String, String, String)>) {
+        let d = blocks::db();
+        let (full, part, have) = blocks::summary(&self.ureport);
+        let db_col = vec![
+            (tr("SumUnicodeVersion"), d.short_version(), String::new()),
+            (tr("SumBlocksDb"), d.blocks.len().to_string(), tr("SumBlocksExcluded")),
+            (tr("SumCharsDb"), coverage::grouped(d.chars as u64), tr("SumCharsExcluded")),
+        ];
+        let font_col = vec![
+            (tr("SumFullBlocks"), full.to_string(), String::new()),
+            (tr("SumPartBlocks"), part.to_string(), String::new()),
+            (tr("SumDbChars"), coverage::grouped(have as u64), format!("({})", share(have, d.chars))),
+            (tr("SumPuaChars"), coverage::grouped(self.pua as u64), format!("({})", share(self.pua, PUA_TOTAL))),
+        ];
+        (db_col, font_col)
+    }
+
+    /// Unicode: the heads of the columns (Database, Font) and their facts.
     fn paint_usummary(&self, dc: HDC, f: &PageFonts, own: &OwnFonts, pal: &Palette, dpi: i32, g: &Geo) {
         let p = pad(dpi);
-        let d = blocks::db();
-        let (full, part, _) = blocks::summary(&self.ureport);
-        let col1 = [
-            (tr("SumUnicodeVersion"), None, d.short_version()),
-            (tr("SumBlocksDb"), Some(d.blocks.len().to_string()), tr("SumBlocksExcluded")),
-            (tr("SumCharsDb"), Some(coverage::grouped(d.chars as u64)), String::new()),
-        ];
-        let col2 = [(tr("SumFullBlocks"), Some(full.to_string()), String::new()), (tr("SumPartBlocks"), Some(part.to_string()), String::new())];
+        let (db_col, font_col) = self.usummary_rows();
         let (lx, vx, row0) = g.u_col2;
-        let rows = col1.iter().enumerate().map(|(i, r)| (p, g.sum_value_x, i as i32, r)).chain(col2.iter().enumerate().map(|(i, r)| (lx, vx, row0 + i as i32, r)));
         let flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
-        let (asc_ui, asc_num) = (with_font(dc, f.ui, || gdi::ascent(dc)), with_font(dc, own.num, || gdi::ascent(dc)));
+        let asc = with_font(dc, f.ui, || gdi::ascent(dc));
+        let semi_asc = with_font(dc, own.semi, || gdi::ascent(dc));
         let top = g.sum_rows[0];
-        for (label_x, value_x, row, (label, num, word)) in rows {
-            let base = top + row * g.sum_row_h + (g.sum_row_h - g.line_h) / 2 + asc_ui;
-            let at = |x: i32, asc: i32| rect(x, base - asc, g.source.frame.right, base - asc + g.sum_row_h * 2);
+        let base = |row: i32| top + row * g.sum_row_h + (g.sum_row_h - g.line_h) / 2 + asc;
+        let at = |x: i32, row: i32, a: i32| rect(x, base(row) - a, g.source.frame.right, base(row) - a + g.sum_row_h * 2);
+        for (x, row, key) in [(p, 0, "SumHeadDatabase"), (lx, row0, "SumHeadFont")] {
+            with_font(dc, own.semi, || {
+                gdi::text_color(dc, pal.dim);
+                draw_text(dc, &tr(key), &at(x, row, semi_asc), flags);
+            });
+        }
+        let cols = db_col.iter().enumerate().map(|(i, r)| (p, g.sum_value_x, 1 + i as i32, r)).chain(font_col.iter().enumerate().map(|(i, r)| (lx, vx, row0 + 1 + i as i32, r)));
+        for (label_x, value_x, row, (label, value, words)) in cols {
             with_font(dc, f.ui, || {
                 gdi::text_color(dc, pal.dim);
-                draw_text(dc, label, &at(label_x, asc_ui), flags);
+                draw_text(dc, label, &at(label_x, row, asc), flags);
+                gdi::text_color(dc, pal.text);
+                draw_text(dc, value, &at(value_x, row, asc), flags);
+                if !words.is_empty() {
+                    let w = text_width(dc, &format!("{value} "));
+                    gdi::text_color(dc, pal.dim);
+                    draw_text(dc, words, &at(value_x + w, row, asc), flags);
+                }
             });
-            let mut x = value_x;
-            if let Some(n) = num {
-                let w = with_font(dc, own.num, || {
-                    gdi::text_color(dc, pal.text);
-                    draw_text(dc, n, &at(x, asc_num), flags);
-                    text_width(dc, n)
-                });
-                x += w + scale(5, dpi);
-            }
-            if !word.is_empty() {
-                with_font(dc, f.ui, || {
-                    gdi::text_color(dc, if num.is_some() { pal.dim } else { pal.text });
-                    draw_text(dc, word, &at(x, asc_ui), flags);
-                });
-            }
         }
     }
 
@@ -1565,7 +1659,15 @@ impl CoverageView {
                 }
             });
         };
-        head(g.head.top, &[(Some(Column::Count), c.start, c.name, "ColStart", false), (Some(Column::Name), c.name, c.bar, "ColBlock", false), (Some(Column::Coverage), c.bar, c.percent_end, "ColCoverage", false)]);
+        head(
+            g.head.top,
+            &[
+                (Some(Column::Count), c.start, c.name, "ColStart", false),
+                (Some(Column::Name), c.name, c.bar, "ColBlock", false),
+                (Some(Column::Coverage), c.bar, c.percent_end, "ColCoverage", false),
+                (None, c.percent_end, c.chars_end, "ColChars", true),
+            ],
+        );
         fill(dc, &rect(p, g.head.bottom - 1, g.right, g.head.bottom), pal.line);
         gdi::clip(dc, &g.list);
         if self.rows.is_empty() {
@@ -1607,11 +1709,12 @@ impl CoverageView {
                         draw_text(dc, &format!("{:04X}", blk.start), &rect(c.start, t, c.name - g.gap, b), gdi::LINE);
                         draw_text(dc, &blk.name, &rect(c.name, t, c.name_end - g.gap, b), gdi::LINE);
                         draw_text(dc, &format!("{}%", r.percent()), &rect(c.bar_end, t, c.percent_end, b), flags | DT_RIGHT);
+                        draw_text(dc, &format!("{}/{}", coverage::grouped(r.have as u64), coverage::grouped(r.total as u64)), &rect(c.percent_end, t, c.chars_end, b), flags | DT_RIGHT);
                     });
                     bars.push((bar_at(c.bar, c.bar_end), r.percent()));
                 }
                 Row::SubHead(_) => {
-                    head(t, &[(None, sc.name, sc.bar, "ColSubblock", false), (None, sc.bar, sc.bar_end, "ColCoverage", false), (None, sc.bar_end, sc.count_end, "ColChars", true)]);
+                    head(t, &[(None, sc.name, sc.bar, "ColSubblock", false), (None, sc.bar, sc.percent_end, "ColCoverage", false), (None, sc.percent_end, sc.count_end, "ColChars", true)]);
                     fill(dc, &rect(sc.name, b - 1, g.right, b), pal.line);
                 }
                 Row::Sub(k, j) => {
@@ -1629,9 +1732,10 @@ impl CoverageView {
                     with_font(dc, f.ui, || {
                         gdi::text_color(dc, if s.have > 0 { pal.text } else { pal.dim });
                         draw_text(dc, &sub_name(r.block, s.sub), &rect(sc.name, t, sc.bar - g.gap, b), gdi::LINE);
-                        draw_text(dc, &format!("{}/{}", s.have, s.total), &rect(sc.bar_end, t, sc.count_end, b), flags | DT_RIGHT);
+                        draw_text(dc, &format!("{}%", blocks::percent(s.have, s.total)), &rect(sc.bar_end, t, sc.percent_end, b), flags | DT_RIGHT);
+                        draw_text(dc, &format!("{}/{}", s.have, s.total), &rect(sc.percent_end, t, sc.count_end, b), flags | DT_RIGHT);
                     });
-                    bars.push((bar_at(sc.bar, sc.bar_end - scale(8, dpi)), blocks::percent(s.have, s.total)));
+                    bars.push((bar_at(sc.bar, sc.bar_end), blocks::percent(s.have, s.total)));
                 }
                 _ => {}
             }
@@ -1911,6 +2015,23 @@ impl CoverageView {
                 }
                 Part::Text(s) => text(f.ui, pal.text, s, &r, gdi::WRAP),
                 Part::Note(s) => text(own.italic, pal.dim, s, &r, gdi::WRAP),
+                Part::Figures(rows) => {
+                    // One baseline per line: each font by its own ascent.
+                    let lh = self.figure_line_h(dc, f);
+                    let (asc_ui, asc_num) = (with_font(dc, f.ui, || gdi::ascent(dc)), with_font(dc, own.num, || gdi::ascent(dc)));
+                    let flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
+                    for (k, (label, runs)) in rows.iter().enumerate() {
+                        let base = t + k as i32 * lh + asc_num.max(asc_ui);
+                        text(f.ui, pal.dim, label, &rect(pg.left, base - asc_ui, pg.value_x, base - asc_ui + lh), flags);
+                        let mut x = pg.value_x;
+                        for (run, big) in runs {
+                            let (font, asc) = if *big { (own.num, asc_num) } else { (f.ui, asc_ui) };
+                            let w = with_font(dc, font, || text_width(dc, run));
+                            text(font, pal.text, run, &rect(x, base - asc, pg.right, base - asc + lh), flags);
+                            x += w;
+                        }
+                    }
+                }
                 Part::Bar(pct, bar_parts) => {
                     let s = format!("{pct}%");
                     let w = with_font(dc, f.ui, || text_width(dc, "100%"));
@@ -1921,6 +2042,12 @@ impl CoverageView {
                 }
                 Part::Heading(s, n) => {
                     let w = with_font(dc, f.bold, || text_width(dc, s));
+                    // The subblock the panel was opened from: lit as a search hit.
+                    if panel.mark == Some(i) {
+                        let nw = with_font(dc, f.ui, || text_width(dc, n));
+                        let px = scale(4, dpi);
+                        fill(dc, &rect(pg.left - px, t - 1, pg.left + w + scale(10, dpi) + nw + px, t + line_h + 1), pal.found);
+                    }
                     text(f.bold, pal.text, s, &r, gdi::LINE);
                     text(f.ui, pal.dim, n, &rect(pg.left + w + scale(10, dpi), t, r.right, r.bottom), gdi::LINE);
                 }
@@ -2208,9 +2335,10 @@ fn sub_name(block: usize, sub: usize) -> String {
 /// heading with its numbers, its note (italics), its characters.
 fn block_parts(r: &BlockRow) -> Vec<Part> {
     let b = &blocks::db().blocks[r.block];
-    let mut parts = vec![Part::Pairs(vec![
-        (tr("PanelRange"), format!("{:04X}..{:04X}", b.start, b.end)),
-        (tr("PanelCoverage"), trf("NofMChars", &[&coverage::grouped(r.have as u64), &coverage::grouped(r.total as u64)])),
+    // The numbers large; hair spaces around the two dots: 0080 .. 00FF.
+    let mut parts = vec![Part::Figures(vec![
+        (tr("PanelRange"), vec![(format!("{:04X}", b.start), true), ("\u{200A}..\u{200A}".to_string(), false), (format!("{:04X}", b.end), true)]),
+        (tr("PanelCoverage"), number_runs(&tr("NofMChars"), &[&coverage::grouped(r.have as u64), &coverage::grouped(r.total as u64)])),
     ])];
     parts.push(Part::Bar(r.percent(), (r.percent(), 0)));
     for s in &r.subs {
@@ -2222,4 +2350,27 @@ fn block_parts(r: &BlockRow) -> Vec<Part> {
         parts.push(Part::Cells(sub.chars().collect()));
     }
     parts
+}
+
+/// A text with %1, %2 … as runs: the values large (true), the words not.
+fn number_runs(template: &str, values: &[&str]) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(i) = rest.find('%') {
+        let n = rest[i + 1..].chars().next().and_then(|c| c.to_digit(10)).filter(|&n| n >= 1 && n as usize <= values.len());
+        let Some(n) = n else {
+            out.push((rest[..i + 1].to_string(), false));
+            rest = &rest[i + 1..];
+            continue;
+        };
+        if i > 0 {
+            out.push((rest[..i].to_string(), false));
+        }
+        out.push((values[n as usize - 1].to_string(), true));
+        rest = &rest[i + 2..];
+    }
+    if !rest.is_empty() {
+        out.push((rest.to_string(), false));
+    }
+    out
 }

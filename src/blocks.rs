@@ -196,7 +196,10 @@ fn code_of(query: &str) -> Option<u32> {
 /// it). A block found by its name or start keeps all its subblocks; else the
 /// subblocks found by name stay; a code point (hex, U+ optional) finds its
 /// block and subblock.
-pub fn filter(rows: &[BlockRow], query: &str) -> Vec<(BlockRow, bool)> {
+pub fn filter(rows: &[BlockRow], query: &str, unsupported: bool) -> Vec<(BlockRow, bool)> {
+    // Without `unsupported`: the blocks the font has nothing of go.
+    let kept: Vec<BlockRow> = rows.iter().filter(|r| unsupported || r.have > 0).cloned().collect();
+    let rows = &kept[..];
     let d = db();
     let query = query.trim();
     if query.is_empty() {
@@ -282,16 +285,18 @@ mod tests {
         sort(&mut rows, &default_sort());
         assert_eq!(rows[0].block, 0);
         // By name; by a subblock name; by a code point.
-        let f = filter(&rows, "cyrillic ext");
+        let f = filter(&rows, "cyrillic ext", true);
         let names: Vec<String> = f.iter().map(|(r, open)| format!("{}{}", db().blocks[r.block].name, if *open { "+" } else { "" })).collect();
         // Blocks by name (closed), the Cyrillic block by its subblock "Cyrillic extensions" (open).
         assert_eq!(names, ["Cyrillic+", "Cyrillic Extended-C", "Cyrillic Extended-A", "Cyrillic Extended-B", "Cyrillic Extended-D"]);
-        let f = filter(&rows, "vulgar fractions");
+        let f = filter(&rows, "vulgar fractions", true);
         assert!(f.iter().any(|(r, open)| db().blocks[r.block].name == "Latin-1 Supplement" && *open && r.subs.len() == 1));
-        let f = filter(&rows, "U+00D8");
+        let f = filter(&rows, "U+00D8", true);
         assert_eq!(f.len(), 1);
         assert_eq!((db().blocks[f[0].0.block].subs[f[0].0.subs[0].sub].name.as_str(), f[0].1), ("Uppercase letters", true));
-        let f = filter(&rows, "0400");
+        let f = filter(&rows, "0400", true);
+        // Unsupported blocks off: only the two the font has something of.
+        assert_eq!(filter(&rows, "", false).len(), 2);
         assert!(f.iter().any(|(r, open)| db().blocks[r.block].name == "Cyrillic" && !open));
     }
 }

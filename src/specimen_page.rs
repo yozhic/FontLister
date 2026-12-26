@@ -288,11 +288,28 @@ impl SpecimenView {
         }
     }
 
-    /// The text of Custom Text: the chosen one of custom.cfg (the first when
-    /// the number is past the end); None when the section is off or empty.
-    fn custom_text(&self, st: &SpecimenSettings) -> Option<&str> {
+    /// The text of Custom Text: the one edited in place, else the chosen one
+    /// of custom.cfg (the first when the number is past the end); None when
+    /// the section is off or empty.
+    pub fn custom_text<'a>(&'a self, st: &'a SpecimenSettings) -> Option<&'a str> {
+        if st.custom_size == 0 {
+            return None;
+        }
+        if let Some(own) = &st.custom_own {
+            return Some(own.as_str());
+        }
         let t = self.custom.get(st.custom).or(self.custom.first())?;
-        (st.custom_size > 0 && !t.text.trim().is_empty()).then_some(t.text.as_str())
+        (!t.text.trim().is_empty()).then_some(t.text.as_str())
+    }
+
+    /// The Custom Text sample on the page (window coordinates): double click
+    /// edits it in place.
+    pub fn custom_area(&self) -> Option<RECT> {
+        let g = self.geo.as_ref()?;
+        let b = self.blocks.iter().find(|b| matches!(b.kind, Kind::Row { section: Section::Custom, .. }))?;
+        let top = g.page.top - self.top + b.y;
+        let right = if self.custom_menu() { g.text_right } else { g.page.right - g.left };
+        Some(rect(g.left, top, right, top + b.h))
     }
 
     /// custom.cfg has headings: Custom Text has a menu.
@@ -312,6 +329,8 @@ impl SpecimenView {
         match section {
             Section::CharMap => st.charmap.get(row).copied(),
             Section::Pangrams => st.pangrams.get(row).copied(),
+            // The text edited in place: no heading chosen.
+            Section::Custom if st.custom_own.is_some() => None,
             Section::Custom => Some(st.custom.min(self.custom.len().saturating_sub(1))),
         }
     }
@@ -320,6 +339,7 @@ impl SpecimenView {
     pub fn set_row(&mut self, st: &mut SpecimenSettings, section: Section, row: usize, line: usize) {
         if section == Section::Custom {
             st.custom = line;
+            st.custom_own = None;
             return;
         }
         if let Some(r) = Self::rows(st, section).get_mut(row) {

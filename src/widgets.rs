@@ -199,6 +199,27 @@ pub fn shadow(canvas: Canvas, frame: &RECT, band: i32, alpha: u32, clip: &RECT) 
     }
 }
 
+/// A light shadow around a rounded frame (corner radius `rad`): as
+/// `shadow`, but the corners outside the rounding are shaded too (no light
+/// corners between the frame and its shadow).
+pub fn shadow_round(canvas: Canvas, frame: &RECT, rad: f32, band: i32, alpha: u32, clip: &RECT) {
+    let band_f = band.max(1) as f32;
+    let (l, t, r, b) = (frame.left as f32, frame.top as f32, frame.right as f32, frame.bottom as f32);
+    for y in frame.top - band..frame.bottom + band {
+        for x in frame.left - band..frame.right + band {
+            let d = round_rect_sd(x as f32 + 0.5, y as f32 + 0.5, l, t, r, b, rad);
+            if d <= 0.0 {
+                continue;
+            }
+            let k = (1.0 - (d - 0.5).max(0.0) / band_f).max(0.0);
+            let a = (alpha as f32 * k * k) as u32;
+            if a > 0 {
+                canvas.blend(x, y, 0, a, clip);
+            }
+        }
+    }
+}
+
 /// The pixels of `r` (inside the canvas), row by row.
 pub fn snapshot(canvas: Canvas, r: &RECT) -> Vec<u32> {
     let r = inside(canvas, r);

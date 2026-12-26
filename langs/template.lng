@@ -167,12 +167,22 @@ SourceHyperglot=Hyperglot
 SourceUnicode=Unicode
 ; Unicode Version:
 SumUnicodeVersion=Unicode Version:
-; Blocks in Database:
-SumBlocksDb=Blocks in Database:
-; (without Private Use and Surrogates)
-SumBlocksExcluded=(without Private Use and Surrogates)
-; Characters in Database:
-SumCharsDb=Characters in Database:
+; Blocks in DB:
+SumBlocksDb=Blocks in DB:
+; (w/o Private Use, Surrogates)
+SumBlocksExcluded=(w/o Private Use, Surrogates)
+; Characters in DB:
+SumCharsDb=Characters in DB:
+; (w/o controls, Private Use, Surrogates)
+SumCharsExcluded=(w/o controls, Private Use, Surrogates)
+; Database
+SumHeadDatabase=Database
+; Font
+SumHeadFont=Font
+; Database Characters:
+SumDbChars=Database Characters:
+; Private Use Characters:
+SumPuaChars=Private Use Characters:
 ; Fully Covered Blocks:
 SumFullBlocks=Fully Covered Blocks:
 ; Partially Covered Blocks:
@@ -227,6 +237,8 @@ ColLanguage=Language
 ColSpeakers=Speakers
 ; Unsupported languages
 UnsupportedLangs=Unsupported languages
+; Unsupported blocks
+UnsupportedBlocks=Unsupported blocks
 ; Character sets:
 CharacterSets=Character sets:
 ; Base
@@ -551,6 +563,14 @@ OpenLink=Open Link
 NotReady=This tab is not ready yet.
 ; Nothing to search on this tab.
 NothingToSearch=Nothing to search on this tab.
+
+; --- Specimen ---
+; Apply
+Apply=Apply
+; Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
+ApplyTip=Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
+
+; --- Messages ---
 ; Unable to read the font: %1
 ErrLoad=Unable to read the font: %1
 

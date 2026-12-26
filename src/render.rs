@@ -134,11 +134,19 @@ impl Glyphs {
         let face = lib.new_memory_face(data, index).map_err(|e| e.to_string())?;
         let fp = face_ptr(&face);
         let num_glyphs = face.num_glyphs().max(0) as u32;
-        let unicode;
-        // Unicode map if there is one; else the first map as it is (symbol fonts).
+        // The Unicode map if there is one. Else a Windows symbol map (3,0),
+        // read as Windows reads it: codes 0020-00FF and F020-F0FF are the
+        // characters 0020-00FF; else a Mac Roman map (1,0), turned into
+        // Unicode; else the first map as it is (its own codes).
+        let (mut unicode, mut symbol, mut mac) = (false, false, false);
         unsafe {
-            unicode = ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_UNICODE) == 0;
-            if !unicode && (*fp).num_charmaps > 0 {
+            if ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_UNICODE) == 0 {
+                unicode = true;
+            } else if ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_MS_SYMBOL) == 0 {
+                symbol = true;
+            } else if ffi::FT_Select_Charmap(fp, ffi::FT_ENCODING_APPLE_ROMAN) == 0 {
+                mac = true;
+            } else if (*fp).num_charmaps > 0 {
                 ffi::FT_Set_Charmap(fp, *(*fp).charmaps);
             }
         }
@@ -147,11 +155,22 @@ impl Glyphs {
             let mut gid: ffi::FT_UInt = 0;
             let mut code = ffi::FT_Get_First_Char(fp, &mut gid);
             while gid != 0 && cmap.len() < 0x110000 {
-                cmap.push((code as u32, gid));
+                let c = code as u32;
+                let c = if symbol && (0xF000..=0xF0FF).contains(&c) {
+                    c - 0xF000
+                } else if mac && c < 0x100 {
+                    crate::font::nfnt::mac_roman_char(c as u8) as u32
+                } else {
+                    c
+                };
+                cmap.push((c, gid));
                 code = ffi::FT_Get_Next_Char(fp, code, &mut gid);
             }
         }
-        cmap.sort_unstable();
+        // A code twice (00xx and F0xx of a symbol map): the first glyph.
+        cmap.sort_by_key(|&(c, _)| c);
+        cmap.dedup_by_key(|e| e.0);
+        let unicode = unicode || symbol || mac;
         let mut used = vec![false; num_glyphs as usize];
         for &(_, g) in &cmap {
             if let Some(u) = used.get_mut(g as usize) {

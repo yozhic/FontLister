@@ -316,6 +316,8 @@ pub struct State {
     /// width of the Block column, percent of the table ([Coverage] BlockColumnWidth).
     pub blocks: Sort,
     pub block_width: u32,
+    /// Unicode: show the blocks the font has nothing of.
+    pub unsupported_blocks: bool,
 }
 
 impl Default for State {
@@ -328,18 +330,19 @@ impl Default for State {
             source: Source::Hyperglot,
             blocks: crate::blocks::default_sort(),
             block_width: BLOCK_WIDTH,
+            unsupported_blocks: true,
         }
     }
 }
 
 /// The width of the Block column of the Unicode list, percent of the table
 /// (default, least, most).
-pub const BLOCK_WIDTH: u32 = 35;
+pub const BLOCK_WIDTH: u32 = 20;
 pub const BLOCK_WIDTH_MIN: u32 = 15;
 pub const BLOCK_WIDTH_MAX: u32 = 70;
 
 /// The yes/no settings of the tab, by number (see `State::flag`).
-pub const FLAGS: usize = 8;
+pub const FLAGS: usize = 9;
 pub const HISTORICAL: usize = 0;
 pub const CONSTRUCTED: usize = 1;
 pub const SECONDARY: usize = 2;
@@ -348,6 +351,7 @@ pub const PRELIMINARY: usize = 4;
 pub const DRAFT: usize = 5;
 pub const UNSUPPORTED_LANGS: usize = 6;
 pub const ALL_SETS: usize = 7;
+pub const UNSUPPORTED_BLOCKS: usize = 8;
 
 impl State {
     fn flags(&mut self) -> [&mut bool; FLAGS] {
@@ -361,6 +365,7 @@ impl State {
             &mut o.draft,
             &mut self.unsupported_langs,
             &mut o.all_sets,
+            &mut self.unsupported_blocks,
         ]
     }
 

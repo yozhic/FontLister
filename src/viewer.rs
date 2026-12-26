@@ -50,6 +50,10 @@ const ID_TOC_FILTER: usize = 100;
 const ID_COV_FILTER: usize = 101;
 /// Enter in the TOC filter: go to the first range found.
 const WM_TOC_ENTER: u32 = WM_APP + 2;
+/// The Custom Text editor: Ctrl+Enter applies, Esc cancels.
+const WM_CUSTOM_APPLY: u32 = WM_APP + 3;
+const WM_CUSTOM_CANCEL: u32 = WM_APP + 4;
+const ID_CUSTOM_EDIT: usize = 102;
 const MK_CONTROL_FLAG: usize = 0x0008;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +76,12 @@ struct Viewer {
     /// TOC filter field and the tooltip for long TOC rows.
     toc_edit: HWND,
     cov_edit: HWND,
+    /// Custom Text edited in place (Specimen): the EDIT over the sample (null:
+    /// not editing), its frame and the Apply button, the mouse over it.
+    custom_edit: HWND,
+    custom_frame: Option<RECT>,
+    custom_apply: Option<RECT>,
+    apply_hot: bool,
     tip: HWND,
     /// What the tooltip shows: a TOC section, a place of the Coverage tab.
     tip_for: Option<usize>,
@@ -337,6 +347,10 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         toc_bar,
         toc_edit,
         cov_edit,
+        custom_edit: std::ptr::null_mut(),
+        custom_frame: None,
+        custom_apply: None,
+        apply_hot: false,
         tip,
         tip_for: None,
         edit_brush: std::ptr::null_mut(),
@@ -467,6 +481,10 @@ pub fn hook_key(vk: u16) -> bool {
     // Lister closes on Esc: first the filter field and the language panel take it.
     if vk == VK_ESCAPE && !ctrl && !alt && !shift {
         return v.on_escape(focus);
+    }
+    // The Custom Text editor takes every other key (Tab, Ctrl+Enter, Ctrl+C …).
+    if !v.custom_edit.is_null() && focus == v.custom_edit {
+        return false;
     }
     // Glyphs: Enter opens the outline panel; Space held fills the glyph.
     if v.tab == TAB_GLYPHS && focus == v.hwnd && !ctrl && !alt {
@@ -1110,6 +1128,7 @@ impl Viewer {
     fn update_scrollbar(&mut self) {
         self.update_toc_scrollbar();
         self.place_cov_edit();
+        self.place_custom_edit();
         let Some((r, content, top)) = self.scroll_view() else {
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
@@ -1183,6 +1202,10 @@ impl Viewer {
     /// Esc: empties a filter field, leaves it, closes the language panel.
     /// false: nothing to do here, Lister closes as usual.
     fn on_escape(&mut self, focus: HWND) -> bool {
+        if !self.custom_edit.is_null() && focus == self.custom_edit {
+            self.end_custom_edit(false);
+            return true;
+        }
         if focus == self.toc_edit || focus == self.cov_edit {
             if unsafe { GetWindowTextLengthW(focus) } > 0 {
                 clear_text(focus);
@@ -1283,6 +1306,99 @@ impl Viewer {
         }
         self.specimen_texts();
         self.layout_specimen();
+    }
+
+    /// Double click on Custom Text: an editor over it (several lines, tabs),
+    /// the Apply button under it.
+    fn start_custom_edit(&mut self) {
+        if !self.custom_edit.is_null() {
+            return;
+        }
+        let Some(text) = self.sv.custom_text(&self.settings.specimen).map(str::to_string) else { return };
+        let class = wide("EDIT");
+        let style = WS_CHILD | WS_VSCROLL | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_WANTRETURN as u32;
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, self.hwnd, ID_CUSTOM_EDIT as _, ini::module_handle(), std::ptr::null()) };
+        if e.is_null() {
+            return;
+        }
+        let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        unsafe {
+            SendMessageW(e, WM_SETFONT, self.fonts.ui as WPARAM, 1);
+            SetWindowTextW(e, t.as_ptr());
+            SetWindowSubclass(e, Some(custom_edit_proc), 2, 0);
+        }
+        self.custom_edit = e;
+        self.hide_tip();
+        self.place_custom_edit();
+        unsafe {
+            SetFocus(e);
+            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_SETSEL, usize::MAX, -1);
+        }
+        self.invalidate();
+    }
+
+    /// The editor over Custom Text, at least six lines high, the Apply
+    /// button under its right end; hidden while not wholly on the page (or
+    /// on another tab).
+    fn place_custom_edit(&mut self) {
+        if self.custom_edit.is_null() {
+            return;
+        }
+        let place = (self.tab == TAB_SPECIMEN).then(|| self.sv.custom_area().zip(self.sv.page_rect())).flatten().and_then(|(a, page)| {
+            let dc = unsafe { GetDC(self.hwnd) };
+            let (lh, aw) = gdi::with_font(dc, self.fonts.ui, || (gdi::line_height(dc), text_width(dc, &tr("Apply"))));
+            unsafe { ReleaseDC(self.hwnd, dc) };
+            let frame = rect(a.left, a.top, a.right, a.top + (a.bottom - a.top).max(lh * 6 + scale(8, self.dpi)));
+            let (bw, bh) = ((aw + scale(32, self.dpi)).max(scale(80, self.dpi)), scale(28, self.dpi));
+            let button = rect(frame.right - bw, frame.bottom + scale(8, self.dpi), frame.right, frame.bottom + scale(8, self.dpi) + bh);
+            (frame.top >= page.top && button.bottom <= page.bottom).then_some((frame, button))
+        });
+        unsafe {
+            match place {
+                Some((f, b)) => {
+                    MoveWindow(self.custom_edit, f.left + 1, f.top + 1, f.right - f.left - 2, f.bottom - f.top - 2, 1);
+                    ShowWindow(self.custom_edit, SW_SHOWNA);
+                    (self.custom_frame, self.custom_apply) = (Some(f), Some(b));
+                }
+                None => {
+                    ShowWindow(self.custom_edit, SW_HIDE);
+                    (self.custom_frame, self.custom_apply) = (None, None);
+                }
+            }
+        }
+    }
+
+    /// The editor closes: `apply` keeps its text ([Cache] CustomText,
+    /// [Specimen] Custom=0; empty: back to custom.cfg), else it is dropped.
+    fn end_custom_edit(&mut self, apply: bool) {
+        if self.custom_edit.is_null() {
+            return;
+        }
+        if apply {
+            let text = window_text(self.custom_edit).replace("\r\n", "\n");
+            self.settings.specimen.custom_own = (!text.trim().is_empty()).then_some(text);
+        }
+        unsafe { DestroyWindow(self.custom_edit) };
+        self.custom_edit = std::ptr::null_mut();
+        (self.custom_frame, self.custom_apply, self.apply_hot) = (None, None, false);
+        self.hide_tip();
+        unsafe { SetFocus(self.hwnd) };
+        self.layout_specimen();
+    }
+
+    /// The frame of the editor and the Apply button (after the page).
+    fn paint_custom_edit(&self, dc: HDC, canvas: gdi::Canvas) {
+        let (Some(f), Some(b)) = (self.custom_frame, self.custom_apply) else { return };
+        fill(dc, &rect(f.left, f.bottom, f.right, b.bottom + scale(4, self.dpi)), self.pal.back);
+        gdi::frame(dc, &f, self.pal.accent);
+        let color = if self.apply_hot { crate::icons::mix(self.pal.accent, self.pal.text, 40) } else { self.pal.accent };
+        unsafe { GdiFlush() };
+        let page = rect(0, 0, canvas.w, canvas.h);
+        canvas.round_rect(b.left as f32, b.top as f32, b.right as f32, b.bottom as f32, scale(4, self.dpi) as f32, color, &page);
+        gdi::with_font(dc, self.fonts.ui, || {
+            gdi::text_color(dc, self.pal.back);
+            draw_text(dc, &tr("Apply"), &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        });
     }
 
     fn layout_specimen(&mut self) {
@@ -1724,8 +1840,14 @@ impl Viewer {
         if sp.axes_open != osp.axes_open {
             self.store.set(SEC_CACHE, "SpecimenAxes", b(sp.axes_open));
         }
-        if sp.custom != osp.custom {
-            self.store.set(SEC_SPECIMEN, "Custom", &(sp.custom + 1).to_string());
+        if sp.custom != osp.custom || sp.custom_own.is_some() != osp.custom_own.is_some() {
+            // 0: the text edited in place ([Cache] CustomText).
+            let v = if sp.custom_own.is_some() { 0 } else { sp.custom + 1 };
+            self.store.set(SEC_SPECIMEN, "Custom", &v.to_string());
+        }
+        if sp.custom_own != osp.custom_own {
+            let v = sp.custom_own.as_ref().map(|t| crate::specimen::base64_encode(t.as_bytes())).unwrap_or_default();
+            self.store.set(SEC_CACHE, "CustomText", &v);
         }
         if sp.size != osp.size {
             self.store.set(SEC_CACHE, "SpecimenSize", &sp.size.to_string());
@@ -1826,6 +1948,7 @@ impl Viewer {
                 TAB_SPECIMEN => {
                     let st = self.settings.specimen.clone();
                     self.sv.paint(mem, canvas, &self.pal, self.dark, self.dpi, &st, &c);
+                    self.paint_custom_edit(mem, canvas);
                 }
                 TAB_TYPETESTER => {
                     let st = self.settings.typetester.clone();
@@ -2042,9 +2165,9 @@ impl Viewer {
         unsafe { GdiFlush() };
         let kept = (alpha < 1.0).then(|| crate::widgets::snapshot(canvas, &area));
         let page = rect(0, 0, c.right, c.bottom);
-        crate::widgets::shadow(canvas, &r, band, if self.dark { 70 } else { 18 }, &page);
-        let (f, b) = (r.left as f32, r.top as f32);
         let rad = scale(6, dpi) as f32;
+        crate::widgets::shadow_round(canvas, &r, rad, band, if self.dark { 70 } else { 18 }, &page);
+        let (f, b) = (r.left as f32, r.top as f32);
         canvas.round_rect(f, b, r.right as f32, r.bottom as f32, rad, crate::icons::mix(self.pal.back, self.pal.accent, 110), &page);
         canvas.round_rect(f + 1.0, b + 1.0, r.right as f32 - 1.0, r.bottom as f32 - 1.0, rad - 1.0, crate::icons::mix(self.pal.back, self.pal.accent, 28), &page);
         let ir = rect(r.left + pad, r.top, r.left + pad + icon, r.bottom);
@@ -2106,6 +2229,15 @@ impl Viewer {
             self.invalidate();
         }
         if self.tab == TAB_SPECIMEN {
+            let hot = self.custom_apply.is_some_and(|b| in_rect(&b, x, y));
+            if hot != self.apply_hot {
+                self.apply_hot = hot;
+                self.invalidate();
+            }
+            if hot {
+                self.show_tip(Some((7 << 28, tr("ApplyTip"))));
+                return;
+            }
             if self.sv.drag.is_some() {
                 if self.sv.drag_to(&mut self.settings.specimen, self.dpi, x) {
                     self.layout_specimen();
@@ -2272,6 +2404,17 @@ impl Viewer {
             return;
         }
         if self.tab == TAB_SPECIMEN && y >= self.bar_h {
+            if self.custom_apply.is_some_and(|b| in_rect(&b, x, y)) {
+                self.end_custom_edit(true);
+                return;
+            }
+            if self.custom_frame.is_some_and(|f| in_rect(&f, x, y)) {
+                return;
+            }
+            if double && self.custom_edit.is_null() && self.sv.custom_area().is_some_and(|a| in_rect(&a, x, y)) {
+                self.start_custom_edit();
+                return;
+            }
             self.specimen_click(x, y);
             return;
         }
@@ -2897,6 +3040,31 @@ fn tool_info(hwnd: HWND, text: *mut u16) -> TTTOOLINFOW {
 /// The TOC filter field: all keys are its own (Lister keys do not fire while
 /// typing); Esc clears it (empty: back to the window), Enter goes to the
 /// first range found.
+/// The Custom Text editor: all keys are its own (Tab types a tab); Ctrl+Enter
+/// applies, Esc cancels (the window does both).
+unsafe extern "system" fn custom_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+    match msg {
+        WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTTAB | DLGC_HASSETSEL) as LRESULT,
+        WM_KEYDOWN if wparam as u16 == VK_RETURN && ctrl => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_CUSTOM_APPLY, 0, 0) };
+            0
+        }
+        WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_CUSTOM_CANCEL, 0, 0) };
+            0
+        }
+        // Ctrl+Enter types a line feed (0x0A); Esc beeps: neither.
+        WM_CHAR if wparam == 0x0A || wparam == 0x1B => 0,
+        // Ctrl+A: all the text (old EDIT controls do not).
+        WM_CHAR if wparam == 0x01 => {
+            unsafe { SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1) };
+            0
+        }
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
 unsafe extern "system" fn toc_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL) as LRESULT,
@@ -3040,7 +3208,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_CTLCOLOREDIT => {
             let v = viewer_of(hwnd)?;
-            if lparam as HWND != v.toc_edit && lparam as HWND != v.cov_edit {
+            if lparam as HWND != v.toc_edit && lparam as HWND != v.cov_edit && lparam as HWND != v.custom_edit {
                 return None;
             }
             let dc = wparam as HDC;
@@ -3052,6 +3220,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_TOC_ENTER => {
             viewer_of(hwnd)?.toc_enter();
+            Some(0)
+        }
+        WM_CUSTOM_APPLY | WM_CUSTOM_CANCEL => {
+            viewer_of(hwnd)?.end_custom_edit(msg == WM_CUSTOM_APPLY);
             Some(0)
         }
         WM_KEYDOWN => {
@@ -3115,6 +3287,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 ScreenToClient(hwnd, &mut pt);
             }
             // Space held over the outline drawing: the hand that moves it.
+            if v.tab == TAB_SPECIMEN && v.custom_apply.is_some_and(|b| in_rect(&b, pt.x, pt.y)) {
+                unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND)) };
+                return Some(1);
+            }
             if v.tab == TAB_GLYPHS && v.op.hand_ready() && v.op.over_body(pt.x, pt.y) {
                 v.set_outline_cursor();
                 return Some(1);
