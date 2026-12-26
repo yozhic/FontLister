@@ -88,7 +88,7 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
     </tr>
     <tr>
         <td>Double click on Custom Text</td>
-        <td>Edit the text in place (several lines, <kbd>Tab</kbd> types a tab).</td>
+        <td>Edit the text in place (several lines; <kbd>Ctrl+Tab</kbd> types a tab: Total Commander takes <kbd>Tab</kbd>).</td>
     </tr>
     <tr>
         <td><kbd>Ctrl+Enter</kbd>, the Apply button</td>
@@ -199,12 +199,16 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
         <td>Open / close its languages or subblocks.</td>
     </tr>
     <tr>
+        <td><kbd>Shift</kbd>+click on a script or block</td>
+        <td>Open / close all scripts or blocks.</td>
+    </tr>
+    <tr>
         <td><kbd>→</kbd> / <kbd>←</kbd></td>
         <td>Open / close the selected script or block; on a language or subblock: open its panel / back to its script or block.</td>
     </tr>
     <tr>
         <td>Double click on a language or subblock, the button left of it</td>
-        <td>Open the language or block panel (from a subblock: its heading lit).</td>
+        <td>Open the language or block panel (from a subblock: its heading lit; a click on the panel puts the light out).</td>
     </tr>
     <tr>
         <td><kbd>Enter</kbd> in the filter field</td>

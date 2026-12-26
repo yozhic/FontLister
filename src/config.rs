@@ -353,6 +353,9 @@ pub fn parse_color(s: &str) -> Option<u32> {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: String,
+    /// How numbers are written ([Preferences] NumberFormat): "system" (the
+    /// Windows user locale) or a locale name such as en_US, ru_RU.
+    pub number_format: String,
     pub ui_theme: UiTheme,
     pub debug_log: bool,
     /// Tab shown when a file is opened (the last one used).
@@ -424,6 +427,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             language: "eng".into(),
+            number_format: "system".into(),
             ui_theme: UiTheme::Tc,
             debug_log: false,
             tab: TAB_INFO,
@@ -474,6 +478,15 @@ impl Settings {
             get(sec, key).and_then(|v| v.parse::<i32>().ok()).filter(|v| (min..=max).contains(v))
         };
         let mut s = Settings::default();
+        if let Some(v) = get(SEC_PREFS, "NumberFormat") {
+            let v = v.trim();
+            // "system", or a locale name: letters, digits, _ and -.
+            if v.eq_ignore_ascii_case("system") {
+                s.number_format = "system".into();
+            } else if (2..=20).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                s.number_format = v.to_string();
+            }
+        }
         if let Some(code) = get(SEC_PREFS, "Language").and_then(|v| crate::i18n::valid_code(&v)) {
             s.language = code;
         }
@@ -667,6 +680,9 @@ impl Settings {
         if let Some(v) = int(SEC_COVERAGE, "BlockColumnWidth", crate::coverage::BLOCK_WIDTH_MIN as i32, crate::coverage::BLOCK_WIDTH_MAX as i32) {
             s.coverage.block_width = v as u32;
         }
+        if let Some(v) = int(SEC_COVERAGE, "SubblockColumnWidth", crate::coverage::BLOCK_WIDTH_MIN as i32, crate::coverage::BLOCK_WIDTH_MAX as i32) {
+            s.coverage.sub_width = v as u32;
+        }
         // Present but empty: no H3.
         s.glyph_count_text = raw(SEC_GLYPHS, "H3Text");
         s.glyph_show_reserved = int(SEC_GLYPHS, "ShowReserved", 0, 1) == Some(1);
@@ -777,7 +793,7 @@ mod tests {
         assert_eq!(s.specimen, SpecimenSettings::default(), "sample = defaults");
         assert_eq!(s.typetester, TypetesterSettings::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);
-        for key in ["UITheme", "Language", "Font", "FontSize", "DebugLog"] {
+        for key in ["UITheme", "Language", "NumberFormat", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");
         }
     }

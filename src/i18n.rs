@@ -93,6 +93,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Coverage", "SumHeadFont", "Font"),
     ("Coverage", "SumDbChars", "Database Characters:"),
     ("Coverage", "SumPuaChars", "Private Use Characters:"),
+    ("Coverage", "SumOfFontChars", "(%1 of font characters)"),
     ("Coverage", "SumFullBlocks", "Fully Covered Blocks:"),
     ("Coverage", "SumPartBlocks", "Partially Covered Blocks:"),
     ("Coverage", "ColStart", "Start"),

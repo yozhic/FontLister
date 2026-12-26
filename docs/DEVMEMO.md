@@ -687,3 +687,17 @@ Specimen: кнопка панели осей синяя; заголовок Vari
   - Панель инструментов: переключатель Unsupported blocks ([Cache] CoverageUnsupportedBlocks) — блоки, где у шрифта нет ни одного символа.
 
 Проверено: 91 тест (base64, шаг табуляции, CustomText в INI, Unsupported blocks); check x86_64/i686 без предупреждений; программная отрисовка: плашка (уголки), Unicode (сводка, Chars, %, панель с подсветкой и прокруткой, Figures, Unsupported blocks); Coverage TTF = OTF (harness cov). Не проверено: в TC на Windows (редактор Custom Text, кнопка Apply, табуляции, сохранение в INI).
+
+**27.12 — версия 0.7.2 (номер — по слову владельца).**
+
+Проверка владельца 0.7.0 (26.12): плашка, шрифт IDAutomation (открывается), Unsupported blocks, подсветка заголовка, оформление, Custom Text на месте — в порядке. Табуляция в редакторе — Ctrl+Tab (Tab забирает TC) — так и оставить.
+
+- [Preferences] NumberFormat: system (региональные настройки Windows) или имя локали (en_US, ru_RU, de_DE …): разделитель тысяч и десятичный знак — от Windows (GetLocaleInfoEx, LOCALE_STHOUSAND, LOCALE_SDECIMAL; «_» → «-»); неизвестная Windows локаль — «,» и «.»; обычный пробел заменяется неразрывным. Действует на числа Coverage (`coverage::grouped`, проценты с десятыми, speakers), подзаголовок Specimen (N glyphs) и H3 вкладки Glyphs («All Glyphs: 6,253» — раньше без разделителя). По умолчанию system.
+- Шрифты с cmap Windows Symbol (3,0): коды F020–F0FF теперь остаются (Private Use) и вдобавок читаются как 0020–00FF — у IDAutomationHC39M.ttf 127 Private Use Characters, как у OTF.
+- Coverage, Unicode, сводка: Private Use Characters — третья колонка под общим заголовком Font (строка 1 — вровень со строкой 1 второй колонки; не помещается — под второй); проценты Database Characters и Private Use Characters — от числа символов шрифта: «N (M% of font characters)».
+- Shift+щелчок по письменности или блоку — раскрыть или свернуть все (Hyperglot и Unicode; как станет та, по которой щёлкнули).
+- [Coverage] SubblockColumnWidth (% таблицы, 15–70, по умолчанию 25): ширина колонки Subblock; длинное имя — «…» и подсказка.
+- Панель блока: щелчок по любому месту панели снимает подсветку заголовка.
+- README: Ctrl+Tab в редакторе Custom Text, Shift+щелчок, снятие подсветки.
+
+Проверено: 91 тест; check x86_64/i686 без предупреждений; программная отрисовка (harness cov): IDAutomationHC39M TTF и OTF — 127 Private Use; сводка в три колонки (1300 px) и с третьей под второй (1000 px); Shift+щелчок — 2 915 поддиапазонов раскрыты, повторно — 0; Hyperglot — 790 языков; неразрывный пробел и запятая в числах; подсветка гаснет после щелчка по панели. Не проверено: в TC на Windows (NumberFormat из локали Windows).

@@ -211,6 +211,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
     let settings = store.load();
     crate::log::set_enabled(settings.debug_log);
     ini::load_language(&settings.language);
+    apply_number_format(&settings.number_format);
 
     // A file we cannot read goes back to Lister (other plugins, own viewer).
     let file = match font::load(path) {
@@ -711,6 +712,27 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
         }
         _ => false,
     }
+}
+
+/// [Preferences] NumberFormat: the thousands separator and the decimal sign
+/// of a locale from Windows ("system": the user's region settings). A
+/// locale Windows does not know: 1,234.5.
+fn apply_number_format(name: &str) {
+    use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL, LOCALE_STHOUSAND};
+    let locale = (!name.eq_ignore_ascii_case("system")).then(|| wide(&name.replace('_', "-")));
+    let ptr = locale.as_ref().map_or(std::ptr::null(), |l| l.as_ptr());
+    let get = |what: u32| {
+        let mut buf = [0u16; 8];
+        let n = unsafe { GetLocaleInfoEx(ptr, what, buf.as_mut_ptr(), buf.len() as i32) };
+        (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+    };
+    let (t, d) = match (get(LOCALE_STHOUSAND), get(LOCALE_SDECIMAL)) {
+        (Some(t), Some(d)) => (t, d),
+        _ => (",".to_string(), ".".to_string()),
+    };
+    // A plain space would break a number at the end of a line.
+    let t = if t == " " { "\u{a0}".to_string() } else { t };
+    crate::coverage::set_number_format(&t, &d);
 }
 
 fn resolve_dark(settings: &Settings, show_flags: i32) -> bool {
@@ -1543,7 +1565,8 @@ impl Viewer {
     }
 
     fn coverage_click(&mut self, x: i32, y: i32, double: bool) {
-        let action = self.cv.click(&mut self.settings.coverage, self.dpi, x, y, double);
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        let action = self.cv.click(&mut self.settings.coverage, self.dpi, x, y, double, shift);
         self.coverage_action(action);
     }
 

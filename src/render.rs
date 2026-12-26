@@ -135,8 +135,8 @@ impl Glyphs {
         let fp = face_ptr(&face);
         let num_glyphs = face.num_glyphs().max(0) as u32;
         // The Unicode map if there is one. Else a Windows symbol map (3,0),
-        // read as Windows reads it: codes 0020-00FF and F020-F0FF are the
-        // characters 0020-00FF; else a Mac Roman map (1,0), turned into
+        // read as Windows reads it: codes F020-F0FF (private use, kept) are
+        // also the characters 0020-00FF; else a Mac Roman map (1,0), turned into
         // Unicode; else the first map as it is (its own codes).
         let (mut unicode, mut symbol, mut mac) = (false, false, false);
         unsafe {
@@ -156,18 +156,20 @@ impl Glyphs {
             let mut code = ffi::FT_Get_First_Char(fp, &mut gid);
             while gid != 0 && cmap.len() < 0x110000 {
                 let c = code as u32;
-                let c = if symbol && (0xF000..=0xF0FF).contains(&c) {
-                    c - 0xF000
+                if symbol && (0xF000..=0xF0FF).contains(&c) {
+                    // Both: the private use code as the font has it, and the
+                    // character 00xx Windows reads it as.
+                    cmap.push((c, gid));
+                    cmap.push((c - 0xF000, gid));
                 } else if mac && c < 0x100 {
-                    crate::font::nfnt::mac_roman_char(c as u8) as u32
+                    cmap.push((crate::font::nfnt::mac_roman_char(c as u8) as u32, gid));
                 } else {
-                    c
-                };
-                cmap.push((c, gid));
+                    cmap.push((c, gid));
+                }
                 code = ffi::FT_Get_Next_Char(fp, code, &mut gid);
             }
         }
-        // A code twice (00xx and F0xx of a symbol map): the first glyph.
+        // A code twice (00xx of a symbol map, also from F0xx): the first glyph.
         cmap.sort_by_key(|&(c, _)| c);
         cmap.dedup_by_key(|e| e.0);
         let unicode = unicode || symbol || mac;

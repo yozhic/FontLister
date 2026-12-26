@@ -416,7 +416,8 @@ impl GlyphsView {
         if g.num_glyphs == 0 {
             return None;
         }
-        let n = g.num_glyphs.to_string();
+        // Thousands as [Preferences] NumberFormat says.
+        let n = crate::coverage::grouped(g.num_glyphs as u64);
         match &st.glyph_count_text {
             None => Some(trf("AllGlyphs", &[&n])),
             Some(t) if t.is_empty() => None,

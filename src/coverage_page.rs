@@ -21,17 +21,16 @@ use crate::shaping::FontShaper;
 use crate::unicode::ucd;
 use crate::widgets::{self, Segmented};
 
-/// The private use areas and the number of their code points.
+/// The private use areas.
 const PUA: [(u32, u32); 3] = [(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)];
-const PUA_TOTAL: usize = 6400 + 65534 + 65534;
 
 /// A share in percent: "37%", "2.5%", "<0.1%".
 fn share(n: usize, total: usize) -> String {
     let v = n as f64 * 100.0 / total.max(1) as f64;
     match v {
         _ if n == 0 => "0%".to_string(),
-        v if v < 0.1 => "<0.1%".to_string(),
-        v if v < 10.0 => format!("{v:.1}%"),
+        v if v < 0.1 => coverage::decimal_text("<0.1%"),
+        v if v < 10.0 => coverage::decimal_text(&format!("{v:.1}%")),
         v if v > 99.0 && n < total => "99%".to_string(),
         v => format!("{}%", v.round()),
     }
@@ -240,8 +239,10 @@ struct Geo {
     hyperglot: bool,
     /// A Unicode map: everything under the line works (Hyperglot or Unicode).
     listing: bool,
-    /// Unicode: the second column of the summary (label x, value x, first row).
+    /// Unicode: the second and third columns of the summary (label x, value
+    /// x, first row; the third under the head of the second).
     u_col2: (i32, i32, i32),
+    u_col3: (i32, i32, i32),
     ublock: UCols,
     usub: Cols,
     /// The space between a name and its bar.
@@ -313,8 +314,9 @@ pub struct CoverageView {
     uclosed: HashSet<u32>,
     /// Widths of block names (by block) and subblock names (block, subblock).
     uname_w: HashMap<(usize, usize), i32>,
-    /// Private use characters of the font.
+    /// Private use characters of the font; all its characters (code points).
     pua: usize,
+    font_chars: usize,
 }
 
 fn pad(dpi: i32) -> i32 {
@@ -366,6 +368,7 @@ impl Default for CoverageView {
             uclosed: HashSet::new(),
             uname_w: HashMap::new(),
             pua: 0,
+            font_chars: 0,
         }
     }
 }
@@ -388,6 +391,7 @@ impl CoverageView {
     pub fn set_font(&mut self, g: &Glyphs, st: &State) {
         self.no_map = !g.unicode;
         self.chars = Some(CharSet::new(g.cmap.iter().map(|c| c.0)));
+        self.font_chars = g.cmap.iter().filter(|c| c.0 < 0x110000).count();
         self.shaper = g.sfnt().and_then(|(data, index)| FontShaper::new(data.to_vec(), index));
         self.count(st);
     }
@@ -733,20 +737,28 @@ impl CoverageView {
             rect(x, mid - size / 2, x + size, mid - size / 2 + size)
         });
         let sum_bottom = row_y((col3_row + 3).max(3));
-        // Unicode: two columns of facts under their heads (Database, Font),
-        // the second on the right or below.
-        let (mut sum_value_x, mut sum_bottom, mut u_col2) = (sum_value_x, sum_bottom, (0, 0, 0));
+        // Unicode: columns of facts under their heads: Database; Font (two
+        // columns under one head); a column that does not fit goes below.
+        let (mut sum_value_x, mut sum_bottom, mut u_col2, mut u_col3) = (sum_value_x, sum_bottom, (0, 0, 0), (0, 0, 0));
         if unicode {
-            let rows = self.usummary_rows();
+            let (c1, c2, c3) = self.usummary_rows();
             let width_of = |font: HFONT, t: &str| with_font(dc, font, || text_width(dc, t));
             let lw = |col: &[(String, String, String)]| col.iter().map(|(l, _, _)| width_of(f.ui, l)).max().unwrap_or(0);
             let vw = |col: &[(String, String, String)]| col.iter().map(|(_, v, w)| width_of(f.ui, &format!("{v} {w}"))).max().unwrap_or(0);
-            sum_value_x = p + lw(&rows.0) + scale(24, dpi);
-            let col1_end = (sum_value_x + vw(&rows.0)).max(p + width_of(own.semi, &tr("SumHeadDatabase")));
-            let lx = col1_end + scale(40, dpi);
-            let (lw2, vw2) = (lw(&rows.1), vw(&rows.1));
-            u_col2 = if lx + lw2 + scale(24, dpi) + vw2 <= width - p { (lx, lx + lw2 + scale(24, dpi), 0) } else { (p, p + lw2.max(lw(&rows.0)) + scale(24, dpi), rows.0.len() as i32 + 1) };
-            sum_bottom = row_y((u_col2.2 + rows.1.len() as i32 + 1).max(rows.0.len() as i32 + 1));
+            let (gap, lgap) = (scale(40, dpi), scale(24, dpi));
+            sum_value_x = p + lw(&c1) + lgap;
+            let col1_end = (sum_value_x + vw(&c1)).max(p + width_of(own.semi, &tr("SumHeadDatabase")));
+            let n1 = c1.len() as i32 + 1;
+            let (w2, w3) = (lw(&c2) + lgap + vw(&c2), lw(&c3) + lgap + vw(&c3));
+            // Column 2 (and its head) beside column 1, or under it.
+            let x2 = if col1_end + gap + w2 <= width - p { col1_end + gap } else { p };
+            let row2 = if x2 == p { n1 } else { 0 };
+            u_col2 = (x2, x2 + lw(&c2) + lgap, row2);
+            // Column 3 beside column 2 (its first row level with that of 2), or under it.
+            let x3 = x2 + w2 + gap;
+            u_col3 = if x3 + w3 <= width - p { (x3, x3 + lw(&c3) + lgap, row2 + 1) } else { (x2, x2 + lw(&c3).max(lw(&c2)) + lgap, row2 + 1 + c2.len() as i32) };
+            let last = (u_col3.2 + c3.len() as i32).max(row2 + 1 + c2.len() as i32).max(n1);
+            sum_bottom = row_y(last);
         }
         let head_top = sum_bottom + scale(16, dpi);
         let head = rect(0, head_top, width, head_top + row_h + scale(2, dpi));
@@ -810,6 +822,7 @@ impl CoverageView {
             hyperglot,
             listing,
             u_col2,
+            u_col3,
             ublock: UCols::default(),
             usub: Cols::default(),
             gap: scale(8, dpi),
@@ -845,22 +858,20 @@ impl CoverageView {
             let name = start + start_w;
             let full = (right - p).max(1);
             let pct = with_font(dc, f.ui, || text_width(dc, "100%"));
-            // Chars: the widest "have/total" of the blocks and subblocks shown.
+            // Chars: the widest "have/total" of the blocks shown.
             let mut cw = with_font(dc, f.bold, || text_width(dc, &tr("ColChars"))) + scale(16, dpi);
-            let mut sw = with_font(dc, f.bold, || text_width(dc, &tr("ColSubblock"))) + scale(16, dpi);
             with_font(dc, f.ui, || {
                 for (r, _) in &self.ushown {
-                    for s in &r.subs {
-                        sw = sw.max(self.uname_w.get(&(r.block, s.sub)).copied().unwrap_or(0));
-                    }
                     cw = cw.max(text_width(dc, &format!("{}/{}", coverage::grouped(r.total as u64), coverage::grouped(r.total as u64))));
                 }
             });
             let percent_end = right - cw - cell;
             let name_end = (name + full * st.block_width as i32 / 100).min(percent_end - pct - scale(60, dpi)).max(name + scale(40, dpi));
             let ub = UCols { start, name, name_end, bar: name_end, bar_end: (percent_end - pct - scale(8, dpi)).max(name_end), percent_end, chars_end: right };
+            // The subblocks from the bar of their block; Subblock: a share of the
+            // table too ([Coverage] SubblockColumnWidth).
             let sname = ub.bar;
-            let sbar = sname + (sw + cell).min((right - sname) / 2);
+            let sbar = (sname + full * st.sub_width as i32 / 100).min(percent_end - pct - scale(60, dpi)).max(sname + scale(40, dpi));
             let sbar_end = (percent_end - pct - scale(8, dpi)).max(sbar);
             (ub, Cols { name: sname, bar: sbar, bar_end: sbar_end, percent_end, count_end: right })
         };
@@ -1253,7 +1264,15 @@ impl CoverageView {
         !matches!(self.hover, Hover::None | Hover::Cell(..) | Hover::Badge(_) | Hover::Shaping(_) | Hover::PanelBar | Hover::Warn)
     }
 
-    pub fn click(&mut self, st: &mut State, dpi: i32, x: i32, y: i32, double: bool) -> Action {
+    /// A click; `shift`: on a script or block, all of them open or close.
+    #[allow(clippy::too_many_arguments)]
+    pub fn click(&mut self, st: &mut State, dpi: i32, x: i32, y: i32, double: bool, shift: bool) -> Action {
+        // A click on the block panel puts out its lit heading.
+        if let (Some(pg), Some(p)) = (self.geo.and_then(|g| g.panel), &mut self.panel) {
+            if p.mark.is_some() && in_rect(&pg.frame, x, y) {
+                p.mark = None;
+            }
+        }
         match self.hover_at(dpi, x, y) {
             Hover::Flag(i) => {
                 st.flip(i);
@@ -1301,6 +1320,7 @@ impl CoverageView {
                 match self.rows.get(i) {
                     // The second click of a double click toggles back on purpose:
                     // a script row answers every click.
+                    Some(Row::Script(_) | Row::Block(_)) if shift => self.toggle_all(i),
                     Some(Row::Script(_) | Row::Block(_)) => self.activate(i),
                     Some(Row::Lang(..) | Row::Sub(..)) if double => self.activate(i),
                     _ => Action::None,
@@ -1315,6 +1335,37 @@ impl CoverageView {
             }
             Hover::Cell(..) | Hover::PanelBar | Hover::Warn | Hover::None => Action::None,
         }
+    }
+
+    /// Shift+click on a script or block: all of them as it would become.
+    fn toggle_all(&mut self, i: usize) -> Action {
+        let open = match self.rows.get(i) {
+            Some(&Row::Script(s)) => !self.is_open(s),
+            Some(&Row::Block(b)) => !self.u_is_open(b),
+            _ => return Action::None,
+        };
+        if self.unicode {
+            for (row, auto) in &self.ushown {
+                let start = blocks::db().blocks[row.block].start;
+                match (*auto, open) {
+                    (true, true) => self.uclosed.remove(&start),
+                    (true, false) => self.uclosed.insert(start),
+                    (false, true) => self.uopen.insert(start),
+                    (false, false) => self.uopen.remove(&start),
+                };
+            }
+        } else {
+            for (row, auto) in &self.shown {
+                match (*auto, open) {
+                    (true, true) => self.closed.remove(&row.name),
+                    (true, false) => self.closed.insert(row.name.clone()),
+                    (false, true) => self.open.insert(row.name.clone()),
+                    (false, false) => self.open.remove(&row.name),
+                };
+            }
+        }
+        self.make_rows();
+        Action::Relayout
     }
 
     /// Open a script or the panel of a language.
@@ -1455,7 +1506,7 @@ impl CoverageView {
             let d = blocks::db();
             let (full, part, _) = blocks::summary(&self.ureport);
             let mut out = format!(
-                "{title}\n{} {}\n{} {} {}\n{} {}\n{} {}\n{} {}\n\n",
+                "{title}\n{} {}\n{} {} {}\n{} {} {}\n{} {}\n{} {}\n",
                 tr("SumUnicodeVersion"),
                 d.short_version(),
                 tr("SumBlocksDb"),
@@ -1463,11 +1514,17 @@ impl CoverageView {
                 tr("SumBlocksExcluded"),
                 tr("SumCharsDb"),
                 coverage::grouped(d.chars as u64),
+                tr("SumCharsExcluded"),
                 tr("SumFullBlocks"),
                 full,
                 tr("SumPartBlocks"),
                 part
             );
+            let (_, font_col, pua_col) = self.usummary_rows();
+            for (l, v, w) in font_col.iter().skip(2).chain(&pua_col) {
+                out += &format!("{l} {v} {w}\n");
+            }
+            out.push('\n');
             for (i, (r, _)) in self.ushown.iter().enumerate() {
                 let b = &d.blocks[r.block];
                 out += &format!("{:04X}\t{}\t{}%\t{}/{}\n", b.start, b.name, r.percent(), r.have, r.total);
@@ -1585,11 +1642,12 @@ impl CoverageView {
     }
 
     /// Unicode: the facts of the summary, (label, value, words after it):
-    /// the database; the font.
+    /// the database; the font in two columns.
     #[allow(clippy::type_complexity)]
-    fn usummary_rows(&self) -> (Vec<(String, String, String)>, Vec<(String, String, String)>) {
+    fn usummary_rows(&self) -> (Vec<(String, String, String)>, Vec<(String, String, String)>, Vec<(String, String, String)>) {
         let d = blocks::db();
         let (full, part, have) = blocks::summary(&self.ureport);
+        let of_font = |n: usize| trf("SumOfFontChars", &[&share(n, self.font_chars)]);
         let db_col = vec![
             (tr("SumUnicodeVersion"), d.short_version(), String::new()),
             (tr("SumBlocksDb"), d.blocks.len().to_string(), tr("SumBlocksExcluded")),
@@ -1598,17 +1656,18 @@ impl CoverageView {
         let font_col = vec![
             (tr("SumFullBlocks"), full.to_string(), String::new()),
             (tr("SumPartBlocks"), part.to_string(), String::new()),
-            (tr("SumDbChars"), coverage::grouped(have as u64), format!("({})", share(have, d.chars))),
-            (tr("SumPuaChars"), coverage::grouped(self.pua as u64), format!("({})", share(self.pua, PUA_TOTAL))),
+            (tr("SumDbChars"), coverage::grouped(have as u64), of_font(have)),
         ];
-        (db_col, font_col)
+        let pua_col = vec![(tr("SumPuaChars"), coverage::grouped(self.pua as u64), of_font(self.pua))];
+        (db_col, font_col, pua_col)
     }
 
     /// Unicode: the heads of the columns (Database, Font) and their facts.
     fn paint_usummary(&self, dc: HDC, f: &PageFonts, own: &OwnFonts, pal: &Palette, dpi: i32, g: &Geo) {
         let p = pad(dpi);
-        let (db_col, font_col) = self.usummary_rows();
+        let (db_col, font_col, pua_col) = self.usummary_rows();
         let (lx, vx, row0) = g.u_col2;
+        let (lx3, vx3, row3) = g.u_col3;
         let flags = DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX;
         let asc = with_font(dc, f.ui, || gdi::ascent(dc));
         let semi_asc = with_font(dc, own.semi, || gdi::ascent(dc));
@@ -1621,7 +1680,12 @@ impl CoverageView {
                 draw_text(dc, &tr(key), &at(x, row, semi_asc), flags);
             });
         }
-        let cols = db_col.iter().enumerate().map(|(i, r)| (p, g.sum_value_x, 1 + i as i32, r)).chain(font_col.iter().enumerate().map(|(i, r)| (lx, vx, row0 + 1 + i as i32, r)));
+        let cols = db_col
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (p, g.sum_value_x, 1 + i as i32, r))
+            .chain(font_col.iter().enumerate().map(|(i, r)| (lx, vx, row0 + 1 + i as i32, r)))
+            .chain(pua_col.iter().enumerate().map(|(i, r)| (lx3, vx3, row3 + i as i32, r)));
         for (label_x, value_x, row, (label, value, words)) in cols {
             with_font(dc, f.ui, || {
                 gdi::text_color(dc, pal.dim);

@@ -316,6 +316,9 @@ pub struct State {
     /// width of the Block column, percent of the table ([Coverage] BlockColumnWidth).
     pub blocks: Sort,
     pub block_width: u32,
+    /// The width of the Subblock column, percent of the table ([Coverage]
+    /// SubblockColumnWidth).
+    pub sub_width: u32,
     /// Unicode: show the blocks the font has nothing of.
     pub unsupported_blocks: bool,
 }
@@ -330,6 +333,7 @@ impl Default for State {
             source: Source::Hyperglot,
             blocks: crate::blocks::default_sort(),
             block_width: BLOCK_WIDTH,
+            sub_width: SUB_WIDTH,
             unsupported_blocks: true,
         }
     }
@@ -340,6 +344,8 @@ impl Default for State {
 pub const BLOCK_WIDTH: u32 = 20;
 pub const BLOCK_WIDTH_MIN: u32 = 15;
 pub const BLOCK_WIDTH_MAX: u32 = 70;
+/// The width of the Subblock column (default; least and most as Block).
+pub const SUB_WIDTH: u32 = 25;
 
 /// The yes/no settings of the tab, by number (see `State::flag`).
 pub const FLAGS: usize = 9;
@@ -1081,13 +1087,35 @@ pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_langs: bo
 // ---------------------------------------------------------------------------
 // Numbers as text
 
-/// "150,000,000".
+/// The thousands separator and the decimal sign ([Preferences]
+/// NumberFormat, set by the window from Windows); empty: "," and ".".
+static NUMBER_FORMAT: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+
+pub fn set_number_format(thousands: &str, decimal: &str) {
+    if let Ok(mut f) = NUMBER_FORMAT.lock() {
+        *f = (thousands.to_string(), decimal.to_string());
+    }
+}
+
+fn number_format() -> (String, String) {
+    let (t, d) = NUMBER_FORMAT.lock().map(|f| f.clone()).unwrap_or_default();
+    (if t.is_empty() { ",".into() } else { t }, if d.is_empty() { ".".into() } else { d })
+}
+
+/// A number with decimals ("1.5") with the decimal sign of the number format.
+pub fn decimal_text(s: &str) -> String {
+    let (_, d) = number_format();
+    if d == "." { s.to_string() } else { s.replace('.', &d) }
+}
+
+/// "150,000,000" (the separator of the number format).
 pub fn grouped(n: u64) -> String {
+    let sep = number_format().0;
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
+            out.push_str(&sep);
         }
         out.push(c);
     }
@@ -1098,11 +1126,11 @@ pub fn grouped(n: u64) -> String {
 pub fn round_number(n: u64) -> String {
     let f = n as f64;
     if n >= 1_000_000_000 {
-        format!("{:.2} billion", f / 1e9)
+        decimal_text(&format!("{:.2} billion", f / 1e9))
     } else if n >= 10_000_000 {
         format!("{:.0} million", f / 1e6)
     } else if n >= 1_000_000 {
-        format!("{:.1} million", f / 1e6)
+        decimal_text(&format!("{:.1} million", f / 1e6))
     } else {
         grouped(n)
     }
