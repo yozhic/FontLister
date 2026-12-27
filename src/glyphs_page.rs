@@ -153,7 +153,7 @@ pub struct Geo {
     pub toc_list: RECT,
     /// Width of the scroll bar of the table area (when it is shown).
     pub sb_w: i32,
-    /// Cell Size slider on the left side of the toolbar, aligned with tables.
+    /// Cell Size slider on the right side of the toolbar, before the panel button.
     pub slider: RECT,
     /// Unicode Ranges and Not covered toggles on the right side (under the panel).
     pub ranges_switch: RECT,
@@ -192,21 +192,15 @@ pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32, header_h: i32, panel_
         (panel.bottom - toc_pad).max(info_bottom + toc_pad),
     );
 
-    // Bottom toolbar: Cell Size on the left (aligned with glyph tables at x = 20 px),
-    // Unicode Ranges and Not covered on the right under the preview panel.
-    let slider_r = (table_pad + scale(320, dpi)).min(panel.left - table_pad).max(table_pad + scale(80, dpi));
-    // Right before the panel button (open or closed).
+    // Bottom toolbar: Unicode Ranges and Not covered on the left (from the
+    // glyph tables edge at x = 20 px), Cell Size on the right before the
+    // panel button (open or closed).
     let (rw, cw) = (scale(138, dpi), scale(130, dpi));
-    let sw_left = (panel_btn.left - scale(16, dpi) - cw - scale(10, dpi) - rw).max(scale(8, dpi));
-    let ranges_switch = rect(sw_left, toolbar.top, sw_left + rw, toolbar.bottom);
-    let covered_switch = rect(
-        ranges_switch.right + scale(10, dpi),
-        toolbar.top,
-        (panel_btn.left - scale(8, dpi)).max(ranges_switch.right + scale(110, dpi)),
-        toolbar.bottom,
-    );
-    let slider_r = slider_r.min(ranges_switch.left - table_pad).max(table_pad + scale(80, dpi));
-    let slider = rect(table_pad, toolbar.top + scale(4, dpi), slider_r, toolbar.bottom - scale(4, dpi));
+    let ranges_switch = rect(table_pad, toolbar.top, table_pad + rw, toolbar.bottom);
+    let covered_switch = rect(ranges_switch.right + scale(10, dpi), toolbar.top, ranges_switch.right + scale(10, dpi) + cw, toolbar.bottom);
+    let slider_r = panel_btn.left - scale(16, dpi);
+    let slider_l = (slider_r - scale(320, dpi)).max(covered_switch.right + table_pad).min(slider_r - scale(80, dpi));
+    let slider = rect(slider_l, toolbar.top + scale(4, dpi), slider_r, toolbar.bottom - scale(4, dpi));
     let filter_h = scale(30, dpi).min(toc.bottom - toc.top);
     let toc_filter = rect(toc.left, toc.top, toc.right, toc.top + filter_h);
     let toc_list = rect(toc.left, toc_filter.bottom - 1, toc.right, toc.bottom.max(toc_filter.bottom - 1));
@@ -409,7 +403,7 @@ impl GlyphsView {
         // The fixed header: H1 with its margins (H3 on its line); the tables
         // scroll under the line below it, H2 margins counted from that line.
         let _ = title;
-        self.header_h = scale(8, dpi) + scale(hs[0].margin.0, dpi) + h_line(0) + scale(hs[0].margin.1, dpi);
+        self.header_h = scale(hs[0].margin.0, dpi) + h_line(0) + scale(hs[0].margin.1, dpi);
         let mut y = 0;
         for s in &mut sections {
             if s.title.is_empty() {
@@ -613,7 +607,7 @@ impl GlyphsView {
         fill(dc, &rect(head.left, head.bottom, head.right, head.bottom + 1), pal.line);
         let save = unsafe { SaveDC(dc) };
         unsafe { IntersectClipRect(dc, head.left, head.top, head.right, head.bottom) };
-        let y1 = head.top + scale(8, dpi) + scale(hs[0].margin.0, dpi);
+        let y1 = head.top + scale(hs[0].margin.0, dpi);
         let base1 = y1 + with_font(dc, fonts.h[0], || ascent(dc));
         let mut h1_right = area.right;
         if let Some(text) = self.count_text(st) {
@@ -775,7 +769,7 @@ impl GlyphsView {
         let tb = geo.toolbar;
         fill(dc, &tb, pal.bar);
         fill(dc, &rect(tb.left, tb.top, tb.right, tb.top + 1), pal.line);
-        // Cell Size on the left (aligned with glyph tables).
+        // Cell Size on the right, before the panel button.
         let s = geo.slider;
         let mid = (s.top + s.bottom) / 2;
         with_font(dc, fonts.small, || {
@@ -796,7 +790,7 @@ impl GlyphsView {
         let c = if self.hover == GHover::Slider || self.slider_drag { pal.accent } else { pal.dim };
         canvas.circle(knob as f32, ty as f32, kr, c, &clip);
         canvas.circle(knob as f32, ty as f32, kr - 1.5, pal.back, &clip);
-        // Unicode Ranges and Not covered on the right, under the preview panel.
+        // Unicode Ranges and Not covered on the left.
         self.switch(dc, canvas, pal, dpi, &geo.ranges_switch, st.glyph_ranges, true, &tr("UnicodeRanges"), self.hover == GHover::Ranges);
         self.switch(dc, canvas, pal, dpi, &geo.covered_switch, st.glyph_not_covered, st.glyph_ranges, &tr("NotCoveredSwitch"), self.hover == GHover::NotCovered);
         // The side panel button, as in Typetester.

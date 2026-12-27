@@ -184,8 +184,9 @@ fn read_ini(file: &Path) -> Option<IniFile> {
     Some(IniFile::parse(&inifile::decode(&bytes, &ansi_to_string)))
 }
 
-/// Change one key and save the file in UTF-8 (a missing file is created).
-fn write_string(file: &Path, section: &str, key: &str, value: &str) -> bool {
+/// Apply the changed keys and save the file once in UTF-8 (a missing file is
+/// created).
+fn write_strings(file: &Path, changes: &[(String, String, String)]) -> bool {
     let mut ini = if file_exists(file) {
         match read_ini(file) {
             Some(f) => f,
@@ -194,7 +195,9 @@ fn write_string(file: &Path, section: &str, key: &str, value: &str) -> bool {
     } else {
         IniFile::empty()
     };
-    ini.set(section, key, value);
+    for (section, key, value) in changes {
+        ini.set(section, key, value);
+    }
     match std::fs::write(file, ini.to_bytes()) {
         Ok(()) => true,
         Err(e) => {
@@ -209,6 +212,8 @@ pub struct Store {
     /// FontLister.ini files in read order; the write target is first.
     read: Vec<PathBuf>,
     target: Option<PathBuf>,
+    /// Changed keys kept in memory until `flush` (the window closes).
+    pending: Vec<(String, String, String)>,
 }
 
 impl Store {
@@ -218,7 +223,7 @@ impl Store {
         let side = wincmd.as_ref().and_then(|w| w.parent().map(|d| d.join(PLUGIN_INI_NAME)));
         create_from_sample(plugin.as_deref(), side.as_deref());
         let (read, target) = paths::plan(plugin, side, file_exists, file_writable);
-        Store { read, target }
+        Store { read, target, pending: Vec::new() }
     }
 
     /// Settings from FontLister.ini.
@@ -228,12 +233,25 @@ impl Store {
         Settings::from_lookup(|s, k| files.iter().find_map(|f| f.get_raw(s, k)))
     }
 
-    /// Write one key to the write target.
+    /// Remember one changed key; the file is written by `flush`.
     pub fn set(&mut self, section: &str, key: &str, value: &str) {
+        if self.target.is_none() {
+            return;
+        }
+        self.pending.retain(|(s, k, _)| !(s.eq_ignore_ascii_case(section) && k.eq_ignore_ascii_case(key)));
+        self.pending.push((section.to_string(), key.to_string(), value.to_string()));
+    }
+
+    /// Write all remembered keys to the write target in one go.
+    pub fn flush(&mut self) {
         let Some(f) = &self.target else { return };
-        // A new file (created by the first write) is read first from now on.
-        if write_string(f, section, key, value) && self.read.first() != Some(f) {
+        if self.pending.is_empty() {
+            return;
+        }
+        // A new file (created by the write) is read first from now on.
+        if write_strings(f, &self.pending) && self.read.first() != Some(f) {
             self.read.insert(0, f.clone());
         }
+        self.pending.clear();
     }
 }

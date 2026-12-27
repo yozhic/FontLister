@@ -735,8 +735,9 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
     if !doc.title.is_empty() {
         let (top, bottom) = mg(0);
         let h = heading_height(dc, ctx, 0, None, &doc.title, inner);
-        header_h = m.top + top + h + bottom;
-        blocks.push(blk(m.top + top - header_h - 1, h, 0, 0, 0, Kind::Title));
+        // As in Coverage: H1 margins from the tab bar, nothing more.
+        header_h = top + h + bottom;
+        blocks.push(blk(top - header_h - 1, h, 0, 0, 0, Kind::Title));
     }
     // The sections from the line under the header.
     let mut y = if header_h > 0 { 0 } else { m.top };

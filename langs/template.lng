@@ -437,12 +437,12 @@ VariableFont=Variable
 SpecimenSize=Specimen size
 ; Custom Text size
 CustomTextSize=Custom Text size
-; Choose the text of the row
-RowMenuTip=Choose the text of the row
-; Delete the row
-RowDeleteTip=Delete the row
-; Add a row
-RowAddTip=Add a row
+; Choose the pangram
+RowMenuTip=Choose the pangram
+; Delete the pangram
+RowDeleteTip=Delete the pangram
+; Add a pangram
+RowAddTip=Add a pangram
 ; Line %1 is not in config\%2
 RowMissing=Line %1 is not in config\%2
 ; Choose the text

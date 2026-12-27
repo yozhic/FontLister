@@ -183,6 +183,8 @@ pub struct SpecimenView {
     blocks: Vec<Block>,
     pub top: i32,
     height: i32,
+    /// Room under the page for the Custom Text editor and its Apply button.
+    pub extra: i32,
     geo: Option<Geo>,
     pub hover: Hover,
     /// The slider being dragged.
@@ -221,6 +223,7 @@ impl Default for SpecimenView {
             blocks: Vec::new(),
             top: 0,
             height: 0,
+            extra: 0,
             geo: None,
             hover: Hover::None,
             drag: None,
@@ -509,7 +512,7 @@ impl SpecimenView {
                 y += h + scale(10, dpi);
             }
         }
-        self.height = y + scale(16, dpi);
+        self.height = y + scale(16, dpi) + self.extra;
         self.blocks = blocks;
     }
 

@@ -442,7 +442,7 @@ impl Default for Settings {
             ui_font: String::new(),
             ui_font_size: 0,
             headings: [
-                HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
+                HeadingStyle::new(18.0, (8, 6), 0x1A1A1A, 0xE6E6E6),
                 HeadingStyle::new(11.0, (18, 8), 0x0067C0, 0x4CC2FF),
                 HeadingStyle::new(9.0, (10, 4), 0x1A1A1A, 0xE6E6E6),
             ],
@@ -450,7 +450,7 @@ impl Default for Settings {
             tables_layout: TablesLayout::Default,
             coverage_h1: HeadingStyle::new(18.0, (12, 10), 0x1A1A1A, 0xE6E6E6),
             glyph_headings: [
-                HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
+                HeadingStyle::new(18.0, (8, 6), 0x1A1A1A, 0xE6E6E6),
                 HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (6, 8), 0x1A1A1A, 0xE6E6E6) },
                 HeadingStyle { weight: 400, ..HeadingStyle::new(11.0, (0, 0), 0x5C5C5C, 0xA6A6A6) },
             ],

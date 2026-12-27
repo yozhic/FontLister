@@ -1158,14 +1158,16 @@ impl Viewer {
     fn update_scrollbar(&mut self) {
         self.update_toc_scrollbar();
         self.place_cov_edit();
-        self.place_custom_edit();
         let Some((r, content, top)) = self.scroll_view() else {
+            self.place_custom_edit();
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
         };
         let view_h = (r.bottom - r.top).max(0);
         let top = top.clamp(0, (content - view_h).max(0));
         self.set_top(top);
+        // After the page position is final: the editor follows Custom Text.
+        self.place_custom_edit();
         // Child windows draw over the page: hidden under the outline panel.
         let show = content > view_h && !self.outline_covers();
         unsafe {
@@ -1232,7 +1234,8 @@ impl Viewer {
     /// Esc: empties a filter field, leaves it, closes the language panel.
     /// false: nothing to do here, Lister closes as usual.
     fn on_escape(&mut self, focus: HWND) -> bool {
-        if !self.custom_edit.is_null() && focus == self.custom_edit {
+        // The open editor takes Esc even when the focus left it.
+        if !self.custom_edit.is_null() && (focus == self.custom_edit || self.tab == TAB_SPECIMEN) {
             self.end_custom_edit(false);
             return true;
         }
@@ -1367,6 +1370,20 @@ impl Viewer {
         }
         self.custom_edit = e;
         self.hide_tip();
+        // Room under the page for the editor, then the page scrolls so the
+        // editor and Apply are wholly visible.
+        self.layout_specimen();
+        if let Some((a, page)) = self.sv.custom_area().zip(self.sv.page_rect()) {
+            let (f, b) = self.custom_edit_geo(&a, &page);
+            let gap = scale(8, self.dpi);
+            let mut delta = (b.bottom + gap - page.bottom).max(0);
+            if f.top - delta < page.top {
+                delta = f.top - page.top - gap.min(f.top - page.top).max(0);
+            }
+            if delta != 0 {
+                self.scroll_to(self.sv.top + delta);
+            }
+        }
         self.place_custom_edit();
         unsafe {
             SetFocus(e);
@@ -1375,20 +1392,39 @@ impl Viewer {
         self.invalidate();
     }
 
-    /// The editor over Custom Text, at least six lines high, the Apply
-    /// button under its right end; hidden while not wholly on the page (or
-    /// on another tab).
+    /// The editor over Custom Text and the Apply button under its right end:
+    /// at least six lines high (less when the page is lower) and never higher
+    /// than the page has room for together with Apply.
+    fn custom_edit_geo(&self, a: &RECT, page: &RECT) -> (RECT, RECT) {
+        let dc = unsafe { GetDC(self.hwnd) };
+        let (lh, aw) = gdi::with_font(dc, self.fonts.ui, || (gdi::line_height(dc), text_width(dc, &tr("Apply"))));
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        let s8 = scale(8, self.dpi);
+        let (bw, bh) = ((aw + scale(32, self.dpi)).max(scale(80, self.dpi)), scale(28, self.dpi));
+        let want = (a.bottom - a.top).max(lh * 6 + s8);
+        let room = page.bottom - page.top - s8 - bh - s8;
+        let fh = want.min(room).max(lh * 2 + s8);
+        let frame = rect(a.left, a.top, a.right, a.top + fh);
+        let button = rect(frame.right - bw, frame.bottom + s8, frame.right, frame.bottom + s8 + bh);
+        (frame, button)
+    }
+
+    /// Room the editor needs under the Custom Text row (with the page end
+    /// padding of 10 + 16 px already there).
+    fn custom_edit_extra(&self) -> i32 {
+        let Some((a, page)) = self.sv.custom_area().zip(self.sv.page_rect()) else { return 0 };
+        let (_, b) = self.custom_edit_geo(&a, &page);
+        (b.bottom + scale(8, self.dpi) - (a.bottom + scale(26, self.dpi))).max(0)
+    }
+
+    /// The editor follows Custom Text; hidden while not wholly on the page
+    /// (or on another tab).
     fn place_custom_edit(&mut self) {
         if self.custom_edit.is_null() {
             return;
         }
         let place = (self.tab == TAB_SPECIMEN).then(|| self.sv.custom_area().zip(self.sv.page_rect())).flatten().and_then(|(a, page)| {
-            let dc = unsafe { GetDC(self.hwnd) };
-            let (lh, aw) = gdi::with_font(dc, self.fonts.ui, || (gdi::line_height(dc), text_width(dc, &tr("Apply"))));
-            unsafe { ReleaseDC(self.hwnd, dc) };
-            let frame = rect(a.left, a.top, a.right, a.top + (a.bottom - a.top).max(lh * 6 + scale(8, self.dpi)));
-            let (bw, bh) = ((aw + scale(32, self.dpi)).max(scale(80, self.dpi)), scale(28, self.dpi));
-            let button = rect(frame.right - bw, frame.bottom + scale(8, self.dpi), frame.right, frame.bottom + scale(8, self.dpi) + bh);
+            let (frame, button) = self.custom_edit_geo(&a, &page);
             (frame.top >= page.top && button.bottom <= page.bottom).then_some((frame, button))
         });
         unsafe {
@@ -1444,6 +1480,12 @@ impl Viewer {
         let dc = unsafe { GetDC(self.hwnd) };
         let st = self.settings.specimen.clone();
         self.sv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
+        // The open Custom Text editor needs room under the page.
+        let extra = if self.custom_edit.is_null() { 0 } else { self.custom_edit_extra() };
+        if extra != self.sv.extra {
+            self.sv.extra = extra;
+            self.sv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
+        }
         unsafe { ReleaseDC(self.hwnd, dc) };
         self.update_scrollbar();
         self.invalidate();
@@ -3421,6 +3463,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             if let Some(v) = viewer_of(hwnd) {
                 v.stop_flash();
                 v.save_settings();
+                // One write of FontLister.ini per window: all changes stay in
+                // memory until the window closes.
+                v.store.flush();
             }
             None
         }
