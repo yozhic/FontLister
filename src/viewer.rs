@@ -131,6 +131,8 @@ struct Viewer {
     /// Interface font face and height (pixels) for the Glyphs fonts.
     ui_face: String,
     ui_h: i32,
+    /// H1 of the Coverage tab ([Coverage] H1).
+    cov_h1: HFONT,
 }
 
 const TIMER_FLASH: usize = 1;
@@ -397,12 +399,14 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         hands: [std::ptr::null_mut(); 2],
         ui_face: String::new(),
         ui_h: 0,
+        cov_h1: std::ptr::null_mut(),
     });
     let p = Box::into_raw(v);
     unsafe { set_ptr(hwnd, p) };
     let v = unsafe { &mut *p };
     v.cv.animate = gdi::animations_on();
     v.op.animate = v.cv.animate;
+    v.gv.animate = v.cv.animate;
     v.sv.animate = v.cv.animate;
     v.tv.animate = v.cv.animate;
     v.op.zoom_default = v.settings.outline_zoom_default;
@@ -672,8 +676,9 @@ pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
         if matches_info(&info_page::block_text(&v.doc, &v.layout.blocks[i])) {
             v.found = Some(i);
             let b = &v.layout.blocks[i];
-            let view_h = v.page().bottom - v.page().top;
-            if b.y < v.top || b.y + b.h > v.top + view_h {
+            let view_h = v.page().bottom - v.info_top();
+            // The title is in the fixed header: always in sight.
+            if b.y >= 0 && (b.y < v.top || b.y + b.h > v.top + view_h) {
                 v.scroll_to(b.y - view_h / 3);
             }
             v.invalidate();
@@ -758,6 +763,8 @@ impl Viewer {
             let px = -((pt * self.dpi as f32 / 72.0).round() as i32).max(1);
             make_font(&st.face, px, st.weight, false)
         };
+        let ch = &self.settings.coverage_h1;
+        self.cov_h1 = make_font(&ch.face, -((ch.size * self.dpi as f32 / 72.0).round() as i32).max(1), ch.weight, false);
         self.fonts = Fonts {
             ui: make_font(&face, h, FW_NORMAL as i32, false),
             bold: make_font(&face, h, FW_SEMIBOLD as i32, false),
@@ -787,7 +794,7 @@ impl Viewer {
 
     fn delete_fonts(&mut self) {
         let f = &self.fonts;
-        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2]];
+        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2], self.cov_h1];
         for f in all {
             if !f.is_null() {
                 unsafe { DeleteObject(f) };
@@ -826,7 +833,7 @@ impl Viewer {
     fn scroll_view(&self) -> Option<(RECT, i32, i32)> {
         let c = self.client();
         match self.tab {
-            TAB_INFO => Some((rect(0, self.bar_h, c.right, (c.bottom - self.info_bar_h).max(self.bar_h)), self.layout.height, self.top)),
+            TAB_INFO => Some((rect(0, self.info_top(), c.right, (c.bottom - self.info_bar_h).max(self.info_top())), self.layout.height, self.top)),
             TAB_GLYPHS => Some((self.geo().area, self.gv.height, self.gv.top)),
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
@@ -840,7 +847,7 @@ impl Viewer {
     }
 
     fn geo(&self) -> glyphs_page::Geo {
-        glyphs_page::geo(&self.client(), self.bar_h, self.dpi, self.sb_width())
+        glyphs_page::geo(&self.client(), self.bar_h, self.dpi, self.sb_width(), self.gv.header_h, self.settings.glyph_panel)
     }
 
     /// The page area under the tab bar (without the scroll bar).
@@ -899,10 +906,11 @@ impl Viewer {
         }
         // Layout for the width without a scroll bar; if the page is taller
         // than the window, again for the width with the bar.
-        let page_h = c.bottom - self.bar_h - self.info_bar_h;
         let mut width = c.right;
         let lay = info_page::build(dc, &self.doc, &self.ctx(), width);
         self.layout = lay;
+        // Under the fixed header (known now).
+        let page_h = c.bottom - self.info_top() - self.info_bar_h;
         if self.layout.height > page_h {
             width = c.right - self.sb_width();
             let lay = info_page::build(dc, &self.doc, &self.ctx(), width);
@@ -975,7 +983,7 @@ impl Viewer {
         let view_h = (toc.bottom - toc.top - 2).max(0);
         let content = self.gv.toc_height;
         self.gv.toc_top = self.gv.toc_top.clamp(0, (content - view_h).max(0));
-        let show = content > view_h && view_h > 0 && toc.right - toc.left > self.sb_width() + 4 && !self.outline_covers();
+        let show = content > view_h && view_h > 0 && toc.right - toc.left > self.sb_width() + 4 && !self.outline_covers() && !self.gv.animating();
         unsafe {
             if show {
                 let w = self.sb_width();
@@ -1024,7 +1032,7 @@ impl Viewer {
             return;
         }
         let g = self.geo();
-        let show = self.tab == TAB_GLYPHS && self.settings.glyph_ranges && g.toc_filter.bottom - g.toc_filter.top >= scale(20, self.dpi) && !self.outline_covers();
+        let show = self.tab == TAB_GLYPHS && self.settings.glyph_ranges && g.toc_filter.bottom - g.toc_filter.top >= scale(20, self.dpi) && !self.outline_covers() && !self.gv.animating();
         unsafe {
             if show {
                 let r = glyphs_page::toc_edit_rect(&g, self.dpi, self.ui_h.abs());
@@ -1266,7 +1274,15 @@ impl Viewer {
     }
 
     fn page_fonts(&self) -> PageFonts {
-        PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, link: self.fonts.link, h1: self.fonts.h[0] }
+        let ch = &self.settings.coverage_h1;
+        PageFonts {
+            ui: self.fonts.ui,
+            bold: self.fonts.bold,
+            link: self.fonts.link,
+            h1: if self.cov_h1.is_null() { self.fonts.h[0] } else { self.cov_h1 },
+            h1_color: gdi::rgb(if self.dark { ch.dark } else { ch.light }),
+            h1_margin: ch.margin,
+        }
     }
 
     fn layout_coverage(&mut self) {
@@ -1588,7 +1604,7 @@ impl Viewer {
 
     /// The language panel opens or closes: redraw until it is done.
     fn start_anim(&mut self) {
-        if self.cv.animating() || self.op.animating() || self.sv.animating() || self.tv.animating() {
+        if self.cv.animating() || self.op.animating() || self.sv.animating() || self.tv.animating() || self.gv.animating() {
             unsafe { SetTimer(self.hwnd, TIMER_ANIM, 15, None) };
         }
     }
@@ -1664,6 +1680,8 @@ impl Viewer {
         let dc = unsafe { GetDC(self.hwnd) };
         let full = g.area.right - g.area.left;
         self.gv.build(dc, &self.settings, &self.doc.title, full, self.dpi);
+        // The header height is known after the first build.
+        let g = self.geo();
         if self.gv.height > g.area.bottom - g.area.top {
             self.gv.build(dc, &self.settings, &self.doc.title, full - self.sb_width(), self.dpi);
         }
@@ -1838,6 +1856,7 @@ impl Viewer {
             ("GlyphMetrics", old.glyph_metrics != s.glyph_metrics, b(s.glyph_metrics).to_string()),
             ("GlyphNodes", old.glyph_nodes != s.glyph_nodes, b(s.glyph_nodes).to_string()),
             ("GlyphFill", old.glyph_fill != s.glyph_fill, b(s.glyph_fill).to_string()),
+            ("GlyphPanel", old.glyph_panel != s.glyph_panel, b(s.glyph_panel).to_string()),
             ("OutlineZoom", (old.outline_zoom - s.outline_zoom).abs() > 1e-4, format!("{:.1}", s.outline_zoom * 100.0).trim_end_matches(".0").to_string()),
             ("InfoChecks", old.info_checks != s.info_checks, b(s.info_checks).to_string()),
             ("InfoTechSpecs", old.info_tech != s.info_tech, b(s.info_tech).to_string()),
@@ -1947,7 +1966,8 @@ impl Viewer {
                     };
                     let ctx = self.ctx();
                     let flash = self.flash_alpha();
-                    info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &page, self.top, hover, self.found, flash);
+                    let view = rect(page.left, self.info_top(), page.right, page.bottom.max(self.info_top()));
+                    info_page::paint(mem, &self.doc, &self.layout, &ctx, &self.pal, &view, self.top, hover, self.found, flash);
                 }
                 TAB_GLYPHS => {
                     let geo = self.geo();
@@ -1981,6 +2001,12 @@ impl Viewer {
             }
             RestoreDC(mem, save);
             if self.tab == TAB_INFO {
+                // The line of the fixed header to the right edge (over the scroll bar too).
+                if self.layout.header_h > 0 {
+                    let it = self.info_top();
+                    fill(mem, &rect(page.right, self.bar_h, c.right, it - 1), self.pal.back);
+                    fill(mem, &rect(0, it - 1, c.right, it), self.pal.line);
+                }
                 self.paint_info_bar(mem, canvas);
             }
             self.paint_notice(mem, canvas);
@@ -2059,8 +2085,16 @@ impl Viewer {
     // -- input --
 
     /// Page coordinates of a window point (y includes the scroll).
+    /// Info: the top of the scrolling content (under the fixed header with H1).
+    fn info_top(&self) -> i32 {
+        self.bar_h + if self.layout.header_h > 0 { self.layout.header_h + 1 } else { 0 }
+    }
+
+    /// Info: window y to page y; the header (the title) is above the
+    /// content, negative, and does not scroll.
     fn page_y(&self, y: i32) -> i32 {
-        y - self.bar_h + self.top
+        let top = self.info_top();
+        if y < top { y - top } else { y - top + self.top }
     }
 
     fn hover_at(&self, x: i32, y: i32) -> Hover {
@@ -2215,12 +2249,15 @@ impl Viewer {
         }
         if id == TIMER_ANIM {
             let was = self.op.animating();
+            let glyphs_was = self.gv.animating();
             let (a, b, c, d) = (self.cv.tick(), self.op.tick(), self.sv.tick(), self.tv.tick());
-            if !a && !b && !c && !d {
+            let e = self.gv.tick();
+            if !a && !b && !c && !d && !e {
                 unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
             }
-            // The outline panel closed: the scroll bars and the filter back.
-            if was && !b {
+            // The outline panel closed, the side panel slid in: the scroll
+            // bars and the filter fields back.
+            if (was && !b) || (glyphs_was && !e) {
                 self.update_scrollbar();
             }
             self.invalidate();
@@ -2376,6 +2413,16 @@ impl Viewer {
                 }
             }
             GHover::Toc(si) => self.go_to_section(si),
+            GHover::PanelBtn => {
+                let was = self.geo();
+                self.settings.glyph_panel = !self.settings.glyph_panel;
+                self.gv.slide_panel(self.settings.glyph_panel, &was);
+                self.gv.hover = GHover::None;
+                self.hide_tip();
+                self.layout_glyphs();
+                self.show_selected();
+                self.start_anim();
+            }
             GHover::TocClear => {
                 clear_text(self.toc_edit);
                 unsafe { SetFocus(self.toc_edit) };
@@ -2488,6 +2535,12 @@ impl Viewer {
                 }
             }
             if self.op.covers(x, y) {
+                return;
+            }
+            // A double click on the preview of the side panel: the outline
+            // panel of the glyph shown there.
+            if double && self.gv.sel.is_some() && in_rect(&self.geo().preview, x, y) {
+                self.open_outline();
                 return;
             }
             // A double click on a glyph opens the outline panel.
@@ -3328,7 +3381,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
                 || (v.tab == TAB_TYPETESTER && pt.y >= v.bar_h && v.tv.is_button())
                 || (v.tab == TAB_GLYPHS
-                    && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics));
+                    && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics | GHover::PanelBtn));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
             unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), cursor)) };
             Some(1)

@@ -129,6 +129,9 @@ pub struct SpecimenSettings {
     pub h2_back: [Option<u32>; 2],
     /// H2Border: a line under H2.
     pub h2_border: bool,
+    /// Space from the bottom of SH to the line of the fixed header, pixels
+    /// at 100 % ([Specimen] SHMarginBottom).
+    pub sh_margin_bottom: i32,
     /// Rows: lines of charmap.cfg and pangrams.cfg, from 0.
     pub charmap: Vec<usize>,
     pub pangrams: Vec<usize>,
@@ -159,6 +162,7 @@ impl Default for SpecimenSettings {
             h2: HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (18, 8), 0x1A1A1A, 0xE6E6E6) },
             h2_back: [None, None],
             h2_border: true,
+            sh_margin_bottom: 10,
             charmap: vec![0, 1, 2],
             pangrams: vec![0],
             custom: 0,
@@ -373,6 +377,8 @@ pub struct Settings {
     /// Glyphs tab headings: [0] H1 font name, [1] H2 table titles,
     /// [2] H3 number of glyphs (right of H1, on its baseline; margins unused).
     pub glyph_headings: [HeadingStyle; 3],
+    /// Coverage tab: H1, the font name ([Coverage] H1, H1Margin, H1…Color).
+    pub coverage_h1: HeadingStyle,
     /// H3Text: None = the built-in "All Glyphs: %1"; empty = no H3.
     pub glyph_count_text: Option<String>,
     /// With Not covered: unassigned code points (empty cells), control
@@ -386,6 +392,8 @@ pub struct Settings {
     pub glyph_not_covered: bool,
     pub glyph_cell: i32,
     pub glyph_metrics: bool,
+    /// The side panel of the Glyphs tab is open ([Cache] GlyphPanel).
+    pub glyph_panel: bool,
     /// The outline panel: nodes and handles shown ([Cache] GlyphNodes); the
     /// glyph colour, 0xRRGGBB, light and dark theme ([Glyphs]
     /// OutlineFillLightColor, OutlineFillDarkColor).
@@ -440,6 +448,7 @@ impl Default for Settings {
             ],
             fold_lines: 2,
             tables_layout: TablesLayout::Default,
+            coverage_h1: HeadingStyle::new(18.0, (12, 10), 0x1A1A1A, 0xE6E6E6),
             glyph_headings: [
                 HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
                 HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (6, 8), 0x1A1A1A, 0xE6E6E6) },
@@ -454,6 +463,7 @@ impl Default for Settings {
             glyph_cell: 36,
             glyph_metrics: true,
             glyph_nodes: true,
+            glyph_panel: true,
             outline_fill: OUTLINE_FILL,
             outline_zoom_default: OUTLINE_ZOOM,
             outline_zoom: OUTLINE_ZOOM,
@@ -519,6 +529,7 @@ impl Settings {
         };
         headings(SEC_INFO, &mut s.headings);
         headings(SEC_GLYPHS, &mut s.glyph_headings);
+        headings(SEC_COVERAGE, std::slice::from_mut(&mut s.coverage_h1));
         {
             let sp = &mut s.specimen;
             let mut hs = [sp.h1.clone(), sp.h2.clone()];
@@ -537,6 +548,9 @@ impl Settings {
             }
             if let Some(v) = int(SEC_SPECIMEN, "H2Border", 0, 1) {
                 sp.h2_border = v == 1;
+            }
+            if let Some(v) = int(SEC_SPECIMEN, "SHMarginBottom", 0, 200) {
+                sp.sh_margin_bottom = v;
             }
             if let Some(v) = get(SEC_SPECIMEN, "CharMap") {
                 sp.charmap = crate::specimen::with_min(crate::specimen::parse_rows(&v), crate::specimen::CHARMAP_MIN);
@@ -620,6 +634,9 @@ impl Settings {
         }
         if let Some(v) = flag("GlyphNodes") {
             s.glyph_nodes = v;
+        }
+        if let Some(v) = flag("GlyphPanel") {
+            s.glyph_panel = v;
         }
         if let Some(v) = flag("GlyphFill") {
             s.glyph_fill = v;

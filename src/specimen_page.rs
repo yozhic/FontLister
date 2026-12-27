@@ -130,8 +130,6 @@ struct Fonts {
 }
 
 enum Kind {
-    Title,
-    Sub,
     Heading(Section),
     /// Sample text: lines, size in pixels, line height and ascent.
     Row { section: Section, row: usize, lines: Vec<Line>, px: i32, line_h: i32, ascent: i32, note: Option<String> },
@@ -145,6 +143,10 @@ struct Block {
 
 #[derive(Clone)]
 struct Geo {
+    /// The fixed header (H1, SH; a line under it) and the tops of H1 and SH in it.
+    header: RECT,
+    title_y: i32,
+    sub_y: i32,
     /// The scrolling area.
     page: RECT,
     toolbar: RECT,
@@ -446,14 +448,20 @@ impl SpecimenView {
             sliders.extend(ag.sliders.iter().map(|&(a, r)| (Slider::Axis(a), r)));
         }
         let page_bottom = axes.as_ref().map_or(toolbar.top, |a| a.panel.top);
-        let page = rect(0, bar_h, client.right, page_bottom.max(bar_h));
+        // The fixed header: H1 (its margins), SH and SHMarginBottom, a line.
+        let lh = |font: HFONT| with_font(dc, font, || line_height(dc));
+        let title_y = bar_h + scale(12, dpi) + scale(st.h1.margin.0, dpi);
+        let sub_y = title_y + lh(h1) + scale(st.h1.margin.1, dpi);
+        let header_bottom = if self.sub.is_empty() { sub_y } else { sub_y + lh(sh) + scale(st.sh_margin_bottom, dpi) };
+        let header = rect(0, bar_h, client.right, header_bottom.min(page_bottom - 1).max(bar_h));
+        let page = rect(0, header.bottom + 1, client.right, page_bottom.max(header.bottom + 1));
         let view_h = page.bottom - page.top;
         let _ = small;
         for bar in [0, sb] {
             let right = client.right - bar - p;
             let bs = button_size(dpi);
             let buttons = right - 3 * bs;
-            let geo = Geo { page, toolbar, sliders: Vec::new(), axes_button, axes: axes.clone(), left: p, text_right: buttons - scale(12, dpi), buttons };
+            let geo = Geo { header, title_y, sub_y, page, toolbar, sliders: Vec::new(), axes_button, axes: axes.clone(), left: p, text_right: buttons - scale(12, dpi), buttons };
             self.build(dc, &geo, h1, sh, h2, dpi, st, client.right - bar - p);
             self.geo = Some(geo);
             if self.height <= view_h {
@@ -468,16 +476,10 @@ impl SpecimenView {
     #[allow(clippy::too_many_arguments)]
     fn build(&mut self, dc: HDC, g: &Geo, h1: HFONT, sh: HFONT, h2: HFONT, dpi: i32, st: &SpecimenSettings, full_right: i32) {
         let mut blocks = Vec::new();
-        let mut y = scale(12, dpi) + scale(st.h1.margin.0, dpi);
+        // H1 and SH are in the fixed header; the sections from its line.
+        let mut y = 0;
         let lh = |font: HFONT| with_font(dc, font, || line_height(dc));
-        let h = lh(h1);
-        blocks.push(Block { y, h, kind: Kind::Title });
-        y += h + scale(st.h1.margin.1, dpi);
-        if !self.sub.is_empty() {
-            let h = lh(sh);
-            blocks.push(Block { y, h, kind: Kind::Sub });
-            y += h;
-        }
+        let _ = (h1, sh);
         let mut sections = vec![Section::CharMap, Section::Pangrams];
         if self.custom_text(st).is_some() {
             sections.push(Section::Custom);
@@ -806,6 +808,21 @@ impl SpecimenView {
         let (h1, sh, h2, h2_small, small) = (f.h1, f.sh, f.h2, f.h2_small, f.small);
         let color = |h: &HeadingStyle| gdi::rgb(if dark { h.dark } else { h.light });
         let p = pad(dpi);
+        // The fixed header: H1, SH, the line under it.
+        let hd = g.header;
+        fill(dc, &rect(0, hd.bottom, client.right, hd.bottom + 1), pal.line);
+        gdi::clip(dc, &hd);
+        with_font(dc, h1, || {
+            gdi::text_color(dc, color(&st.h1));
+            draw_text(dc, &self.title, &rect(p, g.title_y, client.right - p, g.title_y + line_height(dc)), gdi::LINE);
+        });
+        if !self.sub.is_empty() {
+            with_font(dc, sh, || {
+                gdi::text_color(dc, color(&st.sh));
+                draw_text(dc, &self.sub, &rect(p, g.sub_y, client.right - p, g.sub_y + line_height(dc)), gdi::LINE);
+            });
+        }
+        gdi::unclip(dc);
         gdi::clip(dc, &g.page);
         let off = g.page.top - self.top;
         let mut jobs: Vec<(i32, i32, i32, &Line)> = Vec::new();
@@ -817,14 +834,6 @@ impl SpecimenView {
             }
             let r = rect(p, t, client.right - p, t + b.h);
             match &b.kind {
-                Kind::Title => with_font(dc, h1, || {
-                    gdi::text_color(dc, color(&st.h1));
-                    draw_text(dc, &self.title, &r, gdi::LINE);
-                }),
-                Kind::Sub => with_font(dc, sh, || {
-                    gdi::text_color(dc, color(&st.sh));
-                    draw_text(dc, &self.sub, &r, gdi::LINE);
-                }),
                 Kind::Heading(s) => {
                     if let Some(back) = st.h2_back[dark as usize] {
                         fill(dc, &rect(0, t, client.right, t + b.h), gdi::rgb(back));

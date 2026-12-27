@@ -129,8 +129,12 @@ The plugin comes in a 32-bit build (`FontLister.wlx`) and a 64-bit build (`FontL
         <td>Move the selection in the table.</td>
     </tr>
     <tr>
-        <td><kbd>Enter</kbd>, double click on a glyph</td>
+        <td><kbd>Enter</kbd>, double click on a glyph or on the preview of the side panel</td>
         <td>Open the glyph panel.</td>
+    </tr>
+    <tr>
+        <td>The panel button at the right of the tool bar</td>
+        <td>Show / hide the side panel.</td>
     </tr>
     <tr>
         <td><kbd>Ctrl</kbd>+wheel</td>

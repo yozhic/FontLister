@@ -114,8 +114,11 @@ pub struct PageFonts {
     pub bold: HFONT,
     /// Underlined: web addresses.
     pub link: HFONT,
-    /// Font name.
+    /// Font name ([Coverage] H1), its colour (COLORREF) and margins
+    /// (pixels at 100 %: above it, from it to the line).
     pub h1: HFONT,
+    pub h1_color: u32,
+    pub h1_margin: (i32, i32),
 }
 
 /// Fonts of the tab itself.
@@ -656,10 +659,10 @@ impl CoverageView {
 
         // The font name and the source buttons on its right.
         let h1 = with_font(dc, f.h1, || line_height(dc));
-        let title_top = bar_h + scale(12, dpi);
+        let title_top = bar_h + scale(f.h1_margin.0, dpi);
         let source = widgets::segmented_at(dc, f.ui, dpi, [&tr("SourceHyperglot"), &tr("SourceUnicode")], width - p, title_top + h1 / 2);
         let title = rect(p, title_top, (source.frame.left - scale(16, dpi)).max(p), title_top + h1);
-        let line_y = title.bottom.max(source.frame.bottom) + scale(10, dpi);
+        let line_y = title.bottom.max(source.frame.bottom) + scale(f.h1_margin.1, dpi);
         let hyperglot = st.source == Source::Hyperglot && !self.no_map;
         let listing = !self.no_map;
         let unicode = st.source == Source::Unicode && listing;
@@ -1339,6 +1342,9 @@ impl CoverageView {
 
     /// Shift+click on a script or block: all of them as it would become.
     fn toggle_all(&mut self, i: usize) -> Action {
+        let clicked = self.rows.get(i).copied();
+        let row_h = self.geo.map_or(1, |g| g.row_h).max(1);
+        let screen = i as i32 * row_h - self.top;
         let open = match self.rows.get(i) {
             Some(&Row::Script(s)) => !self.is_open(s),
             Some(&Row::Block(b)) => !self.u_is_open(b),
@@ -1365,6 +1371,12 @@ impl CoverageView {
             }
         }
         self.make_rows();
+        // The row clicked stays where it was on the screen (the viewer keeps
+        // the scroll offset within the list).
+        if let Some(j) = clicked.and_then(|c| self.rows.iter().position(|r| *r == c)) {
+            self.top = (j as i32 * row_h - screen).max(0);
+            self.sel = clicked;
+        }
         Action::Relayout
     }
 
@@ -1567,7 +1579,7 @@ impl CoverageView {
         let (Some(g), Some(own)) = (&self.geo, &self.fonts) else { return };
         let p = pad(dpi);
         with_font(dc, f.h1, || {
-            gdi::text_color(dc, pal.text);
+            gdi::text_color(dc, f.h1_color);
             draw_text(dc, title, &g.title, gdi::LINE);
         });
         let chosen = if st.source == Source::Hyperglot { 0 } else { 1 };

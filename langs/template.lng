@@ -183,8 +183,8 @@ SumHeadFont=Font
 SumDbChars=Database Characters:
 ; Private Use Characters:
 SumPuaChars=Private Use Characters:
-; (%1 of font characters)
-SumOfFontChars=(%1 of font characters)
+; (%1 of font chars)
+SumOfFontChars=(%1 of font chars)
 ; Fully Covered Blocks:
 SumFullBlocks=Fully Covered Blocks:
 ; Partially Covered Blocks:

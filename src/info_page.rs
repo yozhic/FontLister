@@ -119,7 +119,12 @@ pub struct Block {
 #[derive(Default)]
 pub struct Layout {
     pub width: i32,
+    /// Height of the scrolling content (under the header).
     pub height: i32,
+    /// Height of the fixed header with H1 (0: no title); the line under it
+    /// is one pixel more. The title block has negative page y (above the
+    /// content, not scrolled).
+    pub header_h: i32,
     pub blocks: Vec<Block>,
 }
 
@@ -725,15 +730,16 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
     let fold_h = line_h * ctx.fold_lines.max(1);
     let tile_gap = scale(24, ctx.dpi);
     let mut blocks = Vec::new();
-    let mut y = m.top;
-
+    let mut header_h = 0;
+    // H1 in the fixed header: its block above the content (negative y).
     if !doc.title.is_empty() {
         let (top, bottom) = mg(0);
-        y += top;
         let h = heading_height(dc, ctx, 0, None, &doc.title, inner);
-        blocks.push(blk(y, h, 0, 0, 0, Kind::Title));
-        y += h + bottom;
+        header_h = m.top + top + h + bottom;
+        blocks.push(blk(m.top + top - header_h - 1, h, 0, 0, 0, Kind::Title));
     }
+    // The sections from the line under the header.
+    let mut y = if header_h > 0 { 0 } else { m.top };
 
     // Every section but Tech Specs: one value column (they read as one list).
     let listed = |i: usize| doc.sections[i].kind != SecKind::TechSpecs;
@@ -853,7 +859,7 @@ pub fn build(dc: HDC, doc: &InfoDoc, ctx: &Ctx, width: i32) -> Layout {
             }
         }
     }
-    Layout { width, height: y + m.top, blocks }
+    Layout { width, height: y + m.top, header_h, blocks }
 }
 
 /// A long grid of short rows in parts side by side, as many as fit (1–4).
@@ -1114,7 +1120,8 @@ pub fn paint(
     unsafe { SetBkMode(dc, TRANSPARENT as _) };
     for (bi, b) in lay.blocks.iter().enumerate() {
         let y = b.y + dy;
-        if y + b.h < view.top || y > view.bottom {
+        // The title: in the fixed header, below.
+        if y + b.h < view.top || y > view.bottom || (matches!(b.kind, Kind::Title) && lay.header_h > 0) {
             continue;
         }
         if found == Some(bi) {
@@ -1290,6 +1297,19 @@ pub fn paint(
                     paint_button(dc, r, false, btn_hover, pal, pal.back, ctx.dpi);
                 }
             }
+        }
+    }
+    // The fixed header over the content: H1 and a line under it.
+    if lay.header_h > 0 {
+        let hd = rect(0, view.top - 1 - lay.header_h, view.right, view.top - 1);
+        fill(dc, &hd, pal.back);
+        fill(dc, &rect(0, view.top - 1, view.right, view.top), pal.line);
+        if let Some((bi, b)) = lay.blocks.iter().enumerate().find(|(_, b)| matches!(b.kind, Kind::Title)) {
+            let y = view.top + b.y;
+            if found == Some(bi) {
+                fill(dc, &rect(m.pad / 2, y - 1, width - m.pad / 2, y + b.h + 1), pal.found);
+            }
+            paint_heading(dc, ctx, pal, 0, None, &doc.title, &rect(m.pad, y, width - m.pad_r, y + b.h));
         }
     }
 }

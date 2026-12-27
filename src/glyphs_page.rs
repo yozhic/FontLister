@@ -62,6 +62,8 @@ pub enum GHover {
     Toc(usize),
     /// The clear button of the TOC filter.
     TocClear,
+    /// The button of the side panel (tool bar, right).
+    PanelBtn,
 }
 
 pub struct GFonts {
@@ -106,10 +108,34 @@ pub struct GlyphsView {
     pub fonts: Option<GFonts>,
     /// Built for this face index of the file.
     pub face: usize,
+    /// Height of the fixed header (H1 and H3 with the margins of H1), set by
+    /// `build`; the line under it is one pixel more.
+    pub header_h: i32,
+    /// The side panel slides in and out (the Windows setting of animation).
+    pub animate: bool,
+    slide: Option<Slide>,
 }
 
+/// The side panel slides in when it opens and out when it closes; closing,
+/// it is drawn where it was.
+struct Slide {
+    opening: bool,
+    start: std::time::Instant,
+    closing: Option<Geo>,
+}
+
+const SLIDE_OPEN_MS: f32 = 180.0;
+const SLIDE_CLOSE_MS: f32 = 140.0;
+
 /// Areas of the tab in window coordinates.
+#[derive(Clone, Copy)]
 pub struct Geo {
+    /// The fixed header over the tables (H1, H3), the line under it below.
+    pub header: RECT,
+    /// The side panel is open (else its places are empty).
+    pub panel_open: bool,
+    /// The button of the side panel at the right of the tool bar.
+    pub panel_btn: RECT,
     /// Tables (scrolls; the scroll bar is at its right edge).
     pub area: RECT,
     pub panel: RECT,
@@ -134,12 +160,19 @@ pub struct Geo {
     pub covered_switch: RECT,
 }
 
-pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32) -> Geo {
+/// Places of the tab: `header_h` = height of the fixed header (`GlyphsView::header_h`),
+/// `panel_open` = the side panel shows.
+pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32, header_h: i32, panel_open: bool) -> Geo {
     let th = scale(44, dpi);
-    let pw = scale(280, dpi).min((client.right / 3).max(scale(180, dpi)));
+    let pw = if panel_open { scale(280, dpi).min((client.right / 3).max(scale(180, dpi))) } else { 0 };
     let toolbar = rect(0, client.bottom - th, client.right, client.bottom);
     let panel = rect((client.right - pw).max(0), bar_h, client.right, toolbar.top);
-    let area = rect(0, bar_h, panel.left, toolbar.top);
+    // The header over the tables (the open panel limits it on the right).
+    let header = rect(0, bar_h, panel.left, (bar_h + header_h).min(toolbar.top));
+    let area_top = if header_h > 0 { header.bottom + 1 } else { bar_h };
+    let area = rect(0, area_top.min(toolbar.top), panel.left, toolbar.top);
+    let bs = scale(28, dpi);
+    let panel_btn = rect(client.right - scale(14, dpi) - bs, toolbar.top + (th - bs) / 2, client.right - scale(14, dpi), toolbar.top + (th - bs) / 2 + bs);
     let pad = scale(14, dpi);
     let table_pad = scale(20, dpi);
     let box_h = (pw * 4 / 5).max(scale(120, dpi));
@@ -162,19 +195,35 @@ pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32) -> Geo {
     // Bottom toolbar: Cell Size on the left (aligned with glyph tables at x = 20 px),
     // Unicode Ranges and Not covered on the right under the preview panel.
     let slider_r = (table_pad + scale(320, dpi)).min(panel.left - table_pad).max(table_pad + scale(80, dpi));
-    let slider = rect(table_pad, toolbar.top + scale(4, dpi), slider_r, toolbar.bottom - scale(4, dpi));
-    let sw_left = panel.left + scale(8, dpi);
-    let ranges_switch = rect(sw_left, toolbar.top, sw_left + scale(138, dpi), toolbar.bottom);
+    // Right before the panel button (open or closed).
+    let (rw, cw) = (scale(138, dpi), scale(130, dpi));
+    let sw_left = (panel_btn.left - scale(16, dpi) - cw - scale(10, dpi) - rw).max(scale(8, dpi));
+    let ranges_switch = rect(sw_left, toolbar.top, sw_left + rw, toolbar.bottom);
     let covered_switch = rect(
         ranges_switch.right + scale(10, dpi),
         toolbar.top,
-        (panel.right - scale(4, dpi)).max(ranges_switch.right + scale(110, dpi)),
+        (panel_btn.left - scale(8, dpi)).max(ranges_switch.right + scale(110, dpi)),
         toolbar.bottom,
     );
+    let slider_r = slider_r.min(ranges_switch.left - table_pad).max(table_pad + scale(80, dpi));
+    let slider = rect(table_pad, toolbar.top + scale(4, dpi), slider_r, toolbar.bottom - scale(4, dpi));
     let filter_h = scale(30, dpi).min(toc.bottom - toc.top);
     let toc_filter = rect(toc.left, toc.top, toc.right, toc.top + filter_h);
     let toc_list = rect(toc.left, toc_filter.bottom - 1, toc.right, toc.bottom.max(toc_filter.bottom - 1));
-    Geo { area, panel, toolbar, metrics_switch, preview, info_bottom, toc, toc_filter, toc_list, sb_w, slider, ranges_switch, covered_switch }
+    let mut g = Geo { header, panel_open, panel_btn, area, panel, toolbar, metrics_switch, preview, info_bottom, toc, toc_filter, toc_list, sb_w, slider, ranges_switch, covered_switch };
+    if !panel_open {
+        // No panel: none of its places takes the mouse.
+        let none = rect(0, 0, 0, 0);
+        (g.metrics_switch, g.preview, g.toc, g.toc_filter, g.toc_list) = (none, none, none, none, none);
+        g.info_bottom = 0;
+    }
+    g
+}
+
+/// The places of the side panel moved right by `dx` (sliding).
+fn slid(g: &Geo, dx: i32) -> Geo {
+    let m = |r: RECT| rect(r.left + dx, r.top, r.right + dx, r.bottom);
+    Geo { panel: m(g.panel), metrics_switch: m(g.metrics_switch), preview: m(g.preview), toc: m(g.toc), toc_filter: m(g.toc_filter), toc_list: m(g.toc_list), ..*g }
 }
 
 /// Cell size in pixels: (width, glyph area height, plaque height).
@@ -216,7 +265,33 @@ impl GlyphsView {
             metrics_w: 0,
             fonts: None,
             face,
+            header_h: 0,
+            animate: false,
+            slide: None,
         }
+    }
+
+    /// The side panel opens or closes ([Cache] GlyphPanel): it slides.
+    pub fn slide_panel(&mut self, opening: bool, was: &Geo) {
+        self.slide = self.animate.then(|| Slide { opening, start: std::time::Instant::now(), closing: (!opening).then_some(*was) });
+    }
+
+    pub fn animating(&self) -> bool {
+        self.slide.is_some()
+    }
+
+    /// Next frame of the slide; false when it is over.
+    pub fn tick(&mut self) -> bool {
+        if self.slide_progress().is_none_or(|(_, t)| t >= 1.0) {
+            self.slide = None;
+        }
+        self.slide.is_some()
+    }
+
+    fn slide_progress(&self) -> Option<(bool, f32)> {
+        let s = self.slide.as_ref()?;
+        let ms = s.start.elapsed().as_secs_f32() * 1000.0;
+        Some((s.opening, (ms / if s.opening { SLIDE_OPEN_MS } else { SLIDE_CLOSE_MS }).clamp(0.0, 1.0)))
     }
 
     pub fn delete_fonts(&mut self) {
@@ -331,23 +406,23 @@ impl GlyphsView {
         self.cols = ((width - 2 * pad) / cw).max(1);
         let h_line = |i: usize| with_font(dc, fonts.h[i], || gdi::line_height(dc));
         let hs = &st.glyph_headings;
-        let mut y = scale(8, dpi) + scale(hs[0].margin.0, dpi);
+        // The fixed header: H1 with its margins (H3 on its line); the tables
+        // scroll under the line below it, H2 margins counted from that line.
         let _ = title;
-        y += h_line(0) + scale(hs[0].margin.1, dpi);
-        // Margins collapse: between H1 and the first H2 the larger one wins.
-        let mut after_h1 = true;
+        self.header_h = scale(8, dpi) + scale(hs[0].margin.0, dpi) + h_line(0) + scale(hs[0].margin.1, dpi);
+        let mut y = 0;
         for s in &mut sections {
             if s.title.is_empty() {
-                // Unicode Ranges off: the table right under H1.
+                // Unicode Ranges off: one table right under the line.
+                y += scale(12, dpi);
                 s.y_title = y;
                 s.y_cells = y;
             } else {
-                y += if after_h1 { (scale(hs[1].margin.0, dpi) - scale(hs[0].margin.1, dpi)).max(0) } else { scale(hs[1].margin.0, dpi) };
+                y += scale(hs[1].margin.0, dpi);
                 s.y_title = y;
                 y += h_line(1) + scale(hs[1].margin.1, dpi);
                 s.y_cells = y;
             }
-            after_h1 = false;
             let rows = (s.cells.len() as i32 + self.cols - 1) / self.cols;
             y += rows * (gh + ph) + scale(8, dpi);
         }
@@ -532,11 +607,13 @@ impl GlyphsView {
         let (_, gh, ph) = cell_dims(st, dpi, plaque);
         let hs = &st.glyph_headings;
 
+        // The fixed header: H1, and H3 (number of glyphs) on its baseline at
+        // the right edge, 22 px left of the scroll bar; a line under it.
+        let head = geo.header;
+        fill(dc, &rect(head.left, head.bottom, head.right, head.bottom + 1), pal.line);
         let save = unsafe { SaveDC(dc) };
-        unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
-        // H1, and H3 (number of glyphs) on its baseline at the right edge,
-        // 22 px left of the scroll bar.
-        let y1 = scale(8, dpi) + scale(hs[0].margin.0, dpi) + dy;
+        unsafe { IntersectClipRect(dc, head.left, head.top, head.right, head.bottom) };
+        let y1 = head.top + scale(8, dpi) + scale(hs[0].margin.0, dpi);
         let base1 = y1 + with_font(dc, fonts.h[0], || ascent(dc));
         let mut h1_right = area.right;
         if let Some(text) = self.count_text(st) {
@@ -552,16 +629,19 @@ impl GlyphsView {
         }
         unsafe {
             SaveDC(dc);
-            IntersectClipRect(dc, area.left, area.top, h1_right, area.bottom);
+            IntersectClipRect(dc, head.left, head.top, h1_right, head.bottom);
             SetTextColor(dc, colors[0]);
         }
         heading_text(dc, fonts.h[0], fonts.h_small[0], hs[0].variant, pad, base1, title);
         unsafe { RestoreDC(dc, -1) };
+        unsafe { RestoreDC(dc, save) };
+        let save = unsafe { SaveDC(dc) };
+        unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
 
         if let Some(msg) = self.glyphs.as_ref().and_then(|g| g.no_images.clone()) {
             with_font(dc, fonts.ui, || {
                 unsafe { SetTextColor(dc, pal.dim) };
-                draw_text(dc, &msg, &rect(pad, base1 + scale(24, dpi), area.right - pad, area.bottom), gdi::WRAP);
+                draw_text(dc, &msg, &rect(pad, area.top + scale(16, dpi), area.right - pad, area.bottom), gdi::WRAP);
             });
         }
         let sel_cell = self.sel.and_then(|s| self.find_cell(s));
@@ -664,7 +744,24 @@ impl GlyphsView {
             }
         }
         unsafe { RestoreDC(dc, save) };
-        self.paint_panel(dc, canvas, st, pal, dpi, geo, toc_sb_w);
+        // The side panel: open, sliding in from the right, or sliding out.
+        let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+        match self.slide_progress() {
+            Some((true, t)) if geo.panel_open => {
+                let pr = geo.panel;
+                let dx = ((1.0 - ease(t)) * (pr.right - pr.left) as f32) as i32;
+                fill(dc, &rect(pr.left, pr.top, pr.left + dx, pr.bottom), pal.back);
+                self.paint_panel(dc, canvas, st, pal, dpi, &slid(geo, dx), toc_sb_w);
+            }
+            Some((false, t)) => {
+                if let Some(old) = self.slide.as_ref().and_then(|s| s.closing) {
+                    let w = old.panel.right - old.panel.left;
+                    self.paint_panel(dc, canvas, st, pal, dpi, &slid(&old, (ease(t) * w as f32) as i32), toc_sb_w);
+                }
+            }
+            _ if geo.panel_open => self.paint_panel(dc, canvas, st, pal, dpi, geo, toc_sb_w),
+            _ => {}
+        }
         self.paint_toolbar(dc, canvas, st, pal, dpi, geo);
     }
 
@@ -702,6 +799,14 @@ impl GlyphsView {
         // Unicode Ranges and Not covered on the right, under the preview panel.
         self.switch(dc, canvas, pal, dpi, &geo.ranges_switch, st.glyph_ranges, true, &tr("UnicodeRanges"), self.hover == GHover::Ranges);
         self.switch(dc, canvas, pal, dpi, &geo.covered_switch, st.glyph_not_covered, st.glyph_ranges, &tr("NotCoveredSwitch"), self.hover == GHover::NotCovered);
+        // The side panel button, as in Typetester.
+        let hot = self.hover == GHover::PanelBtn;
+        if hot {
+            fill(dc, &geo.panel_btn, pal.hover);
+        }
+        unsafe { GdiFlush() };
+        let icon = if geo.panel_open { icons::PANEL_RIGHT_CLOSE } else { icons::PANEL_RIGHT_OPEN };
+        crate::widgets::icon(canvas, icon, &geo.panel_btn, scale(16, dpi), if hot || geo.panel_open { pal.text } else { pal.dim }, &tb);
     }
 
     fn paint_panel(&mut self, dc: HDC, canvas: Canvas, st: &Settings, pal: &Palette, dpi: i32, geo: &Geo, toc_sb_w: i32) {
@@ -1074,6 +1179,9 @@ pub fn slider_value(s: &RECT, dpi: i32, x: i32) -> i32 {
 
 #[allow(clippy::too_many_arguments)]
 pub fn hover_at(v: &GlyphsView, st: &Settings, dpi: i32, plaque: i32, toc_row_h: i32, toc_sb_w: i32, geo: &Geo, x: i32, y: i32) -> GHover {
+    if in_rect(&geo.panel_btn, x, y) {
+        return GHover::PanelBtn;
+    }
     if in_rect(&geo.ranges_switch, x, y) {
         return GHover::Ranges;
     }
