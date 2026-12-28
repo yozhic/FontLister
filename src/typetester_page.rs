@@ -938,7 +938,7 @@ impl TypetesterView {
         if hot {
             fill(dc, &g.reset_btn, pal.hover);
         }
-        icons_to_draw.push((icons::RESTART, g.reset_btn, if hot { pal.danger } else { pal.dim }));
+        icons_to_draw.push((icons::RESTART, g.reset_btn, if hot { pal.caution } else { pal.dim }));
         if let Some(r) = g.fold_btn {
             let hot = self.hover == Hover::Tool(Tool::Fold);
             if hot {
@@ -994,7 +994,7 @@ impl TypetesterView {
                 fill(dc, &r, pal.hover);
             }
             gdi::flush();
-            widgets::icon(canvas, icons::RESTART, &r, scale(18, dpi), if hot { pal.danger } else { pal.dim }, &pr);
+            widgets::icon(canvas, icons::RESTART, &r, scale(18, dpi), if hot { pal.caution } else { pal.dim }, &pr);
         }
         self.axis_cut = vec![false; self.axes.len()];
         for (a, r) in g.axis_rows.iter().enumerate() {

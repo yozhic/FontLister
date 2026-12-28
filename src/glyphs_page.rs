@@ -227,7 +227,24 @@ fn cell_dims(st: &Settings, dpi: i32, plaque: i32) -> (i32, i32, i32) {
     (w, w * 21 / 20, plaque)
 }
 
+/// Width of a heading as `heading_text` draws it.
+fn heading_width(dc: HDC, big: HFONT, small: HFONT, v: Variant, s: &str) -> i32 {
+    if v == Variant::Normal {
+        return with_font(dc, big, || gdi::draw_width(dc, s));
+    }
+    caps_runs(s, v).iter().map(|(t, sm)| with_font(dc, if *sm { small } else { big }, || text_width(dc, t))).sum()
+}
+
 fn heading_text(dc: HDC, big: HFONT, small: HFONT, v: Variant, x: i32, base: i32, s: &str) {
+    // Normal headings: DrawText, as in Coverage, Specimen and Info (the same
+    // spacing between letters).
+    if v == Variant::Normal {
+        with_font(dc, big, || {
+            let top = base - ascent(dc);
+            draw_text(dc, s, &rect(x, top, x + 100_000, top + gdi::line_height(dc)), DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        });
+        return;
+    }
     let mut x = x;
     for (t, sm) in caps_runs(s, v) {
         let f = if sm { small } else { big };
@@ -613,10 +630,7 @@ impl GlyphsView {
         if let Some(text) = self.count_text(st) {
             let sb = if self.height > area.bottom - area.top { geo.sb_w } else { 0 };
             let right = area.right - sb - scale(22, dpi);
-            let w: i32 = caps_runs(&text, hs[2].variant)
-                .iter()
-                .map(|(t, sm)| with_font(dc, if *sm { fonts.h_small[2] } else { fonts.h[2] }, || text_width(dc, t)))
-                .sum();
+            let w = heading_width(dc, fonts.h[2], fonts.h_small[2], hs[2].variant, &text);
             unsafe { SetTextColor(dc, colors[2]) };
             heading_text(dc, fonts.h[2], fonts.h_small[2], hs[2].variant, (right - w).max(pad), base1, &text);
             h1_right = (right - w - scale(16, dpi)).max(pad);

@@ -130,6 +130,9 @@ pub struct LegacyFace {
     pub own_reader: bool,
     /// Mac bitmap font (NFNT / FONT resource) and its point size.
     pub nfnt: Option<(super::nfnt::Nfnt, u16)>,
+    /// FON with several faces of one name: the size in pixels, "7×12",
+    /// added to the face name.
+    pub size_name: String,
     /// The bytes FreeType read and the face index: for drawing glyphs.
     pub src: Option<(std::rc::Rc<Vec<u8>>, isize)>,
 }
@@ -311,7 +314,7 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         (_, Some(p)) => p.style(),
         _ => String::new(),
     };
-    let title = [family.as_str(), style.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let title = [family.as_str(), style.as_str(), f.size_name.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
 
     let mut general = Section::new(tr("SecGeneral"));
     general.field(tr("Family"), family.clone());

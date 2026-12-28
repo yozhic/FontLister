@@ -336,3 +336,21 @@ fn variable_font_instances_are_faces() {
     };
     assert!(ink(f.face_count() - 1) > ink(0), "{} {}", ink(0), ink(f.face_count() - 1));
 }
+
+#[test]
+fn fon_faces_of_one_name_get_sizes() {
+    let face = |family: &str, w: u16, h: u16| legacy::LegacyFace {
+        family: family.into(),
+        style: "Regular".into(),
+        fnt: Some(legacy::FntInfo { pixel_size: (w, h), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut faces = vec![face("Terminal", 5, 12), face("Terminal", 7, 12), face("Terminal", 0, 16)];
+    name_sizes(&mut faces);
+    let names: Vec<&str> = faces.iter().map(|f| f.size_name.as_str()).collect();
+    assert_eq!(names, ["5\u{00D7}12", "7\u{00D7}12", "16 px"]);
+    // Different names: nothing added.
+    let mut faces = vec![face("Terminal", 5, 12), face("Terminal Greek 869", 6, 8)];
+    name_sizes(&mut faces);
+    assert!(faces.iter().all(|f| f.size_name.is_empty()));
+}

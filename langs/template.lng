@@ -512,6 +512,80 @@ NoFeatures=The font has no OpenType Features.
 ; No texts: config\typetester.cfg is empty.
 NoTexts=No texts: config\typetester.cfg is empty.
 
+; --- Settings ---
+; Theme
+ThemeTitle=Theme
+; Scope
+ColScope=Scope
+; Light
+ColLight=Light
+; Dark
+ColDark=Dark
+; Info
+ColInfo=Info
+; Show the explanations
+SettingsInfoOn=Show the explanations
+; Hide the explanations
+SettingsInfoOff=Hide the explanations
+; Click to type the code: #RRGGBB or #RGB.\nEmpty: the default, %1.
+ColorCodeTip=Click to type the code: #RRGGBB or #RGB.\nEmpty: the default, %1.
+; Changed: not the default.
+ColorChanged=Changed: not the default.
+; Click to choose the colour.
+ColorPickTip=Click to choose the colour.
+; Background
+ColorBack=Background
+; Pages of all tabs, panels over the page, menus, input fields, glyph cells.
+ColorBackInfo=Pages of all tabs, panels over the page, menus, input fields, glyph cells.
+; Text
+ColorText=Text
+; Main text and glyphs: values, lists, menus, specimens, cells.
+ColorTextInfo=Main text and glyphs: values, lists, menus, specimens, cells.
+; Secondary text
+ColorDim=Secondary text
+; Labels, codes under cells, column titles, idle icons, boxes of missing glyphs.
+ColorDimInfo=Labels, codes under cells, column titles, idle icons, boxes of missing glyphs.
+; Lines
+ColorLine=Lines
+; Separators, lines under headers, frames of cells, panels and tables, slider rails.
+ColorLineInfo=Separators, lines under headers, frames of cells, panels and tables, slider rails.
+; Panels
+ColorBar=Panels
+; Tab bar, tool bars, side panels, the Variable Axes panel; a switch that is off.
+ColorBarInfo=Tab bar, tool bars, side panels, the Variable Axes panel; a switch that is off.
+; Headers, plaques
+ColorHead=Headers, plaques
+; Table headers and code chips in Info; Not covered cells; code plaques under cells.
+ColorHeadInfo=Table headers and code chips in Info; Not covered cells; code plaques under cells.
+; Blocks
+ColorBoxed=Blocks
+; Long texts in Info (license, description) and their buttons.
+ColorBoxedInfo=Long texts in Info (license, description) and their buttons.
+; Accent
+ColorAccent=Accent
+; Switches, check boxes, sliders, the selected tab and cell, metric lines, links, Apply.
+ColorAccentInfo=Switches, check boxes, sliders, the selected tab and cell, metric lines, links, Apply.
+; Hover
+ColorHover=Hover
+; Rows, buttons and cells under the mouse; the selected row in Coverage.
+ColorHoverInfo=Rows, buttons and cells under the mouse; the selected row in Coverage.
+; Found
+ColorFound=Found
+; Search results in Info, the flash of a link target, the highlighted subblock.
+ColorFoundInfo=Search results in Info, the flash of a link target, the highlighted subblock.
+; Warning
+ColorWarn=Warning
+; Warnings: Info checks, the shaping mark S, the triangle in the Hyperglot summary.
+ColorWarnInfo=Warnings: Info checks, the shaping mark S, the triangle in the Hyperglot summary.
+; Success
+ColorOk=Success
+; Passed checks in Info.
+ColorOkInfo=Passed checks in Info.
+; Caution
+ColorCaution=Caution
+; Reset buttons under the mouse; characters a font lacks in the Coverage panels.
+ColorCautionInfo=Reset buttons under the mouse; characters a font lacks in the Coverage panels.
+
 ; --- Outline ---
 ; The font has no glyph for this character.
 OutlineNoGlyph=The font has no glyph for this character.
@@ -571,6 +645,10 @@ NothingToSearch=Nothing to search on this tab.
 Apply=Apply
 ; Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
 ApplyTip=Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
+; Cancel
+Cancel=Cancel
+; Close the editor and leave the text as it was (Esc).
+CancelTip=Close the editor and leave the text as it was (Esc).
 
 ; --- Messages ---
 ; Unable to read the font: %1

@@ -582,6 +582,47 @@ impl Glyphs {
         tiny_skia::Pixmap::from_vec(rgba, size)?.encode_png().ok()
     }
 
+    /// Bitmap fonts: how many whole times the strike is enlarged to come
+    /// closest to `px` pixels per line (at least 1: never smaller).
+    pub fn bitmap_zoom(&self, px: i32) -> i32 {
+        let h = (self.metrics.ascender - self.metrics.descender).max(1);
+        ((px as f32 / h as f32).round() as i32).max(1)
+    }
+
+    /// A glyph of a bitmap font enlarged `z` whole times (each pixel a
+    /// z×z square: the pixels stay sharp).
+    pub fn render_zoom(&mut self, gid: u32, z: i32) -> Option<Rc<Bitmap>> {
+        let b = self.render(gid, 0)?;
+        if z <= 1 {
+            return Some(b);
+        }
+        let key = (gid, 0x8000_0000 | z as u32);
+        if let Some(c) = self.cache.get(&key) {
+            return c.clone();
+        }
+        let zu = z as usize;
+        let (w, h) = (b.w * zu, b.h * zu);
+        let mut alpha = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                alpha[y * w + x] = b.alpha[(y / zu) * b.w + x / zu];
+            }
+        }
+        let mut bgra = Vec::new();
+        if !b.bgra.is_empty() {
+            bgra = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let s = ((y / zu) * b.w + x / zu) * 4;
+                    bgra[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&b.bgra[s..s + 4]);
+                }
+            }
+        }
+        let out = Some(Rc::new(Bitmap { w, h, left: b.left * z, top: b.top * z, advance: b.advance * z, alpha, bgra }));
+        self.cache.insert(key, out.clone());
+        out
+    }
+
     /// The glyph drawn with an em of `px` pixels (pixel bitmap fonts: own size, `px` ignored).
     pub fn render(&mut self, gid: u32, px: u32) -> Option<Rc<Bitmap>> {
         let key = (gid, if self.is_bitmap() { 0 } else { px.max(1) });

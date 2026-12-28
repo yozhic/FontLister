@@ -180,6 +180,18 @@ pub fn draw_text(dc: HDC, s: &str, r: &RECT, flags: u32) {
     unsafe { DrawTextW(dc, w.as_mut_ptr(), n, &mut r, flags) };
 }
 
+/// Width of one line as DrawText draws it (with the spacing DrawText uses).
+pub fn draw_width(dc: HDC, s: &str) -> i32 {
+    if s.is_empty() {
+        return 0;
+    }
+    let mut w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let n = w.len() as i32 - 1;
+    let mut r = rect(0, 0, 0, 0);
+    unsafe { DrawTextW(dc, w.as_mut_ptr(), n, &mut r, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT) };
+    r.right - r.left
+}
+
 /// Height of wrapped text in `width` pixels.
 pub fn text_height(dc: HDC, s: &str, width: i32) -> i32 {
     if s.is_empty() {
@@ -225,8 +237,8 @@ pub struct Palette {
     pub dim: u32,
     pub line: u32,
     pub bar: u32,
+    /// Also links (Info, the language panel).
     pub accent: u32,
-    pub link: u32,
     pub boxed: u32,
     pub head: u32,
     pub hover: u32,
@@ -238,47 +250,32 @@ pub struct Palette {
     pub shared: u32,
     /// Passed checks (green).
     pub ok: u32,
-    /// Actions that cannot be undone (red): the Typetester reset button.
-    pub danger: u32,
+    /// Caution (red): the reset buttons under the mouse, the characters a
+    /// font lacks in the Coverage panels (mixed into the back).
+    pub caution: u32,
 }
 
-pub const LIGHT: Palette = Palette {
-    back: rgb(0xFFFFFF),
-    text: rgb(0x1A1A1A),
-    dim: rgb(0x6B6B6B),
-    line: rgb(0xE1E1E1),
-    bar: rgb(0xF3F3F3),
-    accent: rgb(0x0067C0),
-    link: rgb(0x0067C0),
-    boxed: rgb(0xF8F8F8),
-    head: rgb(0xF0F0F0),
-    hover: rgb(0xE6E6E6),
-    found: rgb(0xFFE58A),
-    warn: rgb(0x9A5B00),
-    own: rgb(0x0067C0),
-    shared: rgb(0x91A3B0),
-    ok: rgb(0x0F7B0F),
-    danger: rgb(0xC42B1C),
-};
-
-pub const DARK: Palette = Palette {
-    back: rgb(0x202020),
-    text: rgb(0xE6E6E6),
-    dim: rgb(0xA0A0A0),
-    line: rgb(0x3A3A3A),
-    bar: rgb(0x2B2B2B),
-    accent: rgb(0x4CC2FF),
-    link: rgb(0x6CB8FF),
-    boxed: rgb(0x272727),
-    head: rgb(0x2D2D2D),
-    hover: rgb(0x3A3A3A),
-    found: rgb(0x6B5A1E),
-    warn: rgb(0xFFC46B),
-    own: rgb(0x4CC2FF),
-    shared: rgb(0x91A3B0),
-    ok: rgb(0x6CCB5F),
-    danger: rgb(0xFF99A4),
-};
+/// The palette of 13 theme colours (0xRRGGBB, the order of
+/// config::THEME_COLORS) and the Coverage bar colours `own`, `shared`.
+pub const fn palette_of(t: &[u32; 13], own: u32, shared: u32) -> Palette {
+    Palette {
+        back: rgb(t[0]),
+        text: rgb(t[1]),
+        dim: rgb(t[2]),
+        line: rgb(t[3]),
+        bar: rgb(t[4]),
+        head: rgb(t[5]),
+        boxed: rgb(t[6]),
+        accent: rgb(t[7]),
+        hover: rgb(t[8]),
+        found: rgb(t[9]),
+        warn: rgb(t[10]),
+        ok: rgb(t[11]),
+        caution: rgb(t[12]),
+        own: rgb(own),
+        shared: rgb(shared),
+    }
+}
 
 /// Pixels of a 32-bit top-down DIB section (the back buffer): for drawing
 /// glyph coverage and anti-aliased shapes directly. Call `GdiFlush` before

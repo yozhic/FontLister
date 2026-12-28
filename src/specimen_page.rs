@@ -453,7 +453,7 @@ impl SpecimenView {
         let page_bottom = axes.as_ref().map_or(toolbar.top, |a| a.panel.top);
         // The fixed header: H1 (its margins), SH and SHMarginBottom, a line.
         let lh = |font: HFONT| with_font(dc, font, || line_height(dc));
-        let title_y = bar_h + scale(12, dpi) + scale(st.h1.margin.0, dpi);
+        let title_y = bar_h + scale(st.h1.margin.0, dpi);
         let sub_y = title_y + lh(h1) + scale(st.h1.margin.1, dpi);
         let header_bottom = if self.sub.is_empty() { sub_y } else { sub_y + lh(sh) + scale(st.sh_margin_bottom, dpi) };
         let header = rect(0, bar_h, client.right, header_bottom.min(page_bottom - 1).max(bar_h));
@@ -523,7 +523,10 @@ impl SpecimenView {
         let Some(g) = &mut self.glyphs else { return (Vec::new(), 0, 0) };
         let m = g.metrics;
         let bitmap = g.is_bitmap();
-        let k = if bitmap { 1.0 } else { px as f32 / m.upem.max(1) as f32 };
+        // Bitmap fonts (FON, FNT, Mac NFNT): the strike enlarged whole times
+        // to come closest to the size.
+        let zoom = if bitmap { g.bitmap_zoom(px) } else { 1 };
+        let k = if bitmap { zoom as f32 } else { px as f32 / m.upem.max(1) as f32 };
         let (asc, desc) = ((m.ascender as f32 * k).round() as i32, (m.descender as f32 * k).round() as i32);
         let line_h = (((asc - desc) as f32) * 1.15).ceil() as i32;
         let line_h = line_h.max(px).max(1);
@@ -549,7 +552,7 @@ impl SpecimenView {
                 word.char_indices()
                     .map(|(i, c)| {
                         let id = g.gid(c as u32).unwrap_or(0);
-                        let advance = if id == 0 && !font_notdef { missing_w } else { g.render(id, if bitmap { 0 } else { px as u32 }).map_or(0, |b| b.advance) as f32 };
+                        let advance = if id == 0 && !font_notdef { missing_w } else { if bitmap { g.render_zoom(id, zoom) } else { g.render(id, px as u32) }.map_or(0, |b| b.advance) as f32 };
                         specimen::Glyph::new(id, i, advance, 0.0, 0.0)
                     })
                     .collect()
@@ -904,7 +907,8 @@ impl SpecimenView {
             let bitmap = gl.is_bitmap();
             let m = gl.metrics;
             for (x0, base, px, line) in jobs {
-                let k = if bitmap { 1.0 } else { px as f32 / m.upem.max(1) as f32 };
+                let zoom = if bitmap { gl.bitmap_zoom(px) } else { 1 };
+                let k = if bitmap { zoom as f32 } else { px as f32 / m.upem.max(1) as f32 };
                 for (glyph, x) in &line.glyphs {
                     let pen = x0 as f32 + x + glyph.dx;
                     if glyph.id == 0 && !font_notdef {
@@ -915,7 +919,7 @@ impl SpecimenView {
                         boxes.push(rect(l, base - cap.round() as i32, l + w.round() as i32, base));
                         continue;
                     }
-                    let Some(bm) = gl.render(glyph.id, if bitmap { 0 } else { px as u32 }) else { continue };
+                    let Some(bm) = (if bitmap { gl.render_zoom(glyph.id, zoom) } else { gl.render(glyph.id, px as u32) }) else { continue };
                     canvas.glyph(&bm, pen.round() as i32, base - glyph.dy.round() as i32, pal.text, 1, &g.page);
                 }
             }
@@ -994,7 +998,7 @@ impl SpecimenView {
             fill(dc, &reset, pal.hover);
         }
         gdi::flush();
-        widgets::icon(canvas, icons::RESTART, &reset, scale(18, dpi), if hot { pal.danger } else { pal.dim }, &clip);
+        widgets::icon(canvas, icons::RESTART, &reset, scale(18, dpi), if hot { pal.caution } else { pal.dim }, &clip);
         self.axis_cut = vec![false; self.axes.len()];
         let first = self.geo.as_ref().map_or(0, |g| g.sliders.iter().position(|(k, _)| matches!(k, Slider::Axis(_))).unwrap_or(usize::MAX));
         for (n, &(ax, r)) in a.sliders.iter().enumerate() {

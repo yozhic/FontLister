@@ -2138,7 +2138,9 @@ impl CoverageView {
                         match link {
                             Some(k) => {
                                 let hot = self.hover == Hover::Link(i, *k);
-                                text(f.link, if hot { pal.accent } else { pal.link }, s, &r, flags);
+                                // One colour for links and accents: under the mouse a shade darker
+                                // (lighter in the dark theme).
+                                text(f.link, if hot { icons::mix(pal.accent, pal.text, 40) } else { pal.accent }, s, &r, flags);
                             }
                             None => text(f.ui, if rt.dim { pal.dim } else { pal.text }, s, &r, flags),
                         }
@@ -2156,7 +2158,7 @@ impl CoverageView {
                         let cell = rect(cx, cy, cx + cw + 1, cy + ch + 1);
                         let has = chars.has(cp);
                         let hover = self.hover == Hover::Cell(i, n);
-                        let mut back = if has { pal.back } else { icons::mix(pal.back, 0x2311E8, 40) };
+                        let mut back = if has { pal.back } else { icons::mix(pal.back, pal.caution, 40) };
                         if hover {
                             back = icons::mix(back, pal.dim, 40);
                         }
@@ -2165,7 +2167,7 @@ impl CoverageView {
                         let mut gr = rect(cx + 1, cy + 1, cx + cw, cy + ch);
                         gr.bottom -= plaque_h(dpi);
                         let plaque = rect(gr.left, gr.bottom, gr.right, cy + ch);
-                        fill(dc, &plaque, if has { pal.head } else { icons::mix(pal.head, 0x2311E8, 40) });
+                        fill(dc, &plaque, if has { pal.head } else { icons::mix(pal.head, pal.caution, 40) });
                         text(own.code, pal.dim, &format!("{cp:04X}"), &plaque, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                         if has {
                             jobs.push((cp, gr));

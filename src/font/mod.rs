@@ -490,10 +490,28 @@ pub fn load_bytes(path: &Path, data: Vec<u8>, kind: Kind) -> Result<FontFile, St
             for f in &mut faces {
                 f.description = description.clone();
             }
+            name_sizes(&mut faces);
             Faces::Legacy { faces, container: String::new(), pfm: None }
         }
     };
     Ok(FontFile { path: path.to_path_buf(), kind, faces, eot: eot_header, slots: Vec::new() }.finish())
+}
+
+/// A FON holds a font per size, often under one name (Terminal Regular six
+/// times in app850.fon): when two faces share family and style, every face
+/// gets its size in pixels after the name, "Terminal Regular 7×12" (width ×
+/// height; a proportional font: "12 px").
+fn name_sizes(faces: &mut [legacy::LegacyFace]) {
+    let key = |f: &legacy::LegacyFace| (f.family.clone(), f.style.clone());
+    let shared = faces.iter().enumerate().any(|(i, a)| faces[..i].iter().any(|b| key(a) == key(b)));
+    if !shared {
+        return;
+    }
+    for f in faces.iter_mut() {
+        let Some(h) = &f.fnt else { continue };
+        let (w, px) = h.pixel_size;
+        f.size_name = if w > 0 { format!("{w}\u{00D7}{px}") } else { format!("{px} px") };
+    }
 }
 
 #[cfg(test)]

@@ -1185,7 +1185,7 @@ pub fn paint(
                 } else {
                     let font = if *url && hover == HoverAt::Block(bi) { fonts.link } else { fonts.ui };
                     with_font(dc, font, || {
-                        unsafe { SetTextColor(dc, if *url { pal.link } else { pal.text }) };
+                        unsafe { SetTextColor(dc, if *url { pal.accent } else { pal.text }) };
                         draw_text(dc, &f.value, &vr, gdi::WRAP);
                     });
                 }

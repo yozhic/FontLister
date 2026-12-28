@@ -7,6 +7,39 @@ pub const SEC_GLYPHS: &str = "Glyphs";
 pub const SEC_COVERAGE: &str = "Coverage";
 pub const SEC_SPECIMEN: &str = "Specimen";
 pub const SEC_TYPETESTER: &str = "Typetester";
+/// The theme colours: [ThemeLight] and [ThemeDark], the same keys in both.
+pub const SEC_THEMES: [&str; 2] = ["ThemeLight", "ThemeDark"];
+
+/// The 13 theme colours in the order of the Settings tab: (INI key, light,
+/// dark), 0xRRGGBB. The rest is mixed from them; the Coverage bars and the
+/// headings have their own keys in their sections.
+pub const THEME_COLORS: [(&str, u32, u32); 13] = [
+    ("Back", 0xFFFFFF, 0x202020),
+    ("Text", 0x1A1A1A, 0xE6E6E6),
+    ("Dim", 0x6B6B6B, 0xA0A0A0),
+    ("Line", 0xE1E1E1, 0x3A3A3A),
+    ("Bar", 0xF3F3F3, 0x2B2B2B),
+    ("Head", 0xF0F0F0, 0x2D2D2D),
+    ("Boxed", 0xF8F8F8, 0x272727),
+    ("Accent", 0x0067C0, 0x4CC2FF),
+    ("Hover", 0xE6E6E6, 0x3A3A3A),
+    ("Found", 0xFFE58A, 0x6B5A1E),
+    ("Warn", 0x9A5B00, 0xFFC46B),
+    ("Ok", 0x0F7B0F, 0x6CCB5F),
+    ("Caution", 0xC42B1C, 0xFF99A4),
+];
+
+/// The theme colours of the defaults: [light, dark], 0xRRGGBB.
+pub const fn default_theme() -> [[u32; 13]; 2] {
+    let mut t = [[0; 13]; 2];
+    let mut i = 0;
+    while i < 13 {
+        t[0][i] = THEME_COLORS[i].1;
+        t[1][i] = THEME_COLORS[i].2;
+        i += 1;
+    }
+    t
+}
 pub const KEY_TAB: &str = "Tab";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +77,7 @@ pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
 pub const TAB_TYPETESTER: usize = 4;
+pub const TAB_SETTINGS: usize = 5;
 pub const TAB_ABOUT: usize = 6;
 
 /// Keys of the yes/no settings of the Coverage tab, in the order of
@@ -157,7 +191,7 @@ pub struct SpecimenSettings {
 impl Default for SpecimenSettings {
     fn default() -> SpecimenSettings {
         SpecimenSettings {
-            h1: HeadingStyle::new(18.0, (0, 6), 0x1A1A1A, 0xE6E6E6),
+            h1: HeadingStyle::new(18.0, (12, 6), 0x1A1A1A, 0xE6E6E6),
             sh: HeadingStyle { weight: 400, ..HeadingStyle::new(10.0, (0, 0), 0x5C5C5C, 0xA6A6A6) },
             h2: HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (18, 8), 0x1A1A1A, 0xE6E6E6) },
             h2_back: [None, None],
@@ -349,6 +383,30 @@ pub const PICTURE_SIZE: u32 = 512;
 /// The hand cursors in the cursors folder ([Glyphs] HandCursor, HandGrabbingCursor).
 pub const HAND_CURSORS: [&str; 2] = ["capitaine-handopen.svg", "capitaine-handgrabbing.svg"];
 
+/// "#RRGGBB" of 0xRRGGBB.
+pub fn hex(c: u32) -> String {
+    format!("#{:06X}", c & 0xFFFFFF)
+}
+
+/// A colour typed in: #RRGGBB, RRGGBB, #RGB or RGB (spaces allowed). None:
+/// not a colour.
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let h = h.strip_prefix('#').unwrap_or(&h);
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        6 => u32::from_str_radix(h, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xF, (v >> 4) & 0xF, v & 0xF);
+            Some((r * 17) << 16 | (g * 17) << 8 | b * 17)
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -421,6 +479,11 @@ pub struct Settings {
     /// (characters of the script itself), AllSetsLightColor, AllSetsDarkColor
     /// (characters shared with other scripts).
     pub bar_colors: [u32; 4],
+    /// The 13 theme colours ([ThemeLight], [ThemeDark]; THEME_COLORS order),
+    /// 0xRRGGBB.
+    pub theme: [[u32; 13]; 2],
+    /// Settings tab: the explanations shown ([Cache] SettingsInfo).
+    pub settings_info: bool,
     /// Info tab: show the Checks and the Tech Specs sections ([Cache]).
     pub info_checks: bool,
     pub info_tech: bool,
@@ -473,6 +536,8 @@ impl Default for Settings {
             specimen: SpecimenSettings::default(),
             typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
+            theme: default_theme(),
+            settings_info: false,
             info_checks: true,
             info_tech: true,
             coverage: crate::coverage::State::default(),
@@ -677,6 +742,16 @@ impl Settings {
                 s.coverage.set(i, v == 1);
             }
         }
+        for (t, sec) in SEC_THEMES.iter().enumerate() {
+            for (i, (key, ..)) in THEME_COLORS.iter().enumerate() {
+                if let Some(c) = get(sec, key).and_then(|v| parse_color(&v)) {
+                    s.theme[t][i] = c;
+                }
+            }
+        }
+        if let Some(v) = int(SEC_CACHE, "SettingsInfo", 0, 1) {
+            s.settings_info = v == 1;
+        }
         for (i, key) in BAR_COLOR_KEYS.iter().enumerate() {
             if let Some(c) = get(SEC_COVERAGE, key).and_then(|v| parse_color(&v)) {
                 s.bar_colors[i] = c;
@@ -722,6 +797,27 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colour_codes() {
+        assert_eq!(parse_hex("#1a2B3c"), Some(0x1A2B3C));
+        assert_eq!(parse_hex(" 1A2B3C "), Some(0x1A2B3C));
+        assert_eq!(parse_hex("#fa0"), Some(0xFFAA00));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#GG0000"), None);
+        assert_eq!(hex(0x0067C0), "#0067C0");
+    }
+
+    #[test]
+    fn theme_colours() {
+        let ini = IniFile::parse("[ThemeLight]\nAccent=#112233\nBack=nonsense\n[ThemeDark]\nCaution=#445566\n[Cache]\nSettingsInfo=1\n");
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        let mut want = default_theme();
+        want[0][7] = 0x112233;
+        want[1][12] = 0x445566;
+        assert_eq!(s.theme, want);
+        assert!(s.settings_info);
+    }
+
     use super::*;
     use crate::inifile::IniFile;
 
@@ -807,6 +903,13 @@ mod tests {
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");
+        assert_eq!(s.theme, default_theme(), "sample = defaults");
+        for sec in SEC_THEMES {
+            assert!(text.contains(&format!("\n[{sec}]")), "{sec}");
+        }
+        for (key, ..) in THEME_COLORS {
+            assert_eq!(text.matches(&format!("\n{key}=#")).count(), 2, "{key} in both themes");
+        }
         assert_eq!(s.specimen, SpecimenSettings::default(), "sample = defaults");
         assert_eq!(s.typetester, TypetesterSettings::default(), "sample = defaults");
         assert_eq!(s.tab, TAB_INFO);

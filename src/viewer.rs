@@ -13,12 +13,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TYPETESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TYPETESTER, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TYPETESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SETTINGS, TAB_SPECIMEN, TAB_TYPETESTER, TABS, UiTheme};
 use crate::specimen_page::{self, SpecimenView};
 use crate::typetester_page::{self, TypetesterView};
 use crate::coverage_page::{self, Action, CoverageView, PageFonts};
 use crate::font::{self, FontFile, model::InfoDoc};
-use crate::gdi::{self, DARK, LIGHT, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
+use crate::gdi::{self, Palette, draw_text, fill, in_rect, make_font, rect, scale, text_width};
 use crate::i18n::{tr, trf};
 use crate::glyphs_page::{self, GHover, GlyphsView};
 use crate::outline_panel::{OutlinePanel, Shown};
@@ -54,6 +54,10 @@ const WM_TOC_ENTER: u32 = WM_APP + 2;
 const WM_CUSTOM_APPLY: u32 = WM_APP + 3;
 const WM_CUSTOM_CANCEL: u32 = WM_APP + 4;
 const ID_CUSTOM_EDIT: usize = 102;
+/// Settings: the colour code edited in place, Enter and Esc in it.
+const ID_COLOR_EDIT: usize = 103;
+const WM_COLOR_APPLY: u32 = WM_APP + 5;
+const WM_COLOR_CANCEL: u32 = WM_APP + 6;
 const MK_CONTROL_FLAG: usize = 0x0008;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,7 +85,15 @@ struct Viewer {
     custom_edit: HWND,
     custom_frame: Option<RECT>,
     custom_apply: Option<RECT>,
-    apply_hot: bool,
+    custom_cancel: Option<RECT>,
+    /// The button under the mouse: Apply (true) or Cancel (false).
+    custom_hot: Option<bool>,
+    /// Settings: the EDIT over a colour code (null: not editing) and its
+    /// cell (row, theme).
+    color_edit: HWND,
+    color_cell: Option<(usize, usize)>,
+    /// The custom colours of the colour dialog (while the window is open).
+    custom_colors: [u32; 16],
     tip: HWND,
     /// What the tooltip shows: a TOC section, a place of the Coverage tab.
     tip_for: Option<usize>,
@@ -125,6 +137,7 @@ struct Viewer {
     cv: CoverageView,
     sv: SpecimenView,
     tv: TypetesterView,
+    stv: crate::settings_page::SettingsView,
     /// The outline panel of the Glyphs tab; its hand cursors (open, closed).
     op: OutlinePanel,
     hands: [HCURSOR; 2],
@@ -353,7 +366,11 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         custom_edit: std::ptr::null_mut(),
         custom_frame: None,
         custom_apply: None,
-        apply_hot: false,
+        custom_cancel: None,
+        custom_hot: None,
+        color_edit: std::ptr::null_mut(),
+        color_cell: None,
+        custom_colors: [0x00FF_FFFF; 16],
         tip,
         tip_for: None,
         edit_brush: std::ptr::null_mut(),
@@ -395,6 +412,7 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         cv: CoverageView::default(),
         sv: SpecimenView::default(),
         tv: TypetesterView::default(),
+        stv: crate::settings_page::SettingsView::default(),
         op: OutlinePanel::default(),
         hands: [std::ptr::null_mut(); 2],
         ui_face: String::new(),
@@ -489,6 +507,10 @@ pub fn hook_key(vk: u16) -> bool {
     }
     // The Custom Text editor takes every other key (Tab, Ctrl+Enter, Ctrl+C …).
     if !v.custom_edit.is_null() && focus == v.custom_edit {
+        return false;
+    }
+    // The colour code editor (Settings): Enter, Ctrl+A …
+    if !v.color_edit.is_null() && focus == v.color_edit {
         return false;
     }
     // Glyphs: Enter opens the outline panel; Space held fills the glyph.
@@ -690,10 +712,10 @@ pub fn search(hwnd: HWND, needle: &str, params: i32) -> bool {
 
 /// Colours of the theme with the Coverage bar colours of the settings.
 fn palette(s: &Settings, dark: bool) -> Palette {
-    let mut p = if dark { DARK } else { LIGHT };
     let c = s.bar_colors;
-    (p.own, p.shared) = if dark { (gdi::rgb(c[1]), gdi::rgb(c[3])) } else { (gdi::rgb(c[0]), gdi::rgb(c[2])) };
-    p
+    let t = dark as usize;
+    let (own, shared) = if dark { (c[1], c[3]) } else { (c[0], c[2]) };
+    gdi::palette_of(&s.theme[t], own, shared)
 }
 
 pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
@@ -838,6 +860,7 @@ impl Viewer {
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
             TAB_TYPETESTER => self.tv.page_rect().map(|r| (r, self.tv.height(), self.tv.top)),
+            TAB_SETTINGS => self.stv.page_rect().map(|r| (r, self.stv.height(), self.stv.top)),
             _ => None,
         }
     }
@@ -932,6 +955,9 @@ impl Viewer {
         if self.tab == TAB_TYPETESTER {
             self.layout_typetester();
         }
+        if self.tab == TAB_SETTINGS {
+            self.layout_settings();
+        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -960,6 +986,7 @@ impl Viewer {
             TAB_COVERAGE => self.cv.set_top(top),
             TAB_SPECIMEN => self.sv.top = top,
             TAB_TYPETESTER => self.tv.top = top,
+            TAB_SETTINGS => self.stv.top = top,
             _ => self.top = top,
         }
     }
@@ -1160,14 +1187,16 @@ impl Viewer {
         self.place_cov_edit();
         let Some((r, content, top)) = self.scroll_view() else {
             self.place_custom_edit();
+            self.place_color_edit();
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
         };
         let view_h = (r.bottom - r.top).max(0);
         let top = top.clamp(0, (content - view_h).max(0));
         self.set_top(top);
-        // After the page position is final: the editor follows Custom Text.
+        // After the page position is final: the editors follow their text.
         self.place_custom_edit();
+        self.place_color_edit();
         // Child windows draw over the page: hidden under the outline panel.
         let show = content > view_h && !self.outline_covers();
         unsafe {
@@ -1234,6 +1263,10 @@ impl Viewer {
     /// Esc: empties a filter field, leaves it, closes the language panel.
     /// false: nothing to do here, Lister closes as usual.
     fn on_escape(&mut self, focus: HWND) -> bool {
+        if !self.color_edit.is_null() {
+            self.end_color_edit(false);
+            return true;
+        }
         // The open editor takes Esc even when the focus left it.
         if !self.custom_edit.is_null() && (focus == self.custom_edit || self.tab == TAB_SPECIMEN) {
             self.end_custom_edit(false);
@@ -1370,11 +1403,14 @@ impl Viewer {
         }
         self.custom_edit = e;
         self.hide_tip();
+        // Drawn once when everything is in place (no flashing between the
+        // steps: room, scroll, editor).
+        unsafe { SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0) };
         // Room under the page for the editor, then the page scrolls so the
-        // editor and Apply are wholly visible.
+        // editor and the buttons are wholly visible.
         self.layout_specimen();
         if let Some((a, page)) = self.sv.custom_area().zip(self.sv.page_rect()) {
-            let (f, b) = self.custom_edit_geo(&a, &page);
+            let (f, b, _) = self.custom_edit_geo(&a, &page);
             let gap = scale(8, self.dpi);
             let mut delta = (b.bottom + gap - page.bottom).max(0);
             if f.top - delta < page.top {
@@ -1388,58 +1424,82 @@ impl Viewer {
         unsafe {
             SetFocus(e);
             SendMessageW(e, windows_sys::Win32::UI::Controls::EM_SETSEL, usize::MAX, -1);
+            SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         }
-        self.invalidate();
     }
 
-    /// The editor over Custom Text and the Apply button under its right end:
-    /// at least six lines high (less when the page is lower) and never higher
-    /// than the page has room for together with Apply.
-    fn custom_edit_geo(&self, a: &RECT, page: &RECT) -> (RECT, RECT) {
+    /// The editor over Custom Text and, under its right end, Apply and
+    /// Cancel: at least six lines high (less when the page is lower) and
+    /// never higher than the page has room for together with the buttons.
+    fn custom_edit_geo(&self, a: &RECT, page: &RECT) -> (RECT, RECT, RECT) {
         let dc = unsafe { GetDC(self.hwnd) };
-        let (lh, aw) = gdi::with_font(dc, self.fonts.ui, || (gdi::line_height(dc), text_width(dc, &tr("Apply"))));
+        let (lh, aw, cw) = gdi::with_font(dc, self.fonts.ui, || (gdi::line_height(dc), text_width(dc, &tr("Apply")), text_width(dc, &tr("Cancel"))));
         unsafe { ReleaseDC(self.hwnd, dc) };
         let s8 = scale(8, self.dpi);
-        let (bw, bh) = ((aw + scale(32, self.dpi)).max(scale(80, self.dpi)), scale(28, self.dpi));
+        let bw = |w: i32| (w + scale(32, self.dpi)).max(scale(80, self.dpi));
+        let bh = scale(28, self.dpi);
         let want = (a.bottom - a.top).max(lh * 6 + s8);
         let room = page.bottom - page.top - s8 - bh - s8;
         let fh = want.min(room).max(lh * 2 + s8);
         let frame = rect(a.left, a.top, a.right, a.top + fh);
-        let button = rect(frame.right - bw, frame.bottom + s8, frame.right, frame.bottom + s8 + bh);
-        (frame, button)
+        let top = frame.bottom + s8;
+        let cancel = rect(frame.right - bw(cw), top, frame.right, top + bh);
+        let apply = rect(cancel.left - s8 - bw(aw), top, cancel.left - s8, top + bh);
+        (frame, apply, cancel)
     }
 
     /// Room the editor needs under the Custom Text row (with the page end
     /// padding of 10 + 16 px already there).
     fn custom_edit_extra(&self) -> i32 {
         let Some((a, page)) = self.sv.custom_area().zip(self.sv.page_rect()) else { return 0 };
-        let (_, b) = self.custom_edit_geo(&a, &page);
+        let (_, b, _) = self.custom_edit_geo(&a, &page);
         (b.bottom + scale(8, self.dpi) - (a.bottom + scale(26, self.dpi))).max(0)
     }
 
-    /// The editor follows Custom Text; hidden while not wholly on the page
-    /// (or on another tab).
+    /// The editor follows Custom Text, cut by the page edges as the text
+    /// under it (hidden when off the page or on another tab).
     fn place_custom_edit(&mut self) {
         if self.custom_edit.is_null() {
             return;
         }
         let place = (self.tab == TAB_SPECIMEN).then(|| self.sv.custom_area().zip(self.sv.page_rect())).flatten().and_then(|(a, page)| {
-            let (frame, button) = self.custom_edit_geo(&a, &page);
-            (frame.top >= page.top && button.bottom <= page.bottom).then_some((frame, button))
+            let (frame, apply, cancel) = self.custom_edit_geo(&a, &page);
+            (frame.bottom > page.top && frame.top < page.bottom).then_some((frame, apply, cancel, page))
         });
         unsafe {
             match place {
-                Some((f, b)) => {
-                    MoveWindow(self.custom_edit, f.left + 1, f.top + 1, f.right - f.left - 2, f.bottom - f.top - 2, 1);
+                Some((f, a, c, page)) => {
+                    let (x, y, w, h) = (f.left + 1, f.top + 1, f.right - f.left - 2, f.bottom - f.top - 2);
+                    // The part over the header or the tool bar is cut off.
+                    let rgn = if y < page.top || y + h > page.bottom {
+                        CreateRectRgn(0, (page.top - y).max(0), w, h - (y + h - page.bottom).max(0))
+                    } else {
+                        std::ptr::null_mut()
+                    };
+                    SetWindowRgn(self.custom_edit, rgn, 1);
+                    MoveWindow(self.custom_edit, x, y, w, h, 1);
                     ShowWindow(self.custom_edit, SW_SHOWNA);
-                    (self.custom_frame, self.custom_apply) = (Some(f), Some(b));
+                    (self.custom_frame, self.custom_apply, self.custom_cancel) = (Some(f), Some(a), Some(c));
                 }
                 None => {
                     ShowWindow(self.custom_edit, SW_HIDE);
-                    (self.custom_frame, self.custom_apply) = (None, None);
+                    (self.custom_frame, self.custom_apply, self.custom_cancel) = (None, None, None);
                 }
             }
         }
+    }
+
+    /// The Apply (true) or Cancel (false) button at a point on the page.
+    fn custom_button_at(&self, x: i32, y: i32) -> Option<bool> {
+        let page = self.sv.page_rect()?;
+        if !in_rect(&page, x, y) {
+            return None;
+        }
+        if self.custom_apply.is_some_and(|b| in_rect(&b, x, y)) {
+            return Some(true);
+        }
+        self.custom_cancel.is_some_and(|b| in_rect(&b, x, y)).then_some(false)
     }
 
     /// The editor closes: `apply` keeps its text ([Cache] CustomText,
@@ -1454,25 +1514,35 @@ impl Viewer {
         }
         unsafe { DestroyWindow(self.custom_edit) };
         self.custom_edit = std::ptr::null_mut();
-        (self.custom_frame, self.custom_apply, self.apply_hot) = (None, None, false);
+        (self.custom_frame, self.custom_apply, self.custom_cancel, self.custom_hot) = (None, None, None, None);
         self.hide_tip();
         unsafe { SetFocus(self.hwnd) };
         self.layout_specimen();
     }
 
-    /// The frame of the editor and the Apply button (after the page).
+    /// The frame of the editor and the Apply and Cancel buttons (after the
+    /// page, cut by its edges).
     fn paint_custom_edit(&self, dc: HDC, canvas: gdi::Canvas) {
-        let (Some(f), Some(b)) = (self.custom_frame, self.custom_apply) else { return };
-        fill(dc, &rect(f.left, f.bottom, f.right, b.bottom + scale(4, self.dpi)), self.pal.back);
+        let (Some(f), Some(a), Some(c), Some(page)) = (self.custom_frame, self.custom_apply, self.custom_cancel, self.sv.page_rect()) else { return };
+        let save = unsafe { SaveDC(dc) };
+        unsafe { IntersectClipRect(dc, page.left, page.top, page.right, page.bottom) };
+        fill(dc, &rect(f.left, f.bottom, f.right, a.bottom + scale(4, self.dpi)), self.pal.back);
         gdi::frame(dc, &f, self.pal.accent);
-        let color = if self.apply_hot { crate::icons::mix(self.pal.accent, self.pal.text, 40) } else { self.pal.accent };
         unsafe { GdiFlush() };
-        let page = rect(0, 0, canvas.w, canvas.h);
-        canvas.round_rect(b.left as f32, b.top as f32, b.right as f32, b.bottom as f32, scale(4, self.dpi) as f32, color, &page);
+        let r = scale(4, self.dpi) as f32;
+        let mix = |c: u32| crate::icons::mix(c, self.pal.text, 40);
+        let apply = if self.custom_hot == Some(true) { mix(self.pal.accent) } else { self.pal.accent };
+        canvas.round_rect(a.left as f32, a.top as f32, a.right as f32, a.bottom as f32, r, apply, &page);
+        // Cancel: the quiet button (the colour of hovered rows).
+        let cancel = if self.custom_hot == Some(false) { crate::icons::mix(self.pal.hover, self.pal.text, 15) } else { self.pal.hover };
+        canvas.round_rect(c.left as f32, c.top as f32, c.right as f32, c.bottom as f32, r, cancel, &page);
         gdi::with_font(dc, self.fonts.ui, || {
             gdi::text_color(dc, self.pal.back);
-            draw_text(dc, &tr("Apply"), &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            draw_text(dc, &tr("Apply"), &a, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            gdi::text_color(dc, self.pal.text);
+            draw_text(dc, &tr("Cancel"), &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         });
+        unsafe { RestoreDC(dc, save) };
     }
 
     fn layout_specimen(&mut self) {
@@ -1568,6 +1638,152 @@ impl Viewer {
         self.tv.layout(dc, &c, self.bar_h, self.dpi, sb, &st);
         unsafe { ReleaseDC(self.hwnd, dc) };
         self.update_scrollbar();
+        self.invalidate();
+    }
+
+    // -- Settings tab --
+
+    fn settings_fonts(&self) -> crate::settings_page::PageFonts {
+        crate::settings_page::PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, code: self.fonts.code }
+    }
+
+    fn layout_settings(&mut self) {
+        let (c, sb) = (self.client(), self.sb_width());
+        let dc = unsafe { GetDC(self.hwnd) };
+        let f = self.settings_fonts();
+        self.stv.layout(dc, &c, self.bar_h, self.dpi, sb, &f, self.settings.settings_info);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        self.update_scrollbar();
+        self.invalidate();
+    }
+
+    fn settings_click(&mut self, x: i32, y: i32) {
+        use crate::settings_page::Action;
+        self.stv.hover = self.stv.hover_at(self.dpi, x, y);
+        match self.stv.click(self.dpi, x, y) {
+            Action::None => {}
+            Action::ToggleInfo => {
+                self.settings.settings_info = !self.settings.settings_info;
+                self.hide_tip();
+                self.layout_settings();
+            }
+            Action::EditCode(row, theme) => self.start_color_edit(row, theme),
+            Action::PickColor(row, theme) => self.pick_color(row, theme),
+        }
+    }
+
+    /// A theme colour changed: the palette of the theme in use follows at
+    /// once (every tab).
+    fn set_theme_color(&mut self, row: usize, theme: usize, c: u32) {
+        if self.settings.theme[theme][row] == c {
+            return;
+        }
+        self.settings.theme[theme][row] = c;
+        if theme == self.dark as usize {
+            self.pal = palette(&self.settings, self.dark);
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            for e in [self.toc_edit, self.cov_edit, self.custom_edit, self.color_edit] {
+                if !e.is_null() {
+                    unsafe { InvalidateRect(e, std::ptr::null(), 1) };
+                }
+            }
+        }
+        self.invalidate();
+    }
+
+    /// The colour dialog of Windows (all colours open, the custom colours
+    /// kept while the window is open).
+    fn pick_color(&mut self, row: usize, theme: usize) {
+        use windows_sys::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+        self.end_color_edit(true);
+        self.hide_tip();
+        let mut cc: CHOOSECOLORW = unsafe { std::mem::zeroed() };
+        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
+        cc.hwndOwner = self.hwnd;
+        cc.rgbResult = gdi::rgb(self.settings.theme[theme][row]);
+        cc.lpCustColors = self.custom_colors.as_mut_ptr();
+        cc.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
+        if unsafe { ChooseColorW(&mut cc) } != 0 {
+            // COLORREF (0x00BBGGRR) back to 0xRRGGBB: the same swap.
+            self.set_theme_color(row, theme, gdi::rgb(cc.rgbResult));
+        }
+    }
+
+    /// Click on a code: an EDIT over it with the code selected; Enter or a
+    /// click elsewhere keeps it, Esc drops it.
+    fn start_color_edit(&mut self, row: usize, theme: usize) {
+        if self.color_cell == Some((row, theme)) {
+            return;
+        }
+        self.end_color_edit(true);
+        let class = wide("EDIT");
+        let style = WS_CHILD | ES_AUTOHSCROLL as u32;
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, self.hwnd, ID_COLOR_EDIT as _, ini::module_handle(), std::ptr::null()) };
+        if e.is_null() {
+            return;
+        }
+        let t = wide(&crate::config::hex(self.settings.theme[theme][row]));
+        unsafe {
+            SendMessageW(e, WM_SETFONT, self.fonts.code as WPARAM, 1);
+            SetWindowTextW(e, t.as_ptr());
+            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 16, 0);
+            SetWindowSubclass(e, Some(color_edit_proc), 3, 0);
+        }
+        self.color_edit = e;
+        self.color_cell = Some((row, theme));
+        self.hide_tip();
+        self.place_color_edit();
+        unsafe {
+            SetFocus(e);
+            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1);
+        }
+        self.invalidate();
+    }
+
+    /// The code editor follows its cell (scrolling); hidden off the page.
+    fn place_color_edit(&mut self) {
+        let Some((row, theme)) = self.color_cell else { return };
+        let at = (self.tab == TAB_SETTINGS).then(|| self.stv.code_rect(self.dpi, row, theme)).flatten();
+        unsafe {
+            match at {
+                Some(r) => {
+                    let dc = GetDC(self.hwnd);
+                    let h = gdi::with_font(dc, self.fonts.code, || gdi::line_height(dc)) + 2;
+                    ReleaseDC(self.hwnd, dc);
+                    let x = r.left + scale(6, self.dpi);
+                    let top = r.top + (r.bottom - r.top - h) / 2;
+                    MoveWindow(self.color_edit, x, top, (r.right - x - scale(2, self.dpi)).max(1), h, 1);
+                    ShowWindow(self.color_edit, SW_SHOWNA);
+                }
+                None => {
+                    ShowWindow(self.color_edit, SW_HIDE);
+                }
+            }
+        }
+    }
+
+    /// The code editor closes: `apply` takes a valid code (empty: the
+    /// default colour); a code that is not a colour changes nothing.
+    fn end_color_edit(&mut self, apply: bool) {
+        if self.color_edit.is_null() {
+            return;
+        }
+        let text = window_text(self.color_edit);
+        let cell = self.color_cell.take();
+        let e = std::mem::replace(&mut self.color_edit, std::ptr::null_mut());
+        unsafe {
+            if GetFocus() == e {
+                SetFocus(self.hwnd);
+            }
+            DestroyWindow(e);
+        }
+        if let (true, Some((row, theme))) = (apply, cell) {
+            let t = text.trim();
+            let def = if theme == 0 { crate::config::THEME_COLORS[row].1 } else { crate::config::THEME_COLORS[row].2 };
+            if let Some(c) = if t.is_empty() { Some(def) } else { crate::config::parse_hex(t) } {
+                self.set_theme_color(row, theme, c);
+            }
+        }
         self.invalidate();
     }
 
@@ -1837,6 +2053,9 @@ impl Viewer {
             if tab == TAB_TYPETESTER {
                 self.ensure_typetester();
             }
+            if tab == TAB_SETTINGS {
+                self.layout_settings();
+            }
             self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
@@ -1962,6 +2181,17 @@ impl Viewer {
         if c.source != o.source {
             self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
         }
+        // Theme colours: [ThemeLight], [ThemeDark]; the Settings switch.
+        for (t, sec) in crate::config::SEC_THEMES.iter().enumerate() {
+            for (i, (key, ..)) in crate::config::THEME_COLORS.iter().enumerate() {
+                if self.settings.theme[t][i] != old.theme[t][i] {
+                    self.store.set(sec, key, &crate::config::hex(self.settings.theme[t][i]));
+                }
+            }
+        }
+        if self.settings.settings_info != old.settings_info {
+            self.store.set(SEC_CACHE, "SettingsInfo", if self.settings.settings_info { "1" } else { "0" });
+        }
         for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs), ("CoverageBlockSort", c.blocks, o.blocks)] {
             if new != was {
                 self.store.set(SEC_CACHE, k, &new.to_text());
@@ -2038,6 +2268,10 @@ impl Viewer {
                 TAB_TYPETESTER => {
                     let st = self.settings.typetester.clone();
                     self.tv.paint(mem, canvas, &self.pal, self.dpi, &st);
+                }
+                TAB_SETTINGS => {
+                    let f = self.settings_fonts();
+                    self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.settings.theme, self.color_cell);
                 }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
@@ -2331,13 +2565,13 @@ impl Viewer {
             self.invalidate();
         }
         if self.tab == TAB_SPECIMEN {
-            let hot = self.custom_apply.is_some_and(|b| in_rect(&b, x, y));
-            if hot != self.apply_hot {
-                self.apply_hot = hot;
+            let hot = self.custom_button_at(x, y);
+            if hot != self.custom_hot {
+                self.custom_hot = hot;
                 self.invalidate();
             }
-            if hot {
-                self.show_tip(Some((7 << 28, tr("ApplyTip"))));
+            if let Some(apply) = hot {
+                self.show_tip(Some(if apply { (7 << 28, tr("ApplyTip")) } else { ((7 << 28) + 1, tr("CancelTip")) }));
                 return;
             }
             if self.sv.drag.is_some() {
@@ -2366,6 +2600,14 @@ impl Viewer {
                 self.invalidate();
             }
             self.show_tip(self.tv.tip(&self.settings.typetester));
+        }
+        if self.tab == TAB_SETTINGS {
+            let h = self.stv.hover_at(self.dpi, x, y);
+            if h != self.stv.hover {
+                self.stv.hover = h;
+                self.invalidate();
+            }
+            self.show_tip(self.stv.tip(self.settings.settings_info, &self.settings.theme));
         }
         if self.tab == TAB_COVERAGE {
             let h = self.cv.hover_at(self.dpi, x, y);
@@ -2516,11 +2758,11 @@ impl Viewer {
             return;
         }
         if self.tab == TAB_SPECIMEN && y >= self.bar_h {
-            if self.custom_apply.is_some_and(|b| in_rect(&b, x, y)) {
-                self.end_custom_edit(true);
+            if let Some(apply) = self.custom_button_at(x, y) {
+                self.end_custom_edit(apply);
                 return;
             }
-            if self.custom_frame.is_some_and(|f| in_rect(&f, x, y)) {
+            if self.custom_frame.is_some_and(|f| in_rect(&f, x, y)) && self.sv.page_rect().is_some_and(|p| in_rect(&p, x, y)) {
                 return;
             }
             if double && self.custom_edit.is_null() && self.sv.custom_area().is_some_and(|a| in_rect(&a, x, y)) {
@@ -2532,6 +2774,10 @@ impl Viewer {
         }
         if self.tab == TAB_TYPETESTER && y >= self.bar_h {
             self.typetester_click(x, y);
+            return;
+        }
+        if self.tab == TAB_SETTINGS && y >= self.bar_h {
+            self.settings_click(x, y);
             return;
         }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
@@ -2949,7 +3195,7 @@ impl Viewer {
             }
             return;
         }
-        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TYPETESTER) {
+        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TYPETESTER | TAB_SETTINGS) {
             return;
         }
         let page_h = self.view_h();
@@ -3028,7 +3274,7 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TYPETESTER) {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TYPETESTER | TAB_SETTINGS) {
             return;
         }
         if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN | TAB_TYPETESTER) {
@@ -3183,6 +3429,33 @@ unsafe extern "system" fn custom_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
     }
 }
 
+/// The colour code editor: Enter keeps the code, Esc drops it, leaving it
+/// (another click) keeps it.
+unsafe extern "system" fn color_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match msg {
+        WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL) as LRESULT,
+        WM_KEYDOWN if wparam as u16 == VK_RETURN => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_APPLY, 0, 0) };
+            0
+        }
+        WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_CANCEL, 0, 0) };
+            0
+        }
+        WM_KILLFOCUS => {
+            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_APPLY, 0, 0) };
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+        // Enter and Esc beep in a one-line EDIT: neither.
+        WM_CHAR if wparam == 0x0D || wparam == 0x1B => 0,
+        WM_CHAR if wparam == 0x01 => {
+            unsafe { SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1) };
+            0
+        }
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
 unsafe extern "system" fn toc_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL) as LRESULT,
@@ -3326,7 +3599,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_CTLCOLOREDIT => {
             let v = viewer_of(hwnd)?;
-            if lparam as HWND != v.toc_edit && lparam as HWND != v.cov_edit && lparam as HWND != v.custom_edit {
+            if ![v.toc_edit, v.cov_edit, v.custom_edit, v.color_edit].contains(&(lparam as HWND)) {
                 return None;
             }
             let dc = wparam as HDC;
@@ -3342,6 +3615,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_CUSTOM_APPLY | WM_CUSTOM_CANCEL => {
             viewer_of(hwnd)?.end_custom_edit(msg == WM_CUSTOM_APPLY);
+            Some(0)
+        }
+        WM_COLOR_APPLY | WM_COLOR_CANCEL => {
+            viewer_of(hwnd)?.end_color_edit(msg == WM_COLOR_APPLY);
             Some(0)
         }
         WM_KEYDOWN => {
@@ -3405,7 +3682,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 ScreenToClient(hwnd, &mut pt);
             }
             // Space held over the outline drawing: the hand that moves it.
-            if v.tab == TAB_SPECIMEN && v.custom_apply.is_some_and(|b| in_rect(&b, pt.x, pt.y)) {
+            if v.tab == TAB_SPECIMEN && v.custom_button_at(pt.x, pt.y).is_some() {
                 unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND)) };
                 return Some(1);
             }
@@ -3422,6 +3699,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
                 || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
                 || (v.tab == TAB_TYPETESTER && pt.y >= v.bar_h && v.tv.is_button())
+                || (v.tab == TAB_SETTINGS && pt.y >= v.bar_h && v.stv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics | GHover::PanelBtn));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };

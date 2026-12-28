@@ -42,6 +42,8 @@ mod plugin;
 #[cfg(windows)]
 mod popup_menu;
 #[cfg(windows)]
+mod settings_page;
+#[cfg(windows)]
 mod specimen_page;
 #[cfg(windows)]
 mod typetester_page;
