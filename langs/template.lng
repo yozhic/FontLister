@@ -1,6 +1,6 @@
 ﻿; FontLister interface language file (UTF-8).
 ; Use: copy this file to langs\<code>.lng (three letters, e.g. deu.lng),
-; write the translations after "=" and set [Preferences] Language=<code>
+; write the translations after "=" and set [General] Language=<code>
 ; in FontLister.ini. Lines starting with ";" are comments.
 ; An empty or missing text uses the built-in English.
 ; %1, %2 = values inserted by the plugin. \n = line break.
@@ -513,6 +513,44 @@ NoFeatures=The font has no OpenType Features.
 NoTexts=No texts: config\typetester.cfg is empty.
 
 ; --- Settings ---
+; General
+GeneralTitle=General
+; Value
+ColValue=Value
+; Windows: %1
+GenDefault=Windows: %1
+; Interface theme
+GenTheme=Interface theme
+; Light or dark interface. Total Commander: as Total Commander shows it (version 10 and later).
+GenThemeInfo=Light or dark interface. Total Commander: as Total Commander shows it (version 10 and later).
+; Total Commander
+GenThemeTc=Total Commander
+; Light
+GenThemeLight=Light
+; Dark
+GenThemeDark=Dark
+; Language
+GenLanguage=Language
+; The language of the interface: English (built in) or a file in the langs folder.
+GenLanguageInfo=The language of the interface: English (built in) or a file in the langs folder.
+; English (built in)
+GenLanguageBuiltIn=English (built in)
+; Number format
+GenNumberFormat=Number format
+; How numbers are written (172,808 and 1.5 or 172 808 and 1,5): system = as in Windows, or a locale name, e.g. en_US, ru_RU, de_DE. Empty: system.
+GenNumberFormatInfo=How numbers are written (172,808 and 1.5 or 172 808 and 1,5): system = as in Windows, or a locale name, e.g. en_US, ru_RU, de_DE. Empty: system.
+; Interface font
+GenFont=Interface font
+; The font of the tabs, Info and the panels. Empty: the Windows message font.
+GenFontInfo=The font of the tabs, Info and the panels. Empty: the Windows message font.
+; Interface font size
+GenFontSize=Interface font size
+; Points, 6 to 36. Empty: the Windows size.
+GenFontSizeInfo=Points, 6 to 36. Empty: the Windows size.
+; Diagnostic log
+GenDebugLog=Diagnostic log
+; Writes the calls from Total Commander to %TEMP%\FontLister.log.
+GenDebugLogInfo=Writes the calls from Total Commander to %TEMP%\FontLister.log.
 ; Theme
 ThemeTitle=Theme
 ; Scope
@@ -643,12 +681,8 @@ NothingToSearch=Nothing to search on this tab.
 ; --- Specimen ---
 ; Apply
 Apply=Apply
-; Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
-ApplyTip=Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back.
 ; Cancel
 Cancel=Cancel
-; Close the editor and leave the text as it was (Esc).
-CancelTip=Close the editor and leave the text as it was (Esc).
 
 ; --- Messages ---
 ; Unable to read the font: %1

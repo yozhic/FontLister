@@ -1087,7 +1087,7 @@ pub fn filter(db: &Db, scripts: &[ScriptRow], query: &str, unsupported_langs: bo
 // ---------------------------------------------------------------------------
 // Numbers as text
 
-/// The thousands separator and the decimal sign ([Preferences]
+/// The thousands separator and the decimal sign ([General]
 /// NumberFormat, set by the window from Windows); empty: "," and ".".
 static NUMBER_FORMAT: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
 

@@ -1,4 +1,4 @@
-//! Diagnostic log: [Preferences] DebugLog=1 writes the calls from Total Commander
+//! Diagnostic log: [General] DebugLog=1 writes the calls from Total Commander
 //! (ListLoadW, ListLoadNextW, ListCloseWindow, …) and the keys that reach the
 //! plugin to %TEMP%\FontLister.log. Off by default.
 

@@ -54,10 +54,10 @@ const WM_TOC_ENTER: u32 = WM_APP + 2;
 const WM_CUSTOM_APPLY: u32 = WM_APP + 3;
 const WM_CUSTOM_CANCEL: u32 = WM_APP + 4;
 const ID_CUSTOM_EDIT: usize = 102;
-/// Settings: the colour code edited in place, Enter and Esc in it.
-const ID_COLOR_EDIT: usize = 103;
-const WM_COLOR_APPLY: u32 = WM_APP + 5;
-const WM_COLOR_CANCEL: u32 = WM_APP + 6;
+/// Settings: a field edited in place, Enter and Esc in it.
+const ID_FIELD_EDIT: usize = 103;
+const WM_FIELD_APPLY: u32 = WM_APP + 5;
+const WM_FIELD_CANCEL: u32 = WM_APP + 6;
 const MK_CONTROL_FLAG: usize = 0x0008;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,8 +90,12 @@ struct Viewer {
     custom_hot: Option<bool>,
     /// Settings: the EDIT over a colour code (null: not editing) and its
     /// cell (row, theme).
-    color_edit: HWND,
-    color_cell: Option<(usize, usize)>,
+    field_edit: HWND,
+    edit_field: Option<crate::settings_page::Field>,
+    /// Total Commander shows the dark theme (the last word of Lister).
+    tc_dark: bool,
+    /// The General values the Settings page shows.
+    general: crate::settings_page::General,
     /// The custom colours of the colour dialog (while the window is open).
     custom_colors: [u32; 16],
     tip: HWND,
@@ -368,8 +372,10 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         custom_apply: None,
         custom_cancel: None,
         custom_hot: None,
-        color_edit: std::ptr::null_mut(),
-        color_cell: None,
+        field_edit: std::ptr::null_mut(),
+        edit_field: None,
+        tc_dark: show_flags & LCP_DARKMODE != 0,
+        general: Default::default(),
         custom_colors: [0x00FF_FFFF; 16],
         tip,
         tip_for: None,
@@ -472,6 +478,7 @@ pub fn load_next(hwnd: HWND, path: &Path, show_flags: i32) -> bool {
     v.reset_glyphs();
     v.found = None;
     v.stop_flash();
+    v.tc_dark = show_flags & LCP_DARKMODE != 0;
     if v.settings.ui_theme == UiTheme::Tc {
         v.set_dark(resolve_dark(&v.settings, show_flags));
     }
@@ -510,7 +517,7 @@ pub fn hook_key(vk: u16) -> bool {
         return false;
     }
     // The colour code editor (Settings): Enter, Ctrl+A …
-    if !v.color_edit.is_null() && focus == v.color_edit {
+    if !v.field_edit.is_null() && focus == v.field_edit {
         return false;
     }
     // Glyphs: Enter opens the outline panel; Space held fills the glyph.
@@ -732,6 +739,7 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
             true
         }
         LC_NEWPARAMS => {
+            v.tc_dark = param & LCP_DARKMODE != 0;
             if v.settings.ui_theme == UiTheme::Tc {
                 v.set_dark(param & LCP_DARKMODE != 0);
             }
@@ -741,7 +749,7 @@ pub fn command(hwnd: HWND, cmd: i32, param: i32) -> bool {
     }
 }
 
-/// [Preferences] NumberFormat: the thousands separator and the decimal sign
+/// [General] NumberFormat: the thousands separator and the decimal sign
 /// of a locale from Windows ("system": the user's region settings). A
 /// locale Windows does not know: 1,234.5.
 fn apply_number_format(name: &str) {
@@ -803,6 +811,13 @@ impl Viewer {
         self.sv.make_fonts(&self.settings.specimen, &face, h, self.dpi);
         self.tv.make_fonts(&face, h);
         self.op.make_fonts(&face, h, self.dpi);
+        // Editors open while the fonts change take the new ones.
+        for e in [self.custom_edit, self.field_edit] {
+            if !e.is_null() {
+                let f = if e == self.field_edit && matches!(self.edit_field, Some(crate::settings_page::Field::Color(..))) { self.fonts.code } else { self.fonts.ui };
+                unsafe { SendMessageW(e, WM_SETFONT, f as WPARAM, 1) };
+            }
+        }
         for (edit, key) in [(self.toc_edit, "TocFilter"), (self.cov_edit, "CoverageFilter")] {
             if !edit.is_null() {
                 let cue = wide(&tr(key));
@@ -1187,7 +1202,7 @@ impl Viewer {
         self.place_cov_edit();
         let Some((r, content, top)) = self.scroll_view() else {
             self.place_custom_edit();
-            self.place_color_edit();
+            self.place_field_edit();
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
         };
@@ -1196,7 +1211,7 @@ impl Viewer {
         self.set_top(top);
         // After the page position is final: the editors follow their text.
         self.place_custom_edit();
-        self.place_color_edit();
+        self.place_field_edit();
         // Child windows draw over the page: hidden under the outline panel.
         let show = content > view_h && !self.outline_covers();
         unsafe {
@@ -1263,8 +1278,8 @@ impl Viewer {
     /// Esc: empties a filter field, leaves it, closes the language panel.
     /// false: nothing to do here, Lister closes as usual.
     fn on_escape(&mut self, focus: HWND) -> bool {
-        if !self.color_edit.is_null() {
-            self.end_color_edit(false);
+        if !self.field_edit.is_null() {
+            self.end_field_edit(false);
             return true;
         }
         // The open editor takes Esc even when the focus left it.
@@ -1400,6 +1415,9 @@ impl Viewer {
             SendMessageW(e, WM_SETFONT, self.fonts.ui as WPARAM, 1);
             SetWindowTextW(e, t.as_ptr());
             SetWindowSubclass(e, Some(custom_edit_proc), 2, 0);
+            // Its scroll bar in the colours of the theme.
+            let theme = wide(if self.dark { "DarkMode_Explorer" } else { "Explorer" });
+            SetWindowTheme(e, theme.as_ptr(), std::ptr::null());
         }
         self.custom_edit = e;
         self.hide_tip();
@@ -1512,12 +1530,21 @@ impl Viewer {
             let text = window_text(self.custom_edit).replace("\r\n", "\n");
             self.settings.specimen.custom_own = (!text.trim().is_empty()).then_some(text);
         }
-        unsafe { DestroyWindow(self.custom_edit) };
+        // The page under the editor is drawn before it shows (no flash of an
+        // undrawn area where the editor was): drawing waits until all is done.
+        unsafe {
+            SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
+            SetFocus(self.hwnd);
+            DestroyWindow(self.custom_edit);
+        }
         self.custom_edit = std::ptr::null_mut();
         (self.custom_frame, self.custom_apply, self.custom_cancel, self.custom_hot) = (None, None, None, None);
         self.hide_tip();
-        unsafe { SetFocus(self.hwnd) };
         self.layout_specimen();
+        unsafe {
+            SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+            RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
     }
 
     /// The frame of the editor and the Apply and Cancel buttons (after the
@@ -1653,22 +1680,118 @@ impl Viewer {
         let f = self.settings_fonts();
         self.stv.layout(dc, &c, self.bar_h, self.dpi, sb, &f, self.settings.settings_info);
         unsafe { ReleaseDC(self.hwnd, dc) };
+        self.general = self.general_values();
         self.update_scrollbar();
         self.invalidate();
     }
 
     fn settings_click(&mut self, x: i32, y: i32) {
         use crate::settings_page::Action;
-        self.stv.hover = self.stv.hover_at(self.dpi, x, y);
-        match self.stv.click(self.dpi, x, y) {
+        let f = self.settings_fonts();
+        let dc = unsafe { GetDC(self.hwnd) };
+        self.stv.hover = self.stv.hover_at(dc, &f, self.dpi, x, y);
+        let action = self.stv.click(dc, &f, self.dpi, x, y);
+        unsafe { ReleaseDC(self.hwnd, dc) };
+        match action {
             Action::None => {}
             Action::ToggleInfo => {
                 self.settings.settings_info = !self.settings.settings_info;
                 self.hide_tip();
                 self.layout_settings();
             }
-            Action::EditCode(row, theme) => self.start_color_edit(row, theme),
+            Action::Edit(field) => self.start_field_edit(field),
             Action::PickColor(row, theme) => self.pick_color(row, theme),
+            Action::SetUiTheme(t) => {
+                self.end_field_edit(true);
+                if t != self.settings.ui_theme {
+                    self.settings.ui_theme = t;
+                    let dark = match t {
+                        UiTheme::Light => false,
+                        UiTheme::Dark => true,
+                        UiTheme::Tc => self.tc_dark,
+                    };
+                    self.set_dark(dark);
+                    self.layout_settings();
+                }
+            }
+            Action::LanguageMenu(at) => self.language_menu(at),
+            Action::ToggleDebugLog => {
+                self.end_field_edit(true);
+                self.settings.debug_log = !self.settings.debug_log;
+                crate::log::set_enabled(self.settings.debug_log);
+                self.layout_settings();
+            }
+        }
+    }
+
+    /// The values of the General rows as the Settings page shows them.
+    fn general_values(&self) -> crate::settings_page::General {
+        let (sys_face, sys_h) = gdi::message_font();
+        let language = if self.settings.language == "eng" {
+            tr("GenLanguageBuiltIn")
+        } else {
+            let name = ini::languages().into_iter().find(|(c, _)| *c == self.settings.language).map(|(_, n)| n);
+            match name {
+                Some(n) if n != self.settings.language => format!("{n} ({})", self.settings.language),
+                _ => self.settings.language.clone(),
+            }
+        };
+        crate::settings_page::General {
+            ui_theme: UiTheme::ALL.iter().position(|&t| t == self.settings.ui_theme).unwrap_or(0),
+            language,
+            number_format: self.settings.number_format.clone(),
+            font: self.settings.ui_font.clone(),
+            font_default: sys_face,
+            font_size: self.settings.ui_font_size,
+            size_default: ((sys_h.abs() * 72) as f32 / self.dpi.max(1) as f32).round() as i32,
+            debug_log: self.settings.debug_log,
+        }
+    }
+
+    /// The language menu: English (built in) and the files of the langs
+    /// folder; the interface takes the chosen one at once.
+    fn language_menu(&mut self, at: RECT) {
+        self.end_field_edit(true);
+        self.hide_tip();
+        let mut items = vec![("eng".to_string(), tr("GenLanguageBuiltIn"))];
+        items.extend(ini::languages().into_iter().map(|(c, n)| {
+            let label = if n == c { c.clone() } else { format!("{n} ({c})") };
+            (c, label)
+        }));
+        let chosen = unsafe {
+            let menu = CreatePopupMenu();
+            for (i, (code, label)) in items.iter().enumerate() {
+                let w = wide(&label.replace('&', "&&"));
+                let flags = MF_STRING | if *code == self.settings.language { MF_CHECKED } else { 0 };
+                AppendMenuW(menu, flags, CMD_TEXT_BASE + i, w.as_ptr());
+            }
+            let mut pt = POINT { x: at.left, y: at.bottom };
+            ClientToScreen(self.hwnd, &mut pt);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
+            DestroyMenu(menu);
+            (cmd as usize).checked_sub(CMD_TEXT_BASE)
+        };
+        if let Some((code, _)) = chosen.and_then(|i| items.get(i)) {
+            if *code != self.settings.language {
+                self.settings.language = code.clone();
+                ini::load_language(code);
+                self.refresh_ui();
+            }
+        }
+    }
+
+    /// The language, the number format or the interface font changed:
+    /// every text of the window again (the open tab at once, the others
+    /// when opened).
+    fn refresh_ui(&mut self) {
+        apply_number_format(&self.settings.number_format);
+        self.doc = self.file.info(self.face);
+        self.face_names = self.file.face_names();
+        self.reset_glyphs();
+        self.make_fonts();
+        self.relayout();
+        if self.tab == TAB_SETTINGS {
+            self.layout_settings();
         }
     }
 
@@ -1682,7 +1805,7 @@ impl Viewer {
         if theme == self.dark as usize {
             self.pal = palette(&self.settings, self.dark);
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            for e in [self.toc_edit, self.cov_edit, self.custom_edit, self.color_edit] {
+            for e in [self.toc_edit, self.cov_edit, self.custom_edit, self.field_edit] {
                 if !e.is_null() {
                     unsafe { InvalidateRect(e, std::ptr::null(), 1) };
                 }
@@ -1695,7 +1818,7 @@ impl Viewer {
     /// kept while the window is open).
     fn pick_color(&mut self, row: usize, theme: usize) {
         use windows_sys::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
-        self.end_color_edit(true);
+        self.end_field_edit(true);
         self.hide_tip();
         let mut cc: CHOOSECOLORW = unsafe { std::mem::zeroed() };
         cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
@@ -1709,30 +1832,42 @@ impl Viewer {
         }
     }
 
-    /// Click on a code: an EDIT over it with the code selected; Enter or a
+    /// The text of a field as the editor starts with it.
+    fn field_text(&self, field: crate::settings_page::Field) -> String {
+        use crate::settings_page::Field;
+        match field {
+            Field::Color(row, theme) => crate::config::hex(self.settings.theme[theme][row]),
+            Field::NumberFormat => self.settings.number_format.clone(),
+            Field::Font => self.settings.ui_font.clone(),
+            Field::FontSize => if self.settings.ui_font_size > 0 { self.settings.ui_font_size.to_string() } else { String::new() },
+        }
+    }
+
+    /// Click on a field: an EDIT over it with its text selected; Enter or a
     /// click elsewhere keeps it, Esc drops it.
-    fn start_color_edit(&mut self, row: usize, theme: usize) {
-        if self.color_cell == Some((row, theme)) {
+    fn start_field_edit(&mut self, field: crate::settings_page::Field) {
+        if self.edit_field == Some(field) {
             return;
         }
-        self.end_color_edit(true);
+        self.end_field_edit(true);
         let class = wide("EDIT");
         let style = WS_CHILD | ES_AUTOHSCROLL as u32;
-        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, self.hwnd, ID_COLOR_EDIT as _, ini::module_handle(), std::ptr::null()) };
+        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, self.hwnd, ID_FIELD_EDIT as _, ini::module_handle(), std::ptr::null()) };
         if e.is_null() {
             return;
         }
-        let t = wide(&crate::config::hex(self.settings.theme[theme][row]));
+        let font = if matches!(field, crate::settings_page::Field::Color(..)) { self.fonts.code } else { self.fonts.ui };
+        let t = wide(&self.field_text(field));
         unsafe {
-            SendMessageW(e, WM_SETFONT, self.fonts.code as WPARAM, 1);
+            SendMessageW(e, WM_SETFONT, font as WPARAM, 1);
             SetWindowTextW(e, t.as_ptr());
-            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 16, 0);
-            SetWindowSubclass(e, Some(color_edit_proc), 3, 0);
+            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 31, 0);
+            SetWindowSubclass(e, Some(field_edit_proc), 3, 0);
         }
-        self.color_edit = e;
-        self.color_cell = Some((row, theme));
+        self.field_edit = e;
+        self.edit_field = Some(field);
         self.hide_tip();
-        self.place_color_edit();
+        self.place_field_edit();
         unsafe {
             SetFocus(e);
             SendMessageW(e, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1);
@@ -1740,49 +1875,76 @@ impl Viewer {
         self.invalidate();
     }
 
-    /// The code editor follows its cell (scrolling); hidden off the page.
-    fn place_color_edit(&mut self) {
-        let Some((row, theme)) = self.color_cell else { return };
-        let at = (self.tab == TAB_SETTINGS).then(|| self.stv.code_rect(self.dpi, row, theme)).flatten();
+    /// The field editor follows its field (scrolling); hidden off the page.
+    fn place_field_edit(&mut self) {
+        let Some(field) = self.edit_field else { return };
+        let at = (self.tab == TAB_SETTINGS).then(|| self.stv.field_rect(self.dpi, field)).flatten();
+        let font = if matches!(field, crate::settings_page::Field::Color(..)) { self.fonts.code } else { self.fonts.ui };
         unsafe {
             match at {
                 Some(r) => {
                     let dc = GetDC(self.hwnd);
-                    let h = gdi::with_font(dc, self.fonts.code, || gdi::line_height(dc)) + 2;
+                    let h = gdi::with_font(dc, font, || gdi::line_height(dc)) + 2;
                     ReleaseDC(self.hwnd, dc);
                     let x = r.left + scale(6, self.dpi);
                     let top = r.top + (r.bottom - r.top - h) / 2;
-                    MoveWindow(self.color_edit, x, top, (r.right - x - scale(2, self.dpi)).max(1), h, 1);
-                    ShowWindow(self.color_edit, SW_SHOWNA);
+                    MoveWindow(self.field_edit, x, top, (r.right - x - scale(4, self.dpi)).max(1), h, 1);
+                    ShowWindow(self.field_edit, SW_SHOWNA);
                 }
                 None => {
-                    ShowWindow(self.color_edit, SW_HIDE);
+                    ShowWindow(self.field_edit, SW_HIDE);
                 }
             }
         }
     }
 
-    /// The code editor closes: `apply` takes a valid code (empty: the
-    /// default colour); a code that is not a colour changes nothing.
-    fn end_color_edit(&mut self, apply: bool) {
-        if self.color_edit.is_null() {
+    /// The field editor closes: `apply` takes a valid value (empty: the
+    /// default); a value that is not valid changes nothing.
+    fn end_field_edit(&mut self, apply: bool) {
+        use crate::settings_page::Field;
+        if self.field_edit.is_null() {
             return;
         }
-        let text = window_text(self.color_edit);
-        let cell = self.color_cell.take();
-        let e = std::mem::replace(&mut self.color_edit, std::ptr::null_mut());
+        let text = window_text(self.field_edit);
+        let field = self.edit_field.take();
+        let e = std::mem::replace(&mut self.field_edit, std::ptr::null_mut());
         unsafe {
             if GetFocus() == e {
                 SetFocus(self.hwnd);
             }
             DestroyWindow(e);
         }
-        if let (true, Some((row, theme))) = (apply, cell) {
-            let t = text.trim();
-            let def = if theme == 0 { crate::config::THEME_COLORS[row].1 } else { crate::config::THEME_COLORS[row].2 };
-            if let Some(c) = if t.is_empty() { Some(def) } else { crate::config::parse_hex(t) } {
-                self.set_theme_color(row, theme, c);
+        let t = text.trim();
+        match (apply, field) {
+            (true, Some(Field::Color(row, theme))) => {
+                let def = if theme == 0 { crate::config::THEME_COLORS[row].1 } else { crate::config::THEME_COLORS[row].2 };
+                if let Some(c) = if t.is_empty() { Some(def) } else { crate::config::parse_hex(t) } {
+                    self.set_theme_color(row, theme, c);
+                }
             }
+            (true, Some(Field::NumberFormat)) => {
+                if let Some(v) = crate::config::valid_number_format(t).filter(|v| *v != self.settings.number_format) {
+                    self.settings.number_format = v;
+                    self.refresh_ui();
+                }
+            }
+            (true, Some(Field::Font)) => {
+                if crate::config::valid_font_name(t) && t != self.settings.ui_font {
+                    self.settings.ui_font = t.to_string();
+                    self.refresh_ui();
+                }
+            }
+            (true, Some(Field::FontSize)) => {
+                let v = if t.is_empty() { Some(0) } else { t.parse::<i32>().ok().filter(|v| crate::config::FONT_SIZE_RANGE.contains(v)) };
+                if let Some(v) = v.filter(|v| *v != self.settings.ui_font_size) {
+                    self.settings.ui_font_size = v;
+                    self.refresh_ui();
+                }
+            }
+            _ => {}
+        }
+        if self.tab == TAB_SETTINGS {
+            self.layout_settings();
         }
         self.invalidate();
     }
@@ -2094,7 +2256,10 @@ impl Viewer {
             if !self.tip.is_null() {
                 SetWindowTheme(self.tip, theme.as_ptr(), std::ptr::null());
             }
-            for e in [self.toc_edit, self.cov_edit] {
+            if !self.custom_edit.is_null() {
+                SetWindowTheme(self.custom_edit, theme.as_ptr(), std::ptr::null());
+            }
+            for e in [self.toc_edit, self.cov_edit, self.custom_edit] {
                 if !e.is_null() {
                     InvalidateRect(e, std::ptr::null(), 1);
                 }
@@ -2180,6 +2345,20 @@ impl Viewer {
         }
         if c.source != o.source {
             self.store.set(SEC_CACHE, "CoverageSource", if c.source == crate::coverage::Source::Unicode { "unicode" } else { "hyperglot" });
+        }
+        // [General] (the Settings tab).
+        let prefs: [(&str, String, String); 6] = [
+            ("UITheme", s.ui_theme.to_text().into(), old.ui_theme.to_text().into()),
+            ("Language", s.language.clone(), old.language.clone()),
+            ("NumberFormat", s.number_format.clone(), old.number_format.clone()),
+            ("Font", s.ui_font.clone(), old.ui_font.clone()),
+            ("FontSize", if s.ui_font_size > 0 { s.ui_font_size.to_string() } else { String::new() }, if old.ui_font_size > 0 { old.ui_font_size.to_string() } else { String::new() }),
+            ("DebugLog", b(s.debug_log).into(), b(old.debug_log).into()),
+        ];
+        for (k, new, was) in prefs {
+            if new != was {
+                self.store.set(crate::config::SEC_PREFS, k, &new);
+            }
         }
         // Theme colours: [ThemeLight], [ThemeDark]; the Settings switch.
         for (t, sec) in crate::config::SEC_THEMES.iter().enumerate() {
@@ -2271,7 +2450,7 @@ impl Viewer {
                 }
                 TAB_SETTINGS => {
                     let f = self.settings_fonts();
-                    self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.settings.theme, self.color_cell);
+                    self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.settings.theme, &self.general, self.edit_field);
                 }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
@@ -2570,8 +2749,8 @@ impl Viewer {
                 self.custom_hot = hot;
                 self.invalidate();
             }
-            if let Some(apply) = hot {
-                self.show_tip(Some(if apply { (7 << 28, tr("ApplyTip")) } else { ((7 << 28) + 1, tr("CancelTip")) }));
+            if hot.is_some() {
+                self.hide_tip();
                 return;
             }
             if self.sv.drag.is_some() {
@@ -2602,7 +2781,10 @@ impl Viewer {
             self.show_tip(self.tv.tip(&self.settings.typetester));
         }
         if self.tab == TAB_SETTINGS {
-            let h = self.stv.hover_at(self.dpi, x, y);
+            let f = self.settings_fonts();
+            let dc = unsafe { GetDC(self.hwnd) };
+            let h = self.stv.hover_at(dc, &f, self.dpi, x, y);
+            unsafe { ReleaseDC(self.hwnd, dc) };
             if h != self.stv.hover {
                 self.stv.hover = h;
                 self.invalidate();
@@ -3431,19 +3613,19 @@ unsafe extern "system" fn custom_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
 
 /// The colour code editor: Enter keeps the code, Esc drops it, leaving it
 /// (another click) keeps it.
-unsafe extern "system" fn color_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+unsafe extern "system" fn field_edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_GETDLGCODE => (DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL) as LRESULT,
         WM_KEYDOWN if wparam as u16 == VK_RETURN => {
-            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_APPLY, 0, 0) };
+            unsafe { PostMessageW(GetParent(hwnd), WM_FIELD_APPLY, hwnd as WPARAM, 0) };
             0
         }
         WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
-            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_CANCEL, 0, 0) };
+            unsafe { PostMessageW(GetParent(hwnd), WM_FIELD_CANCEL, hwnd as WPARAM, 0) };
             0
         }
         WM_KILLFOCUS => {
-            unsafe { PostMessageW(GetParent(hwnd), WM_COLOR_APPLY, 0, 0) };
+            unsafe { PostMessageW(GetParent(hwnd), WM_FIELD_APPLY, hwnd as WPARAM, 0) };
             unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
         }
         // Enter and Esc beep in a one-line EDIT: neither.
@@ -3599,7 +3781,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         }
         WM_CTLCOLOREDIT => {
             let v = viewer_of(hwnd)?;
-            if ![v.toc_edit, v.cov_edit, v.custom_edit, v.color_edit].contains(&(lparam as HWND)) {
+            if ![v.toc_edit, v.cov_edit, v.custom_edit, v.field_edit].contains(&(lparam as HWND)) {
                 return None;
             }
             let dc = wparam as HDC;
@@ -3617,8 +3799,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             viewer_of(hwnd)?.end_custom_edit(msg == WM_CUSTOM_APPLY);
             Some(0)
         }
-        WM_COLOR_APPLY | WM_COLOR_CANCEL => {
-            viewer_of(hwnd)?.end_color_edit(msg == WM_COLOR_APPLY);
+        WM_FIELD_APPLY | WM_FIELD_CANCEL => {
+            // Only for the editor that sent it (a later one may be open).
+            let v = viewer_of(hwnd)?;
+            if wparam as HWND == v.field_edit {
+                v.end_field_edit(msg == WM_FIELD_APPLY);
+            }
             Some(0)
         }
         WM_KEYDOWN => {

@@ -126,25 +126,25 @@ pub fn checkbox(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, r
 
 /// Segmented buttons: the frame and its parts.
 #[derive(Clone, Copy)]
-pub struct Segmented {
+pub struct Segmented<const N: usize = 2> {
     pub frame: RECT,
-    pub parts: [RECT; 2],
+    pub parts: [RECT; N],
 }
 
-/// Two segmented buttons of equal width for these labels, right edge `right`,
+/// Segmented buttons of equal width for these labels, right edge `right`,
 /// vertically centred on `mid`.
-pub fn segmented_at(dc: HDC, font: HFONT, dpi: i32, labels: [&str; 2], right: i32, mid: i32) -> Segmented {
+pub fn segmented_at<const N: usize>(dc: HDC, font: HFONT, dpi: i32, labels: [&str; N], right: i32, mid: i32) -> Segmented<N> {
     let w = with_font(dc, font, || labels.iter().map(|l| text_width(dc, l)).max().unwrap_or(0)) + scale(32, dpi);
     let (h, inset) = (scale(30, dpi), scale(3, dpi));
-    let frame = rect(right - 2 * w - 2 * inset, mid - h / 2, right, mid - h / 2 + h);
+    let frame = rect(right - N as i32 * w - 2 * inset, mid - h / 2, right, mid - h / 2 + h);
     let part = |i: i32| rect(frame.left + inset + i * w, frame.top + inset, frame.left + inset + (i + 1) * w, frame.bottom - inset);
-    Segmented { frame, parts: [part(0), part(1)] }
+    Segmented { frame, parts: std::array::from_fn(|i| part(i as i32)) }
 }
 
 /// Draw segmented buttons. `strong`: the chosen part in the accent colour
 /// (Character sets); else a grey part (Hyperglot | Unicode).
 #[allow(clippy::too_many_arguments)]
-pub fn segmented(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, s: &Segmented, labels: [&str; 2], chosen: usize, hover: Option<usize>, strong: bool) {
+pub fn segmented<const N: usize>(dc: HDC, canvas: Canvas, font: HFONT, pal: &Palette, dpi: i32, s: &Segmented<N>, labels: [&str; N], chosen: usize, hover: Option<usize>, strong: bool) {
     gdi::flush();
     let f = &s.frame;
     let rad = scale(6, dpi) as f32;

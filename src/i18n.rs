@@ -1,5 +1,5 @@
 //! Interface translations: langs\<code>.lng next to the plugin, selected with
-//! [Preferences] Language=<code> (three letters, e.g. rus). English is built in.
+//! [General] Language=<code> (three letters, e.g. rus). English is built in.
 //!
 //! File format (UTF-8, BOM allowed): `Key=Text` per line, `;` starts a comment,
 //! `[Section]` lines are allowed and ignored. An empty or missing text falls
@@ -251,6 +251,25 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Typetester", "FeaturesTitle", "OpenType Features"),
     ("Typetester", "NoFeatures", "The font has no OpenType Features."),
     ("Typetester", "NoTexts", "No texts: config\\typetester.cfg is empty."),
+    ("Settings", "GeneralTitle", "General"),
+    ("Settings", "ColValue", "Value"),
+    ("Settings", "GenDefault", "Windows: %1"),
+    ("Settings", "GenTheme", "Interface theme"),
+    ("Settings", "GenThemeInfo", "Light or dark interface. Total Commander: as Total Commander shows it (version 10 and later)."),
+    ("Settings", "GenThemeTc", "Total Commander"),
+    ("Settings", "GenThemeLight", "Light"),
+    ("Settings", "GenThemeDark", "Dark"),
+    ("Settings", "GenLanguage", "Language"),
+    ("Settings", "GenLanguageInfo", "The language of the interface: English (built in) or a file in the langs folder."),
+    ("Settings", "GenLanguageBuiltIn", "English (built in)"),
+    ("Settings", "GenNumberFormat", "Number format"),
+    ("Settings", "GenNumberFormatInfo", "How numbers are written (172,808 and 1.5 or 172 808 and 1,5): system = as in Windows, or a locale name, e.g. en_US, ru_RU, de_DE. Empty: system."),
+    ("Settings", "GenFont", "Interface font"),
+    ("Settings", "GenFontInfo", "The font of the tabs, Info and the panels. Empty: the Windows message font."),
+    ("Settings", "GenFontSize", "Interface font size"),
+    ("Settings", "GenFontSizeInfo", "Points, 6 to 36. Empty: the Windows size."),
+    ("Settings", "GenDebugLog", "Diagnostic log"),
+    ("Settings", "GenDebugLogInfo", "Writes the calls from Total Commander to %TEMP%\\FontLister.log."),
     ("Settings", "ThemeTitle", "Theme"),
     ("Settings", "ColScope", "Scope"),
     ("Settings", "ColLight", "Light"),
@@ -312,9 +331,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Messages", "NotReady", "This tab is not ready yet."),
     ("Messages", "NothingToSearch", "Nothing to search on this tab."),
     ("Specimen", "Apply", "Apply"),
-    ("Specimen", "ApplyTip", "Keep this text (Ctrl+Enter). Esc: leave it as it was.\nThe menu of custom.cfg brings its texts back."),
     ("Specimen", "Cancel", "Cancel"),
-    ("Specimen", "CancelTip", "Close the editor and leave the text as it was (Esc)."),
     ("Messages", "ErrLoad", "Unable to read the font: %1"),
     ("About", "AboutText", "FontLister %1\nA Lister plugin for Total Commander to view font files.\n\nFont tables: read-fonts (Google Fontations). WOFF and WOFF2: wuff. Type 1, FON, FNT: FreeType. OpenType-SVG, COLR v1: resvg. EOT: eot-parse. Shaping: harfrust. Character names and blocks: Unicode 18.0. Language names: IANA Language Subtag Registry. Language coverage: Hyperglot (Rosetta Type). Checks: after fontspector."),
 ];
@@ -454,7 +471,7 @@ mod tests {
     fn write_lang_files() {
         let head = "\u{FEFF}; FontLister interface language file (UTF-8).\n\
                     ; Use: copy this file to langs\\<code>.lng (three letters, e.g. deu.lng),\n\
-                    ; write the translations after \"=\" and set [Preferences] Language=<code>\n\
+                    ; write the translations after \"=\" and set [General] Language=<code>\n\
                     ; in FontLister.ini. Lines starting with \";\" are comments.\n\
                     ; An empty or missing text uses the built-in English.\n\
                     ; %1, %2 = values inserted by the plugin. \\n = line break.\n\

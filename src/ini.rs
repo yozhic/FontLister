@@ -67,6 +67,33 @@ pub fn load_language(code: &str) {
     crate::i18n::set(map);
 }
 
+/// The language files of the langs folder: (code, name). The name is the
+/// "; Language:" line of the file (else the code). Sorted by name.
+pub fn languages() -> Vec<(String, String)> {
+    let Some(dir) = plugin_dir().map(|d| d.join("langs")) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut out: Vec<(String, String)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lng")) {
+                return None;
+            }
+            let code = crate::i18n::valid_code(&p.file_stem()?.to_string_lossy())?;
+            let text = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
+            let name = text
+                .lines()
+                .take(40)
+                .find_map(|l| l.trim().strip_prefix(';').map(str::trim).and_then(|l| l.strip_prefix("Language:")).map(|n| n.trim().to_string()))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| code.clone());
+            Some((code, name))
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out
+}
+
 pub fn plugin_dir() -> Option<PathBuf> {
     let mut buf = vec![0u16; 1024];
     let n = unsafe { GetModuleFileNameW(module_handle(), buf.as_mut_ptr(), buf.len() as u32) } as usize;

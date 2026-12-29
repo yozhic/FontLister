@@ -1,6 +1,8 @@
 //! Settings from FontLister.ini. Platform independent, covered by tests.
 
-pub const SEC_PREFS: &str = "Preferences";
+pub const SEC_PREFS: &str = "General";
+/// The name of [General] before 0.8.1: still read when a key is not in [General].
+pub const SEC_PREFS_OLD: &str = "Preferences";
 pub const SEC_CACHE: &str = "Cache";
 pub const SEC_INFO: &str = "Info";
 pub const SEC_GLYPHS: &str = "Glyphs";
@@ -51,6 +53,17 @@ pub enum UiTheme {
 }
 
 impl UiTheme {
+    pub const ALL: [UiTheme; 3] = [UiTheme::Tc, UiTheme::Light, UiTheme::Dark];
+
+    /// The value in FontLister.ini.
+    pub fn to_text(self) -> &'static str {
+        match self {
+            UiTheme::Tc => "tc",
+            UiTheme::Light => "light",
+            UiTheme::Dark => "dark",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<UiTheme> {
         match s.trim().to_ascii_lowercase().as_str() {
             "tc" | "auto" => Some(UiTheme::Tc),
@@ -407,6 +420,27 @@ pub fn parse_hex(s: &str) -> Option<u32> {
     }
 }
 
+/// [General] NumberFormat: "system" (any case; empty too) or a locale name of
+/// letters, digits, _ and - (2 to 20). None: not one of these.
+pub fn valid_number_format(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("system") {
+        Some("system".into())
+    } else if (2..=20).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        Some(v.to_string())
+    } else {
+        None
+    }
+}
+
+/// [General] Font: a font name Windows takes (shorter than 32 characters).
+pub fn valid_font_name(v: &str) -> bool {
+    v.chars().count() < 32
+}
+
+/// [General] FontSize: points 6–36.
+pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<i32> = 6..=36;
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -415,7 +449,7 @@ pub fn parse_color(s: &str) -> Option<u32> {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub language: String,
-    /// How numbers are written ([Preferences] NumberFormat): "system" (the
+    /// How numbers are written ([General] NumberFormat): "system" (the
     /// Windows user locale) or a locale name such as en_US, ru_RU.
     pub number_format: String,
     pub ui_theme: UiTheme,
@@ -547,20 +581,16 @@ impl Default for Settings {
 
 impl Settings {
     pub fn from_lookup(get: impl Fn(&str, &str) -> Option<String>) -> Settings {
-        let raw = |sec: &str, key: &str| get(sec, key).map(|v| v.trim().to_string());
+        // [General] was [Preferences] before 0.8.1: a key not in [General] is
+        // read from the old section.
+        let raw = |sec: &str, key: &str| get(sec, key).or_else(|| if sec == SEC_PREFS { get(SEC_PREFS_OLD, key) } else { None }).map(|v| v.trim().to_string());
         let get = |sec: &str, key: &str| raw(sec, key).filter(|v| !v.is_empty());
         let int = |sec: &str, key: &str, min: i32, max: i32| -> Option<i32> {
             get(sec, key).and_then(|v| v.parse::<i32>().ok()).filter(|v| (min..=max).contains(v))
         };
         let mut s = Settings::default();
-        if let Some(v) = get(SEC_PREFS, "NumberFormat") {
-            let v = v.trim();
-            // "system", or a locale name: letters, digits, _ and -.
-            if v.eq_ignore_ascii_case("system") {
-                s.number_format = "system".into();
-            } else if (2..=20).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-                s.number_format = v.to_string();
-            }
+        if let Some(v) = get(SEC_PREFS, "NumberFormat").and_then(|v| valid_number_format(&v)) {
+            s.number_format = v;
         }
         if let Some(code) = get(SEC_PREFS, "Language").and_then(|v| crate::i18n::valid_code(&v)) {
             s.language = code;
@@ -569,10 +599,10 @@ impl Settings {
             s.ui_theme = t;
         }
         s.debug_log = int(SEC_PREFS, "DebugLog", 0, 1) == Some(1);
-        if let Some(f) = get(SEC_PREFS, "Font").filter(|v| v.chars().count() < 32) {
+        if let Some(f) = get(SEC_PREFS, "Font").filter(|v| valid_font_name(v)) {
             s.ui_font = f;
         }
-        if let Some(v) = int(SEC_PREFS, "FontSize", 6, 36) {
+        if let Some(v) = int(SEC_PREFS, "FontSize", *FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end()) {
             s.ui_font_size = v;
         }
         let headings = |sec: &str, hs: &mut [HeadingStyle]| {
@@ -805,6 +835,13 @@ mod tests {
         assert_eq!(parse_hex("#12345"), None);
         assert_eq!(parse_hex("#GG0000"), None);
         assert_eq!(hex(0x0067C0), "#0067C0");
+    }
+
+    #[test]
+    fn general_and_old_preferences() {
+        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=rus\n[General]\nLanguage=deu\n");
+        let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+        assert_eq!((s.ui_theme, s.language.as_str()), (UiTheme::Dark, "deu"), "[General] first, then [Preferences]");
     }
 
     #[test]
