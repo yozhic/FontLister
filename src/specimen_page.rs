@@ -185,6 +185,8 @@ pub struct SpecimenView {
     height: i32,
     /// Room under the page for the Custom Text editor and its Apply button.
     pub extra: i32,
+    /// The Custom Text editor is open: no menu button on its row.
+    pub editing: bool,
     geo: Option<Geo>,
     pub hover: Hover,
     /// The slider being dragged.
@@ -224,6 +226,7 @@ impl Default for SpecimenView {
             top: 0,
             height: 0,
             extra: 0,
+            editing: false,
             geo: None,
             hover: Hover::None,
             drag: None,
@@ -566,7 +569,7 @@ impl SpecimenView {
     /// Buttons of a row, window coordinates.
     fn buttons(&self, g: &Geo, b: &Block, dpi: i32) -> Vec<(Button, RECT)> {
         let Kind::Row { section, row, line_h, .. } = &b.kind else { return Vec::new() };
-        if *section == Section::Custom && !self.custom_menu() {
+        if *section == Section::Custom && (self.editing || !self.custom_menu()) {
             return Vec::new();
         }
         let bs = button_size(dpi);

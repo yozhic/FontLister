@@ -319,6 +319,22 @@ impl HeadingStyle {
         }
     }
 
+    /// The value of the Hn key: `Segoe UI, 18, semibold, normal`.
+    pub fn to_text(&self) -> String {
+        let size = if self.size.fract() == 0.0 { format!("{}", self.size as i32) } else { format!("{:.1}", self.size) };
+        let variant = match self.variant {
+            Variant::Normal => "normal",
+            Variant::SmallCaps => "small-caps",
+            Variant::AllSmallCaps => "all-small-caps",
+        };
+        format!("{}, {size}, {}, {variant}", self.face, weight_text(self.weight))
+    }
+
+    /// The value of the HnMargin key: `18, 8`.
+    pub fn margin_text(&self) -> String {
+        format!("{}, {}", self.margin.0, self.margin.1)
+    }
+
     /// `18, 8`: top and bottom.
     pub fn apply_margin(&mut self, value: &str) {
         let v: Vec<Option<i32>> = value.split(',').map(|p| p.trim().parse::<i32>().ok().filter(|n| (0..=200).contains(n))).collect();
@@ -328,6 +344,20 @@ impl HeadingStyle {
         if let Some(Some(b)) = v.get(1) {
             self.margin.1 = *b;
         }
+    }
+}
+
+/// A weight as the INI writes it: a name where there is one, else the number.
+pub fn weight_text(w: i32) -> String {
+    match w {
+        100 => "thin".into(),
+        300 => "light".into(),
+        400 => "normal".into(),
+        500 => "medium".into(),
+        600 => "semibold".into(),
+        700 => "bold".into(),
+        900 => "black".into(),
+        n => n.to_string(),
     }
 }
 
@@ -516,8 +546,6 @@ pub struct Settings {
     /// The 13 theme colours ([ThemeLight], [ThemeDark]; THEME_COLORS order),
     /// 0xRRGGBB.
     pub theme: [[u32; 13]; 2],
-    /// Settings tab: the explanations shown ([Cache] SettingsInfo).
-    pub settings_info: bool,
     /// Info tab: show the Checks and the Tech Specs sections ([Cache]).
     pub info_checks: bool,
     pub info_tech: bool,
@@ -571,7 +599,6 @@ impl Default for Settings {
             typetester: TypetesterSettings::default(),
             bar_colors: BAR_COLORS,
             theme: default_theme(),
-            settings_info: false,
             info_checks: true,
             info_tech: true,
             coverage: crate::coverage::State::default(),
@@ -779,9 +806,6 @@ impl Settings {
                 }
             }
         }
-        if let Some(v) = int(SEC_CACHE, "SettingsInfo", 0, 1) {
-            s.settings_info = v == 1;
-        }
         for (i, key) in BAR_COLOR_KEYS.iter().enumerate() {
             if let Some(c) = get(SEC_COVERAGE, key).and_then(|v| parse_color(&v)) {
                 s.bar_colors[i] = c;
@@ -845,14 +869,25 @@ mod tests {
     }
 
     #[test]
+    fn heading_text_round_trip() {
+        for v in ["Segoe UI, 18, semibold, normal", "Arial, 10.5, 200, small-caps", "Georgia, 12, black, all-small-caps"] {
+            let mut h = SpecimenSettings::default().h1;
+            h.apply(v);
+            assert_eq!(h.to_text(), v);
+        }
+        let mut h = SpecimenSettings::default().h2;
+        h.apply_margin(&h.margin_text());
+        assert_eq!(h.margin, (18, 8));
+    }
+
+    #[test]
     fn theme_colours() {
-        let ini = IniFile::parse("[ThemeLight]\nAccent=#112233\nBack=nonsense\n[ThemeDark]\nCaution=#445566\n[Cache]\nSettingsInfo=1\n");
+        let ini = IniFile::parse("[ThemeLight]\nAccent=#112233\nBack=nonsense\n[ThemeDark]\nCaution=#445566\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         let mut want = default_theme();
         want[0][7] = 0x112233;
         want[1][12] = 0x445566;
         assert_eq!(s.theme, want);
-        assert!(s.settings_info);
     }
 
     use super::*;

@@ -781,3 +781,26 @@ Specimen: кнопка панели осей синяя; заголовок Vari
 - [Preferences] → [General] (возражений нет: Settings + General последовательнее). Ключ, которого нет в [General], читается из [Preferences] (INI до 0.8.1); запись — в [General]. Тест general_and_old_preferences. Шаблон языка и комментарии — [General].
 
 Проверено: 95 тестов; check x86_64/i686 без предупреждений; программная отрисовка Settings (General и Theme, светлая и тёмная, с Info и без). Не проверено: в TC на Windows (вспышка при закрытии, тёмная полоса прокрутки редактора, меню языка и перевод на лету, смена шрифта и размера, кнопки темы, журнал, запись [General]).
+
+**30.12 — версия 0.8.2 (номер — по слову владельца).**
+
+Проверка владельца 0.8.1: редактор закрывается без вспышки, у Apply и Cancel нет подсказок, полоса прокрутки редактора в цветах темы — в порядке. Ровные зазоры букв в H1 не нужны: H1 оставлен как есть.
+
+- Specimen, редактор Custom Text:
+  - Срез по странице теперь делает окно-держатель (STATIC, WS_CLIPCHILDREN | WS_CLIPSIBLINGS) размером с видимую часть редактора; EDIT — его дочернее окно со сдвигом y − top. SetWindowRgn убран. Держатель передаёт родителю WM_CTLCOLOREDIT, WM_COMMAND и WM_MOUSEWHEEL.
+  - При прокрутке с открытым редактором страница и редактор рисуются сразу вместе (RedrawWindow RDW_UPDATENOW | RDW_ALLCHILDREN).
+  - Гипотезы, не проверены в Windows: мигание — SetWindowRgn(…, TRUE) на каждом шаге прокрутки перерисовывал редактор; наезд на панель инструментов — тема окна (SetWindowTheme, 0.8.1) сбрасывала регион.
+  - Шеврон выбора текста скрыт, пока редактор открыт (SpecimenView::editing).
+- Вкладка Settings — новая разметка по эскизу владельца (SKETCH_SETTINGS_LAYOUT.png):
+  - Без подсказок, без пояснений, без ⓘ; [Cache] SettingsInfo больше не читается и не пишется; колонки Info и Value убраны.
+  - Две колонки; ось между ними — по середине окна. Широкое окно — поля шире; узкое — горизонтальная полоса прокрутки (Shift+колесо, наклон колеса).
+  - General: Interface Theme, Number Format (● System / ○ поле локали), Interface Font (меню + −/+ размер, pt) слева; Language, Diagnostic Log справа.
+  - Выпадающие списки — меню TrackPopupMenu с галочкой у текущего значения. Списки шрифтов — все семейства Windows (EnumFontFamiliesExW, без «@», по алфавиту); у Interface Font первая строка — «Windows (Segoe UI)».
+  - Number Format: локаль помнится, пока выбран System; ○ без локали открывает поле ввода; пустая локаль = system.
+  - Theme: две таблицы Scope / Light / Dark (7 и 6 строк), линия под заголовком и внизу.
+  - Specimen: Headword 1, Subheadword, Headword 2 — Font (шрифт, насыщенность, вариант, размер pt), Color (Light, Dark), Margins (Top, Bottom px; у Subheadword — только Bottom). Default Specimen Text Size, Default Custom Text Size (0 = Off; ниже 8 — Off), .notdef Glyph (Font | Box). Всё действует сразу; в INI — при закрытии окна, только изменённые ключи [Specimen] (H1, H1Margin, H1LightColor, H1DarkColor, SH, SHLightColor, SHDarkColor, SHMarginBottom, H2, H2Margin, H2LightColor, H2DarkColor, SpecimenSize, CustomTextSize, NotDef).
+  - Числа: −/+ и правка на месте щелчком по числу (Enter — принять, Esc — отменить, пусто — значение по умолчанию, неверное — без изменений). Пределы: размер шрифта интерфейса 6–36, заголовков 5–96, отступы 0–200, размеры текста 8–144.
+  - HeadingStyle::to_text / margin_text, config::weight_text; тест heading_text_round_trip.
+  - Ключи языка: раздел Settings переписан (GeneralTitle, Gen*, Spec*, Weight100–Weight900, Variant*, NotDef*); убраны *Info, ColValue, ColInfo, SettingsInfoOn/Off, ColorCodeTip, ColorChanged, ColorPickTip, GenDefault, GenFontSize.
+
+Проверено: 96 тестов; check x86_64/i686 без предупреждений; программная отрисовка (harness): Settings светлая и тёмная 1006×954 — совпадает с эскизом; узкое окно 600×700 с горизонтальной полосой и сдвигом. Не проверено: в TC на Windows (мигание и наезд редактора при прокрутке, меню шрифтов, поля ввода чисел, горизонтальная прокрутка, запись [Specimen]).

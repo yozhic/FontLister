@@ -515,14 +515,8 @@ NoTexts=No texts: config\typetester.cfg is empty.
 ; --- Settings ---
 ; General
 GeneralTitle=General
-; Value
-ColValue=Value
-; Windows: %1
-GenDefault=Windows: %1
-; Interface theme
-GenTheme=Interface theme
-; Light or dark interface. Total Commander: as Total Commander shows it (version 10 and later).
-GenThemeInfo=Light or dark interface. Total Commander: as Total Commander shows it (version 10 and later).
+; Interface Theme
+GenTheme=Interface Theme
 ; Total Commander
 GenThemeTc=Total Commander
 ; Light
@@ -531,26 +525,24 @@ GenThemeLight=Light
 GenThemeDark=Dark
 ; Language
 GenLanguage=Language
-; The language of the interface: English (built in) or a file in the langs folder.
-GenLanguageInfo=The language of the interface: English (built in) or a file in the langs folder.
 ; English (built in)
 GenLanguageBuiltIn=English (built in)
-; Number format
-GenNumberFormat=Number format
-; How numbers are written (172,808 and 1.5 or 172 808 and 1,5): system = as in Windows, or a locale name, e.g. en_US, ru_RU, de_DE. Empty: system.
-GenNumberFormatInfo=How numbers are written (172,808 and 1.5 or 172 808 and 1,5): system = as in Windows, or a locale name, e.g. en_US, ru_RU, de_DE. Empty: system.
-; Interface font
-GenFont=Interface font
-; The font of the tabs, Info and the panels. Empty: the Windows message font.
-GenFontInfo=The font of the tabs, Info and the panels. Empty: the Windows message font.
-; Interface font size
-GenFontSize=Interface font size
-; Points, 6 to 36. Empty: the Windows size.
-GenFontSizeInfo=Points, 6 to 36. Empty: the Windows size.
-; Diagnostic log
-GenDebugLog=Diagnostic log
-; Writes the calls from Total Commander to %TEMP%\FontLister.log.
-GenDebugLogInfo=Writes the calls from Total Commander to %TEMP%\FontLister.log.
+; Number Format
+GenNumberFormat=Number Format
+; System
+GenSystem=System
+; en_US, ru_RU, etc.
+GenLocaleHint=en_US, ru_RU, etc.
+; Interface Font
+GenFont=Interface Font
+; Windows (%1)
+GenFontWindows=Windows (%1)
+; Diagnostic Log
+GenDebugLog=Diagnostic Log
+; pt
+UnitPt=pt
+; px
+UnitPx=px
 ; Theme
 ThemeTitle=Theme
 ; Scope
@@ -559,70 +551,84 @@ ColScope=Scope
 ColLight=Light
 ; Dark
 ColDark=Dark
-; Info
-ColInfo=Info
-; Show the explanations
-SettingsInfoOn=Show the explanations
-; Hide the explanations
-SettingsInfoOff=Hide the explanations
-; Click to type the code: #RRGGBB or #RGB.\nEmpty: the default, %1.
-ColorCodeTip=Click to type the code: #RRGGBB or #RGB.\nEmpty: the default, %1.
-; Changed: not the default.
-ColorChanged=Changed: not the default.
-; Click to choose the colour.
-ColorPickTip=Click to choose the colour.
 ; Background
 ColorBack=Background
-; Pages of all tabs, panels over the page, menus, input fields, glyph cells.
-ColorBackInfo=Pages of all tabs, panels over the page, menus, input fields, glyph cells.
 ; Text
 ColorText=Text
-; Main text and glyphs: values, lists, menus, specimens, cells.
-ColorTextInfo=Main text and glyphs: values, lists, menus, specimens, cells.
 ; Secondary text
 ColorDim=Secondary text
-; Labels, codes under cells, column titles, idle icons, boxes of missing glyphs.
-ColorDimInfo=Labels, codes under cells, column titles, idle icons, boxes of missing glyphs.
 ; Lines
 ColorLine=Lines
-; Separators, lines under headers, frames of cells, panels and tables, slider rails.
-ColorLineInfo=Separators, lines under headers, frames of cells, panels and tables, slider rails.
 ; Panels
 ColorBar=Panels
-; Tab bar, tool bars, side panels, the Variable Axes panel; a switch that is off.
-ColorBarInfo=Tab bar, tool bars, side panels, the Variable Axes panel; a switch that is off.
 ; Headers, plaques
 ColorHead=Headers, plaques
-; Table headers and code chips in Info; Not covered cells; code plaques under cells.
-ColorHeadInfo=Table headers and code chips in Info; Not covered cells; code plaques under cells.
 ; Blocks
 ColorBoxed=Blocks
-; Long texts in Info (license, description) and their buttons.
-ColorBoxedInfo=Long texts in Info (license, description) and their buttons.
 ; Accent
 ColorAccent=Accent
-; Switches, check boxes, sliders, the selected tab and cell, metric lines, links, Apply.
-ColorAccentInfo=Switches, check boxes, sliders, the selected tab and cell, metric lines, links, Apply.
 ; Hover
 ColorHover=Hover
-; Rows, buttons and cells under the mouse; the selected row in Coverage.
-ColorHoverInfo=Rows, buttons and cells under the mouse; the selected row in Coverage.
 ; Found
 ColorFound=Found
-; Search results in Info, the flash of a link target, the highlighted subblock.
-ColorFoundInfo=Search results in Info, the flash of a link target, the highlighted subblock.
 ; Warning
 ColorWarn=Warning
-; Warnings: Info checks, the shaping mark S, the triangle in the Hyperglot summary.
-ColorWarnInfo=Warnings: Info checks, the shaping mark S, the triangle in the Hyperglot summary.
 ; Success
 ColorOk=Success
-; Passed checks in Info.
-ColorOkInfo=Passed checks in Info.
 ; Caution
 ColorCaution=Caution
-; Reset buttons under the mouse; characters a font lacks in the Coverage panels.
-ColorCautionInfo=Reset buttons under the mouse; characters a font lacks in the Coverage panels.
+; Specimen
+SpecimenTitle=Specimen
+; Headword 1
+SpecH1=Headword 1
+; Subheadword
+SpecSH=Subheadword
+; Headword 2
+SpecH2=Headword 2
+; Font
+SpecFont=Font
+; Color
+SpecColor=Color
+; Margins
+SpecMargins=Margins
+; Top
+SpecTop=Top
+; Bottom
+SpecBottom=Bottom
+; Default Specimen Text Size
+SpecSize=Default Specimen Text Size
+; Default Custom Text Size
+SpecCustomSize=Default Custom Text Size
+; .notdef Glyph
+SpecNotDef=.notdef Glyph
+; Font
+NotDefFont=Font
+; Box
+NotDefBox=Box
+; Thin
+Weight100=Thin
+; Extra Light
+Weight200=Extra Light
+; Light
+Weight300=Light
+; Normal
+Weight400=Normal
+; Medium
+Weight500=Medium
+; Semibold
+Weight600=Semibold
+; Bold
+Weight700=Bold
+; Extra Bold
+Weight800=Extra Bold
+; Black
+Weight900=Black
+; Normal
+VariantNormal=Normal
+; Small Caps
+VariantSmallCaps=Small Caps
+; All Small Caps
+VariantAllSmallCaps=All Small Caps
 
 ; --- Outline ---
 ; The font has no glyph for this character.
