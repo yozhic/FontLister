@@ -41,6 +41,11 @@ impl Item {
         Item { icon: Some(icon), text: text.into(), enabled: true, separator: false }
     }
 
+    /// A row without an icon (a menu without icons has no icon column).
+    pub fn text(text: impl Into<String>) -> Item {
+        Item { icon: None, text: text.into(), enabled: true, separator: false }
+    }
+
     pub fn separator() -> Item {
         Item { icon: None, text: String::new(), enabled: false, separator: true }
     }
@@ -113,7 +118,7 @@ pub fn show(owner: HWND, at: POINT, items: Vec<Item>, pal: &Palette, dark: bool,
     let text_w = with_font(dc, font, || items.iter().map(|i| text_width(dc, &i.text)).max().unwrap_or(0));
     unsafe { ReleaseDC(owner, dc) };
     let tops = row_tops(&items, dpi);
-    let w = (scale(PAD + 8 + 16 + 12, dpi) + text_w + scale(28, dpi)).max(scale(180, dpi));
+    let w = (scale(PAD + icon_column(&items), dpi) + text_w + scale(28, dpi)).max(scale(180, dpi));
     let h = tops.last().copied().unwrap_or(0) + scale(PAD, dpi);
     // On the monitor: the menu goes left or up when it does not fit.
     let (mut x, mut y) = (at.x, at.y);
@@ -396,7 +401,7 @@ pub fn paint_body(dc: HDC, canvas: gdi::Canvas, items: &[Item], tops: &[i32], ho
         let ir = rect(row.left + scale(8, dpi), row.top, row.left + scale(8 + 16, dpi), row.bottom);
         with_font(dc, font, || {
             gdi::text_color(dc, if item.enabled { pal.text } else { disabled });
-            draw_text(dc, &item.text, &rect(ir.right + scale(12, dpi), row.top, row.right - scale(8, dpi), row.bottom), gdi::LINE);
+            draw_text(dc, &item.text, &rect(row.left + scale(icon_column(items), dpi), row.top, row.right - scale(8, dpi), row.bottom), gdi::LINE);
         });
         if let Some(icon) = item.icon {
             gdi::flush();
@@ -404,6 +409,11 @@ pub fn paint_body(dc: HDC, canvas: gdi::Canvas, items: &[Item], tops: &[i32], ho
             widgets::icon(canvas, icon, &ir, scale(16, dpi), color, body);
         }
     }
+}
+
+/// The room before the texts at 96 dpi: the icon column, if a row has an icon.
+fn icon_column(items: &[Item]) -> i32 {
+    if items.iter().any(|i| i.icon.is_some()) { 8 + 16 + 12 } else { 12 }
 }
 
 /// Tops of the rows for `items` (the last: the bottom), for `paint_body`.

@@ -97,6 +97,8 @@ pub struct Axis {
 pub const SLIDER_MIN: i32 = 150;
 pub const SLIDER_MAX: i32 = 600;
 pub const ROW_H: i32 = 44;
+/// The tool bar with its line at the top (as in Glyphs).
+pub const TOOLBAR_H: i32 = 48;
 
 /// The Variable Axes panel over the tool bar: its place, the title row,
 /// the reset button, the sliders (number in `axes`, place).
@@ -408,12 +410,14 @@ impl SpecimenView {
         // the Variable Axes panel at the right.
         let gap = scale(28, dpi);
         let (min, max, bs, rh) = (scale(SLIDER_MIN, dpi), scale(SLIDER_MAX, dpi), button_size(dpi), scale(ROW_H, dpi));
-        // 44 px with its line at the top, as in Glyphs.
-        let toolbar = rect(0, client.bottom - rh, client.right, client.bottom);
+        // 48 px with its line at the top, as in Glyphs; the sliders in the
+        // middle (rows of 44 px, as those of the axes panel).
+        let th = scale(TOOLBAR_H, dpi);
+        let toolbar = rect(0, client.bottom - th, client.right, client.bottom);
         let has_axes = !self.axes.is_empty();
         let right = client.right - p - if has_axes { bs + gap } else { 0 };
         let w = ((right - p - gap) / 2).clamp(min, max);
-        let top = toolbar.top;
+        let top = toolbar.top + (th - rh) / 2;
         let mut sliders: Vec<(Slider, RECT)> =
             [Slider::Size, Slider::Custom].into_iter().enumerate().map(|(i, k)| (k, rect(p + i as i32 * (w + gap), top + scale(4, dpi), p + i as i32 * (w + gap) + w, top + rh - scale(4, dpi)))).collect();
         let mid = top + rh / 2;
@@ -438,9 +442,9 @@ impl SpecimenView {
             let title_h = scale(28, dpi);
             let h = title_h + rows * rh + scale(8, dpi);
             let panel = rect(0, toolbar.top - h, client.right, toolbar.top);
-            // The title 1 px lower than the middle of its row: its baseline
-            // 18 px under the line of the panel.
-            let low = scale(1, dpi);
+            // The title 3 px lower than the middle of its row: its baseline
+            // 20 px under the line of the panel; the reset button with it.
+            let low = scale(3, dpi);
             let title = rect(p, panel.top + low, client.right - p - bs, panel.top + title_h + low);
             let tm = panel.top + title_h / 2 + low;
             let reset = rect(client.right - p - bs, tm - bs / 2, client.right - p, tm - bs / 2 + bs);

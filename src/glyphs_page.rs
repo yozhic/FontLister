@@ -163,7 +163,8 @@ pub struct Geo {
 /// Places of the tab: `header_h` = height of the fixed header (`GlyphsView::header_h`),
 /// `panel_open` = the side panel shows.
 pub fn geo(client: &RECT, bar_h: i32, dpi: i32, sb_w: i32, header_h: i32, panel_open: bool) -> Geo {
-    let th = scale(44, dpi);
+    // 48 px with its line at the top.
+    let th = scale(48, dpi);
     let pw = if panel_open { scale(280, dpi).min((client.right / 3).max(scale(180, dpi))) } else { 0 };
     let toolbar = rect(0, client.bottom - th, client.right, client.bottom);
     let panel = rect((client.right - pw).max(0), bar_h, client.right, toolbar.top);
@@ -496,7 +497,7 @@ impl GlyphsView {
         rect(x, y, x + cw, y + gh + ph)
     }
 
-    /// H3 text: "All Glyphs: 6253"; None when H3Text is empty or there are no glyphs.
+    /// The label: "All Glyphs: 6253"; None when LabelText is 0 or there are no glyphs.
     pub fn count_text(&self, st: &Settings) -> Option<String> {
         let g = self.glyphs.as_ref()?;
         if g.num_glyphs == 0 {
@@ -504,9 +505,9 @@ impl GlyphsView {
         }
         // Thousands as [General] NumberFormat says.
         let n = crate::coverage::grouped(g.num_glyphs as u64);
-        match &st.glyph_count_text {
-            None => Some(trf("AllGlyphs", &[&n])),
-            Some(t) if t.is_empty() => None,
+        match &st.glyph_label {
+            None => None,
+            Some(t) if t.is_empty() => Some(trf("AllGlyphs", &[&n])),
             Some(t) => Some(t.replace("%N", &n)),
         }
     }

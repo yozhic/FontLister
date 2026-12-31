@@ -828,3 +828,33 @@ Specimen: кнопка панели осей синяя; заголовок Vari
 - Ключи языка: убраны Tabs/TabSettings, TabAbout; добавлены Tabs/MenuSettings, MenuAbout, Settings/SpecBackground, SpecBorder.
 
 Проверено: 96 тестов; check x86_64/i686 без предупреждений; программная отрисовка (harness): окно Settings — General, Themes, Specimen (светлая и тёмная, Background вкл./выкл.) совпадает с эскизами; узкое окно 420×300 с двумя полосами; About; Specimen — панель инструментов 44 px, базовая линия Variable Axes 18 px. Не проверено: в TC на Windows (меню, тень окна, перемещение и изменение размера, Esc, полосы прокрутки, изменения на лету, запись новых ключей).
+
+**31.12 — версия 0.8.3, доработки (номер прежний: 0.8.3 уже стоял).**
+
+Проверка владельца первой части 0.8.3: панели 44 px, 18 px у осей, поле 20 px у линии H2, окна Settings и About — в порядке.
+
+- Панели инструментов Specimen, Coverage, Glyphs, Info — 48 px вместе с линией 1 px (specimen_page::TOOLBAR_H; Coverage и Info — отступ 9 px сверху и снизу).
+- Панель Variable Axes: заголовок и кнопка сброса на 2 px ниже — 20 px от верхнего края панели до базовой линии.
+- Меню кнопки `menu`: Settings и About без иконок (popup_menu::Item::text; колонка иконок — только если у строки есть иконка). Иконка sliders-horizontal удалена.
+- [Glyphs] H3, H3LightColor, H3DarkColor, H3Text переименованы в Label, LabelLightColor, LabelDarkColor, LabelText; старые ключи читаются, если новых нет. LabelText: 0 — надписи нет; пусто или 1 — «All Glyphs: N» (перевод AllGlyphs); другое — как есть, %N — число глифов (старый H3Text: пусто — надписи нет). Settings::glyph_label: Option<String>; config::label_text / label_value.
+- Окно Settings:
+  - Открывается всегда 686 × 474 px (с рамкой), там, где закрыли; появляется и исчезает плавно (AnimateWindow AW_BLEND 150 мс, рисование через WM_PRINTCLIENT). About — так же. При закрытии окна плагина — сразу, без анимации. Без анимаций Windows (gdi::animations_on) — без них.
+  - Перемещение за заголовок — своё (SetCapture, SetWindowPos), не HTCAPTION: над заголовком — наша лапка (hands[0], [Glyphs] HandCursor), при захвате — сжатая (hands[1]). Так же у About.
+  - Активный раздел слева — ещё и жирным (шрифт bold, как у вкладок окна плагина); ширина списка — по жирному.
+  - Заголовки групп (Headword 1 …) — Semibold шрифта интерфейса: вес 600 его семейства, иначе семейство «<шрифт> Semibold» / «Demibold» (так Windows называет Segoe UI Semibold), иначе Bold (settings_window::semibold_font, PageFonts::head).
+  - Интерлиньяж: 33 px между базовыми линиями настроек, 37 px от последней настройки группы до заголовка следующей, 33 px от заголовка до первой настройки.
+  - Themes: нижняя линия убрана; строки 27 px (было 25) — таблица входит в окно 686 × 474 без прокрутки. При открытии таблица растянута на ширину страницы: Scope у левого края, Light / Dark — у правого; дальше размер окна ширину таблицы не меняет (SettingsView::themes_w).
+  - General: «English (built in)» — цветом dim, только встроенный английский (General::language_builtin); подсказка Number Format — 50 % dim с фоном; up-down Interface Font — по правому краю поля локали, список шрифта — до него с зазором 14 px.
+  - Specimen: список .notdef шириной с up-down.
+  - Линии заголовков на всех страницах — не короче строки Font (как на эскизах).
+  - Правое поле страницы уступает до 12 px, прежде чем появится горизонтальная полоса (не бывает полосы из-за 1–5 px).
+  - Новые разделы по эскизам: Coverage, Glyphs, Info, Typetester (порядок: General, Themes, Specimen, Coverage, Glyphs, Info, Typetester).
+    - Coverage: Unicode — Block Column Width, Subblock Column Width (в %, 15–70: так в коде и INI, на эскизе — pt); Coverage bars — Base Set, All Sets (Light, Dark); Headword 1.
+    - Glyphs: Glyph Table — Show <reserved> glyphs, Show <control> glyphs, Always Show <controls> (подсказка 50 % dim; запись диапазонами: 001C-001F); Headword 1, Headword 2; Label All Glyphs — Show, Text (пусто — «All Glyphs: %N» цветом dim), Font, Color; Show выкл. — Text, Font, Color сворачиваются (160 мс, текст помнится до включения), следующая группа подтягивается; Glyph Panel — Outline Fill, Default Glyph Zoom (в %, шаги 5 … 6400), Hand Cursor, Hand Grabbing Cursor (фигурная скобка и «[cursors] folder.»); Glyph Export — Picture Size.
+    - Info: Fold Lines (1–20), Tables Layout (Default, Compact, Dense, Height), Headword 1–3. У Headword 2 на эскизе только Bottom, но в INI у всех трёх есть Top и Bottom — показаны оба.
+    - Typetester (заводские значения [Typetester]): Characters — Default Size (pt), Default Tracking (1/1000 em — единица кода и INI, на эскизе — em); Paragraphs — Default Align, Default Leading (%), Default Indent, Default Space After (em). Шаги: размер 1, трекинг 10, интерлиньяж 5, отступы 0,1.
+  - Всё действует сразу; в INI при закрытии окна плагина — только изменённые ключи: [Coverage] H1, H1Margin, H1LightColor, H1DarkColor, BaseSet…/AllSets…Color, BlockColumnWidth, SubblockColumnWidth; [Glyphs] H1/H2 (с Margin и цветами), Label, LabelLightColor, LabelDarkColor, LabelText, ShowReserved, ShowControls, AlwaysShowControls, OutlineFillLightColor, OutlineFillDarkColor, OutlineZoom, PictureSize, HandCursor, HandGrabbingCursor; [Info] H1–H3 (с Margin и цветами), FoldLines, TablesLayout; [Typetester] Align, Size, Leading, Tracking, Indent, SpaceAfter.
+  - settings_page: весь Settings вместо SpecimenSettings, HeadId (Spec, Cov, Glyph, Info), разметка через Page (row, title, heading); config::code_points_text, TablesLayout::ALL / to_text; тест code_points_round_trip.
+- Ключи языка: Settings/UnitPercent, UnitEm, UnitMilliEm, SpecH3, CoverageTitle, Cov*, GlyphsTitle, Gly*, InfoTitle, InfoFold, InfoTables, Tables*, TypetesterTitle, Tt*.
+
+Проверено: 97 тестов; check x86_64/i686 без предупреждений; программная отрисовка (harness): все 7 разделов 686 × 474, светлая и тёмная; Label вкл., выкл. и на середине сворачивания; попадания мыши в новые элементы; Specimen — панель 48 px, базовая линия осей 20 px. Не проверено: в TC на Windows (анимации окон и сворачивания, лапка над заголовком и перетаскивание, Semibold, запись новых ключей, смена курсоров на лету).

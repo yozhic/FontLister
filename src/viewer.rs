@@ -168,8 +168,20 @@ struct Viewer {
     menu_rect: Option<RECT>,
     /// The title font of the Settings and About windows.
     panel_title: HFONT,
+    /// The headings of the Settings pages: Semibold of the interface font
+    /// (Bold if it has none).
+    panel_head: HFONT,
     /// The H2 background colours while Background is off (for the next on).
     h2_back_kept: [Option<u32>; 2],
+    /// The text of the label of all glyphs while it is off (for the next on).
+    label_kept: String,
+    /// The rows of that label folding or unfolding: since, from, to.
+    label_anim: Option<(std::time::Instant, f32, f32)>,
+    /// A Settings or About window moved by its title row: the window and
+    /// the mouse from its top left corner.
+    panel_drag: Option<(HWND, POINT)>,
+    /// The plugin window is closing: Settings and About close at once.
+    quitting: bool,
     /// The outline panel of the Glyphs tab; its hand cursors (open, closed).
     op: OutlinePanel,
     hands: [HCURSOR; 2],
@@ -461,7 +473,12 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         av: crate::settings_page::AboutView::default(),
         menu_rect: None,
         panel_title: std::ptr::null_mut(),
+        panel_head: std::ptr::null_mut(),
         h2_back_kept: [None, None],
+        label_kept: String::new(),
+        label_anim: None,
+        panel_drag: None,
+        quitting: false,
         op: OutlinePanel::default(),
         hands: [std::ptr::null_mut(); 2],
         ui_face: String::new(),
@@ -864,6 +881,7 @@ impl Viewer {
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
         // The title of Settings and About: as the titles of the panels.
         self.panel_title = make_font(&face, -(h.abs() * 3 / 2), FW_NORMAL as i32, false);
+        self.panel_head = settings_window::semibold_font(self.hwnd, &face, h);
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
@@ -891,7 +909,7 @@ impl Viewer {
 
     fn delete_fonts(&mut self) {
         let f = &self.fonts;
-        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2], self.cov_h1, self.panel_title];
+        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2], self.cov_h1, self.panel_title, self.panel_head];
         for f in all {
             if !f.is_null() {
                 unsafe { DeleteObject(f) };
@@ -997,10 +1015,10 @@ impl Viewer {
         }
         // The tool bar of the Info tab: two switches on the left.
         let line = scale(30, self.dpi);
-        // 44 px with its line at the top, as in Glyphs.
-        self.info_bar_h = 2 * scale(7, self.dpi) + line;
+        // 48 px with its line at the top, as in Glyphs.
+        self.info_bar_h = 2 * scale(9, self.dpi) + line;
         let mut sx = scale(20, self.dpi);
-        let top = c.bottom - self.info_bar_h + scale(7, self.dpi);
+        let top = c.bottom - self.info_bar_h + scale(9, self.dpi);
         for (i, key) in ["InfoChecksSwitch", "InfoTechSwitch"].iter().enumerate() {
             let w = crate::widgets::switch_width(dc, self.fonts.ui, self.dpi, &tr(key));
             self.info_switches[i] = rect(sx, top, sx + w, top + line);
@@ -2168,20 +2186,102 @@ impl Viewer {
                 }
             }
         }
-        // [Specimen] from the Settings window: headings, factory sizes, .notdef.
-        for (h, key) in ["H1", "SH", "H2"].iter().enumerate() {
-            let (n, o) = (crate::settings_page::head(sp, h), crate::settings_page::head(osp, h));
-            if n.to_text() != o.to_text() {
-                self.store.set(SEC_SPECIMEN, key, &n.to_text());
+        // Headings from the Settings window: [Specimen], [Coverage],
+        // [Glyphs] (H1, H2; the label), [Info].
+        {
+            use crate::config::{SEC_COVERAGE, SEC_GLYPHS, SEC_INFO, hex};
+            use crate::settings_page::{HeadId, head};
+            let (new, was) = (&self.settings, &old);
+            let sets: [(HeadId, &str, &str); 10] = [
+                (HeadId::Spec(0), SEC_SPECIMEN, "H1"),
+                (HeadId::Spec(1), SEC_SPECIMEN, "SH"),
+                (HeadId::Spec(2), SEC_SPECIMEN, "H2"),
+                (HeadId::Cov, SEC_COVERAGE, "H1"),
+                (HeadId::Glyph(0), SEC_GLYPHS, "H1"),
+                (HeadId::Glyph(1), SEC_GLYPHS, "H2"),
+                (HeadId::Glyph(2), SEC_GLYPHS, "Label"),
+                (HeadId::Info(0), SEC_INFO, "H1"),
+                (HeadId::Info(1), SEC_INFO, "H2"),
+                (HeadId::Info(2), SEC_INFO, "H3"),
+            ];
+            for (h, sec, key) in sets {
+                let (n, o) = (head(new, h), head(was, h));
+                if n.to_text() != o.to_text() {
+                    self.store.set(sec, key, &n.to_text());
+                }
+                // SH: SHMarginBottom; the label: no margins.
+                if h != HeadId::Spec(1) && h != HeadId::Glyph(2) && n.margin != o.margin {
+                    self.store.set(sec, &format!("{key}Margin"), &n.margin_text());
+                }
+                if n.light != o.light {
+                    self.store.set(sec, &format!("{key}LightColor"), &hex(n.light));
+                }
+                if n.dark != o.dark {
+                    self.store.set(sec, &format!("{key}DarkColor"), &hex(n.dark));
+                }
             }
-            if h != 1 && n.margin != o.margin {
-                self.store.set(SEC_SPECIMEN, &format!("{key}Margin"), &n.margin_text());
+            // [Coverage]: the bars, the widths of the columns.
+            for (i, key) in crate::config::BAR_COLOR_KEYS.iter().enumerate() {
+                if new.bar_colors[i] != was.bar_colors[i] {
+                    self.store.set(SEC_COVERAGE, key, &hex(new.bar_colors[i]));
+                }
             }
-            if n.light != o.light {
-                self.store.set(SEC_SPECIMEN, &format!("{key}LightColor"), &crate::config::hex(n.light));
+            if new.coverage.block_width != was.coverage.block_width {
+                self.store.set(SEC_COVERAGE, "BlockColumnWidth", &new.coverage.block_width.to_string());
             }
-            if n.dark != o.dark {
-                self.store.set(SEC_SPECIMEN, &format!("{key}DarkColor"), &crate::config::hex(n.dark));
+            if new.coverage.sub_width != was.coverage.sub_width {
+                self.store.set(SEC_COVERAGE, "SubblockColumnWidth", &new.coverage.sub_width.to_string());
+            }
+            // [Glyphs]: the table, the label, the glyph panel, the export.
+            if new.glyph_show_reserved != was.glyph_show_reserved {
+                self.store.set(SEC_GLYPHS, "ShowReserved", b(new.glyph_show_reserved));
+            }
+            if new.glyph_show_controls != was.glyph_show_controls {
+                self.store.set(SEC_GLYPHS, "ShowControls", b(new.glyph_show_controls));
+            }
+            if new.glyph_controls_always != was.glyph_controls_always {
+                self.store.set(SEC_GLYPHS, "AlwaysShowControls", &crate::config::code_points_text(&new.glyph_controls_always));
+            }
+            if new.glyph_label != was.glyph_label {
+                self.store.set(SEC_GLYPHS, "LabelText", &crate::config::label_value(&new.glyph_label));
+            }
+            for (t, key) in ["OutlineFillLightColor", "OutlineFillDarkColor"].iter().enumerate() {
+                if new.outline_fill[t] != was.outline_fill[t] {
+                    self.store.set(SEC_GLYPHS, key, &hex(new.outline_fill[t]));
+                }
+            }
+            if (new.outline_zoom_default - was.outline_zoom_default).abs() > 1e-4 {
+                self.store.set(SEC_GLYPHS, "OutlineZoom", &crate::settings_page::percent_text(new.outline_zoom_default));
+            }
+            if new.picture_size != was.picture_size {
+                self.store.set(SEC_GLYPHS, "PictureSize", &new.picture_size.to_string());
+            }
+            for (i, key) in ["HandCursor", "HandGrabbingCursor"].iter().enumerate() {
+                if new.hand_cursors[i] != was.hand_cursors[i] {
+                    self.store.set(SEC_GLYPHS, key, &new.hand_cursors[i]);
+                }
+            }
+            // [Info].
+            if new.fold_lines != was.fold_lines {
+                self.store.set(SEC_INFO, "FoldLines", &new.fold_lines.to_string());
+            }
+            if new.tables_layout != was.tables_layout {
+                self.store.set(SEC_INFO, "TablesLayout", new.tables_layout.to_text());
+            }
+            // [Typetester]: the factory values.
+            let (n, o) = (&new.typetester.default, &was.typetester.default);
+            let factory = [
+                ("Align", n.align != o.align, n.align.name().to_string()),
+                ("Size", n.size != o.size, n.size.to_string()),
+                ("Leading", n.leading != o.leading, n.leading.to_string()),
+                ("Tracking", n.tracking != o.tracking, n.tracking.to_string()),
+                ("Indent", n.indent != o.indent, crate::config::ems_text(n.indent)),
+                ("SpaceAfter", n.space != o.space, crate::config::ems_text(n.space)),
+            ];
+            for (k, changed, v) in factory {
+                if changed {
+                    self.store.set(SEC_TYPETESTER, k, &v);
+                }
             }
         }
         if sp.sh_margin_bottom != osp.sh_margin_bottom {
@@ -3766,7 +3866,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         WM_DESTROY => {
             if let Some(v) = viewer_of(hwnd) {
                 v.stop_flash();
-                // Settings and About close with the plugin window.
+                // Settings and About close with the plugin window, at once.
+                v.quitting = true;
                 v.close_settings();
                 v.close_about();
                 v.save_settings();

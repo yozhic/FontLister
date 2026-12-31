@@ -134,6 +134,17 @@ impl TablesLayout {
             _ => None,
         }
     }
+
+    pub const ALL: [TablesLayout; 4] = [TablesLayout::Default, TablesLayout::Compact, TablesLayout::Dense, TablesLayout::Height];
+
+    pub fn to_text(self) -> &'static str {
+        match self {
+            TablesLayout::Default => "Default",
+            TablesLayout::Compact => "Compact",
+            TablesLayout::Dense => "Dense",
+            TablesLayout::Height => "Height",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,6 +416,26 @@ pub fn parse_code_points(s: &str) -> Vec<u32> {
     out
 }
 
+/// Code points back to text: "0009, 000A, 001C-001F" (runs of three and
+/// more as ranges).
+pub fn code_points_text(cps: &[u32]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < cps.len() {
+        let mut j = i;
+        while j + 1 < cps.len() && cps[j + 1] == cps[j] + 1 {
+            j += 1;
+        }
+        if j >= i + 2 {
+            parts.push(format!("{:04X}-{:04X}", cps[i], cps[j]));
+        } else {
+            parts.extend(cps[i..=j].iter().map(|c| format!("{c:04X}")));
+        }
+        i = j + 1;
+    }
+    parts.join(", ")
+}
+
 /// Default colours of the Coverage bars: blue (the accent of each theme),
 /// Cadet Grey.
 pub const BAR_COLORS: [u32; 4] = [0x0067C0, 0x4CC2FF, 0x91A3B0, 0x91A3B0];
@@ -467,6 +498,24 @@ pub fn valid_font_name(v: &str) -> bool {
 /// [General] FontSize: points 6–36.
 pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<i32> = 6..=36;
 
+/// [Glyphs] LabelText: 0 = no label (None); empty or 1 = the built-in text
+/// (empty); else the text.
+pub fn label_text(v: &str) -> Option<String> {
+    match v.trim() {
+        "0" => None,
+        "" | "1" => Some(String::new()),
+        t => Some(t.to_string()),
+    }
+}
+
+/// The value of LabelText for `label`.
+pub fn label_value(label: &Option<String>) -> String {
+    match label {
+        None => "0".into(),
+        Some(t) => t.clone(),
+    }
+}
+
 pub fn parse_color(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;
     (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten()
@@ -493,12 +542,14 @@ pub struct Settings {
     /// How narrow Tech Specs tables are laid out.
     pub tables_layout: TablesLayout,
     /// Glyphs tab headings: [0] H1 font name, [1] H2 table titles,
-    /// [2] H3 number of glyphs (right of H1, on its baseline; margins unused).
+    /// [2] Label, the number of glyphs (right of H1, on its baseline;
+    /// margins unused; [Glyphs] Label, LabelLightColor, LabelDarkColor).
     pub glyph_headings: [HeadingStyle; 3],
     /// Coverage tab: H1, the font name ([Coverage] H1, H1Margin, H1…Color).
     pub coverage_h1: HeadingStyle,
-    /// H3Text: None = the built-in "All Glyphs: %1"; empty = no H3.
-    pub glyph_count_text: Option<String>,
+    /// [Glyphs] LabelText: None = no label (0); empty = the built-in
+    /// "All Glyphs: %N" (empty or 1); else the text, %N = number of glyphs.
+    pub glyph_label: Option<String>,
     /// With Not covered: unassigned code points (empty cells), control
     /// characters, and the controls shown even without the second key.
     pub glyph_show_reserved: bool,
@@ -575,7 +626,7 @@ impl Default for Settings {
                 HeadingStyle { variant: Variant::SmallCaps, weight: 700, ..HeadingStyle::new(10.0, (6, 8), 0x1A1A1A, 0xE6E6E6) },
                 HeadingStyle { weight: 400, ..HeadingStyle::new(11.0, (0, 0), 0x5C5C5C, 0xA6A6A6) },
             ],
-            glyph_count_text: None,
+            glyph_label: Some(String::new()),
             glyph_show_reserved: false,
             glyph_show_controls: false,
             glyph_controls_always: Vec::new(),
@@ -646,7 +697,19 @@ impl Settings {
             }
         };
         headings(SEC_INFO, &mut s.headings);
-        headings(SEC_GLYPHS, &mut s.glyph_headings);
+        headings(SEC_GLYPHS, &mut s.glyph_headings[..2]);
+        // The label: Label… keys (H3… before 0.8.3).
+        {
+            let l = &mut s.glyph_headings[2];
+            if let Some(v) = get(SEC_GLYPHS, "Label").or_else(|| get(SEC_GLYPHS, "H3")) {
+                l.apply(&v);
+            }
+            for (k, old, c) in [("LabelLightColor", "H3LightColor", &mut l.light), ("LabelDarkColor", "H3DarkColor", &mut l.dark)] {
+                if let Some(v) = get(SEC_GLYPHS, k).or_else(|| get(SEC_GLYPHS, old)).and_then(|v| parse_color(&v)) {
+                    *c = v;
+                }
+            }
+        }
         headings(SEC_COVERAGE, std::slice::from_mut(&mut s.coverage_h1));
         {
             let sp = &mut s.specimen;
@@ -825,8 +888,15 @@ impl Settings {
         if let Some(v) = int(SEC_COVERAGE, "SubblockColumnWidth", crate::coverage::BLOCK_WIDTH_MIN as i32, crate::coverage::BLOCK_WIDTH_MAX as i32) {
             s.coverage.sub_width = v as u32;
         }
-        // Present but empty: no H3.
-        s.glyph_count_text = raw(SEC_GLYPHS, "H3Text");
+        s.glyph_label = match raw(SEC_GLYPHS, "LabelText") {
+            Some(v) => label_text(&v),
+            // H3Text before 0.8.3: empty = no label.
+            None => match raw(SEC_GLYPHS, "H3Text") {
+                Some(v) if v.is_empty() => None,
+                Some(v) => label_text(&v),
+                None => Some(String::new()),
+            },
+        };
         s.glyph_show_reserved = int(SEC_GLYPHS, "ShowReserved", 0, 1) == Some(1);
         s.glyph_show_controls = int(SEC_GLYPHS, "ShowControls", 0, 1) == Some(1);
         if let Some(v) = get(SEC_GLYPHS, "AlwaysShowControls") {
@@ -847,6 +917,17 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn code_points_round_trip() {
+        let v = parse_code_points("0009, 000A, 000D, 001C-001F");
+        assert_eq!(code_points_text(&v), "0009, 000A, 000D, 001C-001F");
+        assert_eq!(code_points_text(&[0x41, 0x42, 0x10FFFF]), "0041, 0042, 10FFFF");
+        assert_eq!(code_points_text(&[]), "");
+        for t in TablesLayout::ALL {
+            assert_eq!(TablesLayout::parse(t.to_text()), Some(t));
+        }
+    }
+
     #[test]
     fn colour_codes() {
         assert_eq!(parse_hex("#1a2B3c"), Some(0x1A2B3C));
@@ -905,10 +986,18 @@ mod tests {
         assert_eq!(s.headings[2].dark, 0xFF8800);
         assert_eq!(s.tables_layout, TablesLayout::Dense);
         assert_eq!(s.tab, TAB_TYPETESTER);
-        assert_eq!(s.glyph_count_text, None);
-        let ini = IniFile::parse("[Glyphs]\nH3Text=\nShowControls=1\nAlwaysShowControls=0009, U+000A, 001C-001E, zz\n");
+        assert_eq!(s.glyph_label.as_deref(), Some(""));
+        let ini = IniFile::parse("[Glyphs]\nH3Text=\nH3DarkColor=#102030\nShowControls=1\nAlwaysShowControls=0009, U+000A, 001C-001E, zz\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
-        assert_eq!(s.glyph_count_text.as_deref(), Some(""));
+        assert_eq!(s.glyph_label, None, "old H3Text empty: no label");
+        assert_eq!(s.glyph_headings[2].dark, 0x102030, "old H3 keys still read");
+        for (v, want) in [("0", None), ("", Some("")), ("1", Some("")), ("Glyphs: %N", Some("Glyphs: %N"))] {
+            let ini = IniFile::parse(&format!("[Glyphs]\nLabelText={v}\nH3Text=\nLabel=, 12\n"));
+            let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
+            assert_eq!(s.glyph_label.as_deref(), want, "LabelText={v}");
+            assert_eq!(label_value(&s.glyph_label), if v == "1" { "" } else { v });
+            assert_eq!(s.glyph_headings[2].size, 12.0);
+        }
         assert!(s.glyph_show_controls && !s.glyph_show_reserved);
         assert_eq!(s.glyph_controls_always, [0x09, 0x0A, 0x1C, 0x1D, 0x1E]);
         assert_eq!(s.coverage, crate::coverage::State::default());
@@ -967,7 +1056,7 @@ mod tests {
         let ini = IniFile::parse("[Glyphs]\nOutlineZoom=80\n[Cache]\nOutlineZoom=125.5\n");
         let z = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!((z.outline_zoom_default, z.outline_zoom), (0.8, 1.255));
-        assert_eq!(s.glyph_count_text.as_deref(), Some("All Glyphs: %N"));
+        assert_eq!(s.glyph_label.as_deref(), Some(""));
         assert!(!s.glyph_show_reserved && !s.glyph_show_controls && s.glyph_controls_always.is_empty());
         assert_eq!(s.coverage, crate::coverage::State::default(), "sample = defaults");
         assert_eq!(s.bar_colors, BAR_COLORS, "sample = defaults");

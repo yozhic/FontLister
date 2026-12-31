@@ -3,9 +3,10 @@
 //! as the panels of the plugin: a thin frame, a title row with the close
 //! button; the shadow of Windows (CS_DROPSHADOW). Settings: sections on
 //! the left, the page on the right; the window can be moved by its title
-//! row and sized by its edges. About: the text, moved by its title row.
-//! Every change takes effect at once in the plugin window; the INI file is
-//! written when the plugin window closes.
+//! row (the hand cursor over it, the grabbing hand while it moves) and
+//! sized by its edges. About: the text, moved by its title row. Both fade
+//! in and out. Every change takes effect at once in the plugin window; the
+//! INI file is written when the plugin window closes.
 
 use super::*;
 use crate::settings_page::{self as sp, AboutView, Field, PageFonts as PanelFonts, SettingsView};
@@ -13,6 +14,46 @@ use crate::settings_page::{self as sp, AboutView, Field, PageFonts as PanelFonts
 const PANEL_CLASS: &str = "FontListerPanel";
 /// The edge of the Settings window that sizes it (96 dpi).
 const GRIP: i32 = 6;
+/// The fade of the windows as they open and close (ms).
+const FADE_MS: u32 = 150;
+/// The rows of the label of all glyphs fold and unfold: the timer, how long (ms).
+const FOLD_TIMER: usize = 1;
+const FOLD_MS: f32 = 160.0;
+/// The steps of Default Glyph Zoom (%).
+const ZOOMS: [i32; 31] = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1600, 2000, 2400, 3200, 4800, 6400];
+
+/// Semibold of `face` at the height `h`: a weight 600 of its family, else a
+/// family "<face> Semibold" (as Windows names Segoe UI Semibold), else Bold.
+pub(super) fn semibold_font(hwnd: HWND, face: &str, h: i32) -> HFONT {
+    unsafe extern "system" fn each(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, data: LPARAM) -> i32 {
+        let weights = unsafe { &mut *(data as *mut Vec<i32>) };
+        weights.push(unsafe { (*lf).lfWeight });
+        1
+    }
+    let dc = unsafe { GetDC(hwnd) };
+    let weights = |name: &str| -> Vec<i32> {
+        let mut v: Vec<i32> = Vec::new();
+        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+        lf.lfCharSet = DEFAULT_CHARSET as u8;
+        for (d, c) in lf.lfFaceName.iter_mut().zip(name.encode_utf16().take(31)) {
+            *d = c;
+        }
+        unsafe { EnumFontFamiliesExW(dc, &lf, Some(each), &mut v as *mut Vec<i32> as LPARAM, 0) };
+        v
+    };
+    let (name, weight) = if weights(face).iter().any(|w| (550..=650).contains(w)) {
+        (face.to_string(), 600)
+    } else if let Some(found) = ["Semibold", "Demibold"].iter().find_map(|k| {
+        let n = format!("{face} {k}");
+        weights(&n).first().map(|&w| (n, w))
+    }) {
+        found
+    } else {
+        (face.to_string(), FW_BOLD as i32)
+    };
+    unsafe { ReleaseDC(hwnd, dc) };
+    make_font(&name, h, weight, false)
+}
 
 pub(super) fn register_class() -> bool {
     let name = wide(PANEL_CLASS);
@@ -61,7 +102,7 @@ pub(super) fn panel_of(hwnd: HWND) -> Option<(&'static mut Viewer, HWND)> {
 
 impl Viewer {
     pub(super) fn panel_fonts(&self) -> PanelFonts {
-        PanelFonts { ui: self.fonts.ui, bold: self.fonts.bold, code: self.fonts.code, title: self.panel_title }
+        PanelFonts { ui: self.fonts.ui, bold: self.fonts.bold, code: self.fonts.code, title: self.panel_title, head: self.panel_head }
     }
 
     /// The menu button of the tab bar: Settings, About.
@@ -69,14 +110,14 @@ impl Viewer {
         let Some(r) = self.menu_rect else { return };
         let mut pt = POINT { x: r.left, y: r.bottom };
         unsafe { ClientToScreen(self.hwnd, &mut pt) };
-        let rows = [(crate::icons::SLIDERS, tr("MenuSettings")), (crate::icons::INFO, tr("MenuAbout"))];
-        let items = rows.iter().map(|(i, t)| popup_menu::Item::new(i, t.clone())).collect();
+        let rows = [tr("MenuSettings"), tr("MenuAbout")];
+        let items = rows.iter().map(|t| popup_menu::Item::text(t.clone())).collect();
         let chosen = match popup_menu::show(self.hwnd, pt, items, &self.pal, self.dark, self.fonts.ui, self.dpi) {
             Ok(c) => c,
             // No window of our own: the menu of Windows, without icons.
             Err(()) => unsafe {
                 let menu = CreatePopupMenu();
-                for (i, (_, t)) in rows.iter().enumerate() {
+                for (i, t) in rows.iter().enumerate() {
                     let w = wide(&t.replace('&', "&&"));
                     AppendMenuW(menu, MF_STRING, i + 1, w.as_ptr());
                 }
@@ -140,11 +181,10 @@ impl Viewer {
             return;
         }
         self.general = self.general_values();
-        let dc = unsafe { GetDC(self.hwnd) };
-        let f = self.panel_fonts();
-        let (size, _) = SettingsView::natural(dc, self.dpi, &f, &self.general, &self.settings.specimen);
-        unsafe { ReleaseDC(self.hwnd, dc) };
-        let sw = self.create_panel(&tr("MenuSettings"), size, self.sw_rect);
+        // The same size at every opening, where it was last.
+        let (w, h) = (scale(sp::SETTINGS_SIZE.0, self.dpi), scale(sp::SETTINGS_SIZE.1, self.dpi));
+        let at = self.sw_rect.map(|r| rect(r.left, r.top, r.left + w, r.top + h));
+        let sw = self.create_panel(&tr("MenuSettings"), (w, h), at);
         if sw.is_null() {
             return;
         }
@@ -154,9 +194,30 @@ impl Viewer {
         self.sw_hbar = bar(SBS_HORZ as u32);
         self.sw = sw;
         self.stv.hover = sp::Hover::None;
+        // The colour table spans the page as it is now.
+        self.stv.themes_w = 0;
+        self.stv.label_t = if self.settings.glyph_label.is_some() { 1.0 } else { 0.0 };
+        self.label_anim = None;
         self.apply_scrollbar_theme();
         self.layout_settings();
-        unsafe { ShowWindow(sw, SW_SHOW) };
+        Self::show_panel(sw);
+    }
+
+    /// Show a new panel window: it fades in.
+    fn show_panel(w: HWND) {
+        if gdi::animations_on() && unsafe { AnimateWindow(w, FADE_MS, AW_BLEND | AW_ACTIVATE) } != 0 {
+            unsafe { InvalidateRect(w, std::ptr::null(), 0) };
+            return;
+        }
+        unsafe { ShowWindow(w, SW_SHOW) };
+    }
+
+    /// A panel window fades out before it is destroyed (not while the
+    /// plugin window closes).
+    fn hide_panel(&self, w: HWND) {
+        if !self.quitting && gdi::animations_on() && unsafe { IsWindowVisible(w) } != 0 {
+            unsafe { AnimateWindow(w, FADE_MS, AW_BLEND | AW_HIDE) };
+        }
     }
 
     /// Close Settings (the close button, Esc, the plugin window closes);
@@ -166,10 +227,13 @@ impl Viewer {
             return;
         }
         self.end_field_edit(true);
-        let sw = std::mem::replace(&mut self.sw, std::ptr::null_mut());
+        self.end_panel_drag();
         let mut r = rect(0, 0, 0, 0);
+        unsafe { GetWindowRect(self.sw, &mut r) };
+        self.hide_panel(self.sw);
+        let sw = std::mem::replace(&mut self.sw, std::ptr::null_mut());
+        self.label_anim = None;
         unsafe {
-            GetWindowRect(sw, &mut r);
             set_ptr(sw, std::ptr::null_mut());
             DestroyWindow(sw);
         }
@@ -196,13 +260,15 @@ impl Viewer {
         self.about = w;
         self.av.hover = false;
         self.layout_about();
-        unsafe { ShowWindow(w, SW_SHOW) };
+        Self::show_panel(w);
     }
 
     pub(super) fn close_about(&mut self) {
         if self.about.is_null() {
             return;
         }
+        self.end_panel_drag();
+        self.hide_panel(self.about);
         let w = std::mem::replace(&mut self.about, std::ptr::null_mut());
         unsafe {
             set_ptr(w, std::ptr::null_mut());
@@ -235,7 +301,7 @@ impl Viewer {
         let (sb, hb) = unsafe { (GetSystemMetrics(SM_CXVSCROLL), GetSystemMetrics(SM_CYHSCROLL)) };
         let dc = unsafe { GetDC(self.sw) };
         let f = self.panel_fonts();
-        self.stv.layout(dc, &c, self.dpi, sb, hb, &f, &self.general, &self.settings.specimen);
+        self.stv.layout(dc, &c, self.dpi, sb, hb, &f, &self.general, &self.settings);
         unsafe { ReleaseDC(self.sw, dc) };
         self.update_settings_bars();
         self.place_field_edit();
@@ -405,11 +471,28 @@ impl Viewer {
                                 st.h2_back[t] = Some(self.h2_back_kept[t].unwrap_or(self.settings.theme[t][sp::BACK_ROW]));
                             }
                         }
-                        self.specimen_changed();
+                        self.looks_changed();
                     }
                     Toggle::H2Border => {
                         self.settings.specimen.h2_border = !self.settings.specimen.h2_border;
-                        self.specimen_changed();
+                        self.looks_changed();
+                    }
+                    Toggle::Reserved => {
+                        self.settings.glyph_show_reserved = !self.settings.glyph_show_reserved;
+                        self.looks_changed();
+                    }
+                    Toggle::Controls => {
+                        self.settings.glyph_show_controls = !self.settings.glyph_show_controls;
+                        self.looks_changed();
+                    }
+                    Toggle::Label => {
+                        // Off: the text is kept for the next on.
+                        match self.settings.glyph_label.take() {
+                            Some(t) => self.label_kept = t,
+                            None => self.settings.glyph_label = Some(self.label_kept.clone()),
+                        }
+                        self.relayout();
+                        self.fold_label();
                     }
                 }
             }
@@ -431,6 +514,7 @@ impl Viewer {
         sp::General {
             ui_theme: UiTheme::ALL.iter().position(|&t| t == self.settings.ui_theme).unwrap_or(0),
             language,
+            language_builtin: self.settings.language == "eng",
             system: self.settings.number_format == "system",
             locale: self.number_locale.clone(),
             font: self.settings.ui_font.clone(),
@@ -495,7 +579,9 @@ impl Viewer {
     /// A drop-down box of Settings: its menu; the value chosen takes effect
     /// at once.
     fn settings_menu(&mut self, d: sp::Drop, at: RECT) {
-        use crate::settings_page::{Drop, NOTDEFS, UI_THEMES, VARIANTS, WEIGHTS, head, head_mut, notdef_label, variant_label, weight_label};
+        use crate::config::{PICTURE_SIZES, TablesLayout};
+        use crate::settings_page::{Drop, NOTDEFS, UI_THEMES, VARIANTS, WEIGHTS, align_label, head, head_mut, notdef_label, picture_label, tables_label, variant_label, weight_label};
+        use crate::specimen::Align;
         match d {
             Drop::UiTheme => {
                 let rows = UI_THEMES.map(tr);
@@ -527,26 +613,26 @@ impl Viewer {
             }
             Drop::Face(h) => {
                 let families = self.font_families();
-                let cur = families.iter().position(|f| f.eq_ignore_ascii_case(&head(&self.settings.specimen, h).face));
+                let cur = families.iter().position(|f| f.eq_ignore_ascii_case(&head(&self.settings, h).face));
                 if let Some(i) = self.pick_menu(at, &families, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).face = families[i].clone();
-                    self.specimen_changed();
+                    head_mut(&mut self.settings, h).face = families[i].clone();
+                    self.looks_changed();
                 }
             }
             Drop::Weight(h) => {
                 let rows = WEIGHTS.map(weight_label);
-                let cur = WEIGHTS.iter().position(|&w| w == head(&self.settings.specimen, h).weight);
+                let cur = WEIGHTS.iter().position(|&w| w == head(&self.settings, h).weight);
                 if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).weight = WEIGHTS[i];
-                    self.specimen_changed();
+                    head_mut(&mut self.settings, h).weight = WEIGHTS[i];
+                    self.looks_changed();
                 }
             }
             Drop::Variant(h) => {
                 let rows = VARIANTS.map(variant_label);
-                let cur = VARIANTS.iter().position(|&v| v == head(&self.settings.specimen, h).variant);
+                let cur = VARIANTS.iter().position(|&v| v == head(&self.settings, h).variant);
                 if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).variant = VARIANTS[i];
-                    self.specimen_changed();
+                    head_mut(&mut self.settings, h).variant = VARIANTS[i];
+                    self.looks_changed();
                 }
             }
             Drop::NotDef => {
@@ -554,32 +640,90 @@ impl Viewer {
                 let cur = NOTDEFS.iter().position(|&n| n == self.settings.specimen.notdef);
                 if let Some(i) = self.pick_menu(at, &rows, cur, None) {
                     self.settings.specimen.notdef = NOTDEFS[i];
-                    self.specimen_changed();
+                    self.looks_changed();
+                }
+            }
+            Drop::TablesLayout => {
+                let rows = TablesLayout::ALL.map(tables_label);
+                let cur = TablesLayout::ALL.iter().position(|&t| t == self.settings.tables_layout);
+                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
+                    self.settings.tables_layout = TablesLayout::ALL[i];
+                    self.looks_changed();
+                }
+            }
+            Drop::PictureSize => {
+                let rows = PICTURE_SIZES.map(picture_label);
+                let cur = PICTURE_SIZES.iter().position(|&p| p == self.settings.picture_size);
+                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
+                    self.settings.picture_size = PICTURE_SIZES[i];
+                    self.layout_settings();
+                }
+            }
+            Drop::Align => {
+                let rows = Align::ALL.map(align_label);
+                let cur = Align::ALL.iter().position(|&a| a == self.settings.typetester.default.align);
+                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
+                    self.settings.typetester.default.align = Align::ALL[i];
+                    self.looks_changed();
                 }
             }
         }
     }
 
-    /// The headings, sizes or .notdef of Specimen changed: their fonts and
-    /// the open tab again, at once.
-    fn specimen_changed(&mut self) {
+    /// A setting that shows in the tabs changed (headings, sizes, .notdef,
+    /// the glyph table, the Info tables …): the fonts and the open tab
+    /// again, at once.
+    fn looks_changed(&mut self) {
         self.make_fonts();
         self.relayout();
         self.layout_settings();
     }
 
+    /// The rows of the label of all glyphs fold (Show off) or unfold.
+    fn fold_label(&mut self) {
+        let to = if self.settings.glyph_label.is_some() { 1.0 } else { 0.0 };
+        if self.sw.is_null() || !gdi::animations_on() {
+            self.stv.label_t = to;
+            self.label_anim = None;
+        } else {
+            self.label_anim = Some((std::time::Instant::now(), self.stv.label_t, to));
+            unsafe { SetTimer(self.sw, FOLD_TIMER, 15, None) };
+        }
+        self.layout_settings();
+    }
+
+    fn fold_step(&mut self) {
+        let Some((since, from, to)) = self.label_anim else {
+            unsafe { KillTimer(self.sw, FOLD_TIMER) };
+            return;
+        };
+        let k = (since.elapsed().as_secs_f32() * 1000.0 / FOLD_MS).min(1.0);
+        // Ease out.
+        let e = 1.0 - (1.0 - k).powi(3);
+        self.stv.label_t = from + (to - from) * e;
+        if k >= 1.0 {
+            self.stv.label_t = to;
+            self.label_anim = None;
+            unsafe { KillTimer(self.sw, FOLD_TIMER) };
+        }
+        self.layout_settings();
+    }
+
     /// − or + of a spin box.
     fn settings_step(&mut self, s: sp::Spin, by: i32) {
-        use crate::config::{SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN};
-        use crate::settings_page::{Spin, head_mut};
-        let st = &mut self.settings.specimen;
+        use crate::config::{SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, TYPETESTER_INDENT, TYPETESTER_LEADING, TYPETESTER_SIZE, TYPETESTER_SPACE, TYPETESTER_TRACKING};
+        use crate::coverage::{BLOCK_WIDTH_MAX, BLOCK_WIDTH_MIN};
+        use crate::settings_page::{Spin, bottom_mut, head_mut};
+        let st = &mut self.settings;
+        let tenth = |v: f32, d: f32, (lo, hi, _): (f32, f32, f32)| (((v + d) * 10.0).round() / 10.0).clamp(lo, hi);
+        let width = |v: u32| (v as i32 + by).clamp(BLOCK_WIDTH_MIN as i32, BLOCK_WIDTH_MAX as i32) as u32;
         match s {
             Spin::UiSize => {
-                let cur = if self.settings.ui_font_size > 0 { self.settings.ui_font_size } else { self.general.size_default };
+                let cur = if st.ui_font_size > 0 { st.ui_font_size } else { self.general.size_default };
                 let r = crate::config::FONT_SIZE_RANGE;
                 let v = (cur + by).clamp(*r.start(), *r.end());
-                if v != self.settings.ui_font_size {
-                    self.settings.ui_font_size = v;
+                if v != st.ui_font_size {
+                    st.ui_font_size = v;
                     self.refresh_ui();
                 }
                 return;
@@ -592,23 +736,42 @@ impl Viewer {
                 let hs = head_mut(st, h);
                 hs.margin.0 = (hs.margin.0 + by).clamp(0, 200);
             }
-            Spin::Bottom(1) => st.sh_margin_bottom = (st.sh_margin_bottom + by).clamp(0, 200),
             Spin::Bottom(h) => {
-                let hs = head_mut(st, h);
-                hs.margin.1 = (hs.margin.1 + by).clamp(0, 200);
+                let b = bottom_mut(st, h);
+                *b = (*b + by).clamp(0, 200);
             }
-            Spin::SpecimenSize => st.size_default = (st.size_default + by).clamp(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX),
+            Spin::SpecimenSize => st.specimen.size_default = (st.specimen.size_default + by).clamp(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX),
             // Below the smallest size: Off (0).
             Spin::CustomSize => {
-                st.custom_default = match (st.custom_default, by) {
+                let sp = &mut st.specimen;
+                sp.custom_default = match (sp.custom_default, by) {
                     (0, b) if b > 0 => SPECIMEN_SIZE_MIN,
                     (0, _) => 0,
                     (v, b) if v + b < SPECIMEN_SIZE_MIN => 0,
                     (v, b) => (v + b).min(SPECIMEN_SIZE_MAX),
                 }
             }
+            Spin::BlockWidth => st.coverage.block_width = width(st.coverage.block_width),
+            Spin::SubWidth => st.coverage.sub_width = width(st.coverage.sub_width),
+            Spin::Zoom => {
+                // The next step of the scale up or down.
+                let cur = (st.outline_zoom_default * 100.0).round() as i32;
+                let next = if by > 0 { ZOOMS.iter().copied().find(|&z| z > cur) } else { ZOOMS.iter().rev().copied().find(|&z| z < cur) };
+                if let Some(z) = next {
+                    st.outline_zoom_default = z as f32 / 100.0;
+                    self.op.zoom_default = st.outline_zoom_default;
+                }
+                self.layout_settings();
+                return;
+            }
+            Spin::FoldLines => st.fold_lines = (st.fold_lines + by).clamp(1, 20),
+            Spin::TtSize => st.typetester.default.size = (st.typetester.default.size + by).clamp(TYPETESTER_SIZE.0, TYPETESTER_SIZE.1),
+            Spin::TtTracking => st.typetester.default.tracking = (st.typetester.default.tracking + 10 * by).clamp(TYPETESTER_TRACKING.0, TYPETESTER_TRACKING.1),
+            Spin::TtLeading => st.typetester.default.leading = (st.typetester.default.leading + 5 * by).clamp(TYPETESTER_LEADING.0, TYPETESTER_LEADING.1),
+            Spin::TtIndent => st.typetester.default.indent = tenth(st.typetester.default.indent, 0.1 * by as f32, TYPETESTER_INDENT),
+            Spin::TtSpace => st.typetester.default.space = tenth(st.typetester.default.space, 0.1 * by as f32, TYPETESTER_SPACE),
         }
-        self.specimen_changed();
+        self.looks_changed();
     }
 
     /// The language menu: English (built in) and the files of the langs
@@ -664,24 +827,37 @@ impl Viewer {
         self.invalidate_settings();
     }
 
-    /// A colour of Settings: of the theme, of a Specimen heading, of the
-    /// band behind H2.
+    /// A colour of Settings: of the theme, of a heading, of the band behind
+    /// H2, of a Coverage bar, of the outline of the glyph panel.
     fn set_color(&mut self, c: sp::Color, v: u32) {
         use crate::settings_page::{Color, head_mut};
         match c {
             Color::Theme(row, t) => self.set_theme_color(row, t, v),
             Color::Head(h, t) => {
-                let hs = head_mut(&mut self.settings.specimen, h);
+                let hs = head_mut(&mut self.settings, h);
                 if t == 0 {
                     hs.light = v;
                 } else {
                     hs.dark = v;
                 }
+                self.relayout();
                 self.invalidate();
                 self.invalidate_settings();
             }
             Color::Back(t) => {
                 self.settings.specimen.h2_back[t] = Some(v);
+                self.invalidate();
+                self.invalidate_settings();
+            }
+            Color::Bar(i) => {
+                self.settings.bar_colors[i] = v;
+                // The bars take their colours from the palette.
+                self.pal = palette(&self.settings, self.dark);
+                self.invalidate();
+                self.invalidate_settings();
+            }
+            Color::Fill(t) => {
+                self.settings.outline_fill[t] = v;
                 self.invalidate();
                 self.invalidate_settings();
             }
@@ -695,11 +871,13 @@ impl Viewer {
             Color::Theme(row, 0) => crate::config::THEME_COLORS[row].1,
             Color::Theme(row, _) => crate::config::THEME_COLORS[row].2,
             Color::Head(h, t) => {
-                let d = crate::config::SpecimenSettings::default();
+                let d = Settings::default();
                 let hs = head(&d, h);
                 if t == 0 { hs.light } else { hs.dark }
             }
             Color::Back(t) => self.settings.theme[t][sp::BACK_ROW],
+            Color::Bar(i) => crate::config::BAR_COLORS[i],
+            Color::Fill(t) => crate::config::OUTLINE_FILL[t],
         }
     }
 
@@ -711,7 +889,7 @@ impl Viewer {
         let mut cc: CHOOSECOLORW = unsafe { std::mem::zeroed() };
         cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
         cc.hwndOwner = self.sw;
-        cc.rgbResult = gdi::rgb(sp::color_of(c, &self.settings.theme, &self.settings.specimen));
+        cc.rgbResult = gdi::rgb(sp::color_of(c, &self.settings));
         cc.lpCustColors = self.custom_colors.as_mut_ptr();
         cc.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
         if unsafe { ChooseColorW(&mut cc) } != 0 {
@@ -724,11 +902,14 @@ impl Viewer {
     fn field_text(&self, field: Field) -> String {
         use crate::settings_page::{Spin, spin_text};
         match field {
-            Field::Code(c) => crate::config::hex(sp::color_of(c, &self.settings.theme, &self.settings.specimen)),
+            Field::Code(c) => crate::config::hex(sp::color_of(c, &self.settings)),
             Field::Locale => self.number_locale.clone(),
             Field::Spin(Spin::UiSize) => if self.settings.ui_font_size > 0 { self.settings.ui_font_size.to_string() } else { String::new() },
             Field::Spin(Spin::CustomSize) => self.settings.specimen.custom_default.to_string(),
-            Field::Spin(s) => spin_text(s, &self.general, &self.settings.specimen),
+            Field::Spin(s) => spin_text(s, &self.general, &self.settings),
+            Field::Controls => crate::config::code_points_text(&self.settings.glyph_controls_always),
+            Field::LabelText => self.settings.glyph_label.clone().unwrap_or_default(),
+            Field::Cursor(i) => self.settings.hand_cursors[i].clone(),
         }
     }
 
@@ -754,7 +935,8 @@ impl Viewer {
         unsafe {
             SendMessageW(e, WM_SETFONT, self.field_font(field) as WPARAM, 1);
             SetWindowTextW(e, t.as_ptr());
-            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 31, 0);
+            let limit = if matches!(field, Field::Controls | Field::LabelText | Field::Cursor(_)) { 260 } else { 31 };
+            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, limit, 0);
             SetWindowSubclass(e, Some(field_edit_proc), 3, 0);
         }
         self.field_edit = e;
@@ -797,8 +979,9 @@ impl Viewer {
     /// The field editor closes: `apply` takes a valid value (empty: the
     /// default); a value that is not valid changes nothing.
     pub(super) fn end_field_edit(&mut self, apply: bool) {
-        use crate::config::{CUSTOM_SIZE, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
-        use crate::settings_page::{Spin, head, head_mut};
+        use crate::config::{CUSTOM_SIZE, HAND_CURSORS, OUTLINE_ZOOM, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, TYPETESTER_INDENT, TYPETESTER_LEADING, TYPETESTER_SIZE, TYPETESTER_SPACE, TYPETESTER_TRACKING};
+        use crate::coverage::{BLOCK_WIDTH, BLOCK_WIDTH_MAX, BLOCK_WIDTH_MIN, SUB_WIDTH};
+        use crate::settings_page::{Spin, bottom, bottom_mut, head, head_mut};
         if self.field_edit.is_null() {
             return;
         }
@@ -812,8 +995,15 @@ impl Viewer {
             DestroyWindow(e);
         }
         let t = text.trim();
-        let int = |lo: i32, hi: i32| t.parse::<i32>().ok().filter(|v| (lo..=hi).contains(v));
-        let factory = SpecimenSettings::default();
+        let int = |lo: i32, hi: i32, d: i32| if t.is_empty() { Some(d) } else { t.parse::<i32>().ok().filter(|v| (lo..=hi).contains(v)) };
+        // A number with one decimal (a comma too); a % sign is allowed.
+        let float = |lo: f32, hi: f32, d: f32| {
+            if t.is_empty() {
+                return Some(d);
+            }
+            t.trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok().filter(|v| (lo..=hi).contains(v)).map(|v| (v * 10.0).round() / 10.0)
+        };
+        let factory = Settings::default();
         match (apply, field) {
             (true, Some(Field::Code(c))) => {
                 if let Some(v) = if t.is_empty() { Some(self.default_color(c)) } else { crate::config::parse_hex(t) } {
@@ -831,28 +1021,69 @@ impl Viewer {
             }
             (true, Some(Field::Spin(Spin::UiSize))) => {
                 let r = crate::config::FONT_SIZE_RANGE;
-                let v = if t.is_empty() { Some(0) } else { int(*r.start(), *r.end()) };
-                if let Some(v) = v.filter(|v| *v != self.settings.ui_font_size) {
+                if let Some(v) = int(*r.start(), *r.end(), 0).filter(|v| *v != self.settings.ui_font_size) {
                     self.settings.ui_font_size = v;
                     self.refresh_ui();
                 }
             }
+            (true, Some(Field::Spin(Spin::Zoom))) => {
+                if let Some(v) = float(5.0, 6400.0, OUTLINE_ZOOM * 100.0) {
+                    self.settings.outline_zoom_default = v / 100.0;
+                    self.op.zoom_default = self.settings.outline_zoom_default;
+                }
+            }
             (true, Some(Field::Spin(s))) => {
-                let st = &mut self.settings.specimen;
+                let st = &mut self.settings;
+                let tt = &mut st.typetester.default;
                 let changed = match s {
-                    Spin::Size(h) => {
-                        let v = if t.is_empty() { Some(head(&factory, h).size) } else { t.replace(',', ".").parse::<f32>().ok().filter(|v| (5.0..=96.0).contains(v)) };
-                        v.map(|v| head_mut(st, h).size = (v * 10.0).round() / 10.0).is_some()
-                    }
-                    Spin::Top(h) => (if t.is_empty() { Some(head(&factory, h).margin.0) } else { int(0, 200) }).map(|v| head_mut(st, h).margin.0 = v).is_some(),
-                    Spin::Bottom(1) => (if t.is_empty() { Some(factory.sh_margin_bottom) } else { int(0, 200) }).map(|v| st.sh_margin_bottom = v).is_some(),
-                    Spin::Bottom(h) => (if t.is_empty() { Some(head(&factory, h).margin.1) } else { int(0, 200) }).map(|v| head_mut(st, h).margin.1 = v).is_some(),
-                    Spin::SpecimenSize => (if t.is_empty() { Some(SPECIMEN_SIZE) } else { int(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) }).map(|v| st.size_default = v).is_some(),
-                    Spin::CustomSize => (if t.is_empty() { Some(CUSTOM_SIZE) } else { int(0, SPECIMEN_SIZE_MAX).filter(|v| *v == 0 || *v >= SPECIMEN_SIZE_MIN) }).map(|v| st.custom_default = v).is_some(),
-                    Spin::UiSize => false,
+                    Spin::Size(h) => float(5.0, 96.0, head(&factory, h).size).map(|v| head_mut(st, h).size = v).is_some(),
+                    Spin::Top(h) => int(0, 200, head(&factory, h).margin.0).map(|v| head_mut(st, h).margin.0 = v).is_some(),
+                    Spin::Bottom(h) => int(0, 200, bottom(&factory, h)).map(|v| *bottom_mut(st, h) = v).is_some(),
+                    Spin::SpecimenSize => int(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE).map(|v| st.specimen.size_default = v).is_some(),
+                    Spin::CustomSize => int(0, SPECIMEN_SIZE_MAX, CUSTOM_SIZE).filter(|v| *v == 0 || *v >= SPECIMEN_SIZE_MIN).map(|v| st.specimen.custom_default = v).is_some(),
+                    Spin::BlockWidth => int(BLOCK_WIDTH_MIN as i32, BLOCK_WIDTH_MAX as i32, BLOCK_WIDTH as i32).map(|v| st.coverage.block_width = v as u32).is_some(),
+                    Spin::SubWidth => int(BLOCK_WIDTH_MIN as i32, BLOCK_WIDTH_MAX as i32, SUB_WIDTH as i32).map(|v| st.coverage.sub_width = v as u32).is_some(),
+                    Spin::FoldLines => int(1, 20, factory.fold_lines).map(|v| st.fold_lines = v).is_some(),
+                    Spin::TtSize => int(TYPETESTER_SIZE.0, TYPETESTER_SIZE.1, TYPETESTER_SIZE.2).map(|v| tt.size = v).is_some(),
+                    Spin::TtTracking => int(TYPETESTER_TRACKING.0, TYPETESTER_TRACKING.1, TYPETESTER_TRACKING.2).map(|v| tt.tracking = v).is_some(),
+                    Spin::TtLeading => int(TYPETESTER_LEADING.0, TYPETESTER_LEADING.1, TYPETESTER_LEADING.2).map(|v| tt.leading = v).is_some(),
+                    Spin::TtIndent => float(TYPETESTER_INDENT.0, TYPETESTER_INDENT.1, TYPETESTER_INDENT.2).map(|v| tt.indent = v).is_some(),
+                    Spin::TtSpace => float(TYPETESTER_SPACE.0, TYPETESTER_SPACE.1, TYPETESTER_SPACE.2).map(|v| tt.space = v).is_some(),
+                    Spin::UiSize | Spin::Zoom => false,
                 };
                 if changed {
-                    self.specimen_changed();
+                    self.looks_changed();
+                }
+            }
+            (true, Some(Field::Controls)) => {
+                // Empty: none; text without a code point is not valid.
+                let v = crate::config::parse_code_points(t);
+                if (t.is_empty() || !v.is_empty()) && v != self.settings.glyph_controls_always {
+                    self.settings.glyph_controls_always = v;
+                    self.looks_changed();
+                }
+            }
+            (true, Some(Field::LabelText)) => {
+                // Empty or 1: the built-in text; 0: no label.
+                let v = crate::config::label_text(t);
+                if v != self.settings.glyph_label {
+                    let fold = v.is_some() != self.settings.glyph_label.is_some();
+                    self.settings.glyph_label = v;
+                    self.relayout();
+                    if fold {
+                        self.fold_label();
+                    }
+                }
+            }
+            (true, Some(Field::Cursor(i))) => {
+                let v = if t.is_empty() { HAND_CURSORS[i].to_string() } else { t.trim_matches('"').trim().to_string() };
+                if v != self.settings.hand_cursors[i] {
+                    self.settings.hand_cursors[i] = v;
+                    // Made again from the new file when next needed.
+                    let c = std::mem::replace(&mut self.hands[i], std::ptr::null_mut());
+                    if !c.is_null() {
+                        unsafe { DestroyCursor(c) };
+                    }
                 }
             }
             _ => {}
@@ -884,7 +1115,7 @@ impl Viewer {
             SetBkMode(mem, TRANSPARENT as _);
             let f = self.panel_fonts();
             if hwnd == self.sw {
-                self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.settings.theme, &self.general, &self.settings.specimen, self.edit_field);
+                self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.general, &self.settings, self.edit_field);
             } else {
                 let text = self.about_text();
                 self.av.paint(mem, canvas, &f, &self.pal, self.dpi, &text);
@@ -918,13 +1149,53 @@ impl Viewer {
             if let Some(e) = edge {
                 return e;
             }
-            if in_rect(&self.stv.drag_rect(), x, y) {
-                return HTCAPTION;
-            }
-        } else if in_rect(&self.av.drag_rect(), x, y) {
-            return HTCAPTION;
         }
         HTCLIENT
+    }
+
+    /// The title row of a panel window (it moves the window).
+    fn over_title(&self, hwnd: HWND, x: i32, y: i32) -> bool {
+        let r = if hwnd == self.sw { self.stv.drag_rect() } else { self.av.drag_rect() };
+        in_rect(&r, x, y)
+    }
+
+    /// Take a panel window by its title row: it follows the mouse, the
+    /// grabbing hand shows.
+    fn start_panel_drag(&mut self, hwnd: HWND) {
+        let mut pt = POINT { x: 0, y: 0 };
+        let mut wr = rect(0, 0, 0, 0);
+        unsafe {
+            GetCursorPos(&mut pt);
+            GetWindowRect(hwnd, &mut wr);
+        }
+        self.panel_drag = Some((hwnd, POINT { x: pt.x - wr.left, y: pt.y - wr.top }));
+        unsafe {
+            SetCapture(hwnd);
+            SetCursor(self.hand_cursor(true));
+        }
+    }
+
+    /// The mouse moves while a panel window is held: true, it moved.
+    fn panel_drag_move(&mut self, hwnd: HWND) -> bool {
+        let Some((w, off)) = self.panel_drag else { return false };
+        if w != hwnd {
+            return false;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            SetWindowPos(hwnd, std::ptr::null_mut(), pt.x - off.x, pt.y - off.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetCursor(self.hand_cursor(true));
+        }
+        true
+    }
+
+    fn end_panel_drag(&mut self) {
+        if let Some((w, _)) = self.panel_drag.take() {
+            if unsafe { GetCapture() } == w {
+                unsafe { ReleaseCapture() };
+            }
+        }
     }
 }
 
@@ -953,9 +1224,18 @@ fn handle_panel(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             unsafe { ScreenToClient(hwnd, &mut pt) };
             Some(v.panel_hit(hwnd, pt.x, pt.y) as LRESULT)
         }
+        // The fade of AnimateWindow draws the window into its own DC.
+        WM_PRINTCLIENT => {
+            v.paint_panel(hwnd, wparam as HDC);
+            Some(0)
+        }
+        WM_TIMER if settings && wparam == FOLD_TIMER => {
+            v.fold_step();
+            Some(0)
+        }
         WM_GETMINMAXINFO if settings => {
             let dc = unsafe { GetDC(hwnd) };
-            let (_, (w, h)) = SettingsView::natural(dc, v.dpi, &v.panel_fonts(), &v.general, &v.settings.specimen);
+            let (w, h) = SettingsView::min_size(dc, v.dpi, &v.panel_fonts());
             unsafe { ReleaseDC(hwnd, dc) };
             let mm = unsafe { &mut *(lparam as *mut MINMAXINFO) };
             mm.ptMinTrackSize = POINT { x: w, y: h };
@@ -1029,14 +1309,34 @@ fn handle_panel(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             unsafe { SetFocus(hwnd) };
             let (x, y) = lparam_xy(lparam);
-            if settings {
+            if v.over_title(hwnd, x, y) {
+                if settings {
+                    v.end_field_edit(true);
+                }
+                v.start_panel_drag(hwnd);
+            } else if settings {
                 v.settings_click(x, y);
             } else if v.av.over_close(x, y) {
                 v.close_about();
             }
             Some(0)
         }
+        WM_LBUTTONUP => {
+            if v.panel_drag.is_some_and(|(w, _)| w == hwnd) {
+                v.end_panel_drag();
+            }
+            Some(0)
+        }
+        WM_CAPTURECHANGED => {
+            if v.panel_drag.is_some_and(|(w, _)| w == hwnd) {
+                v.panel_drag = None;
+            }
+            Some(0)
+        }
         WM_MOUSEMOVE => {
+            if v.panel_drag_move(hwnd) {
+                return Some(0);
+            }
             let (x, y) = lparam_xy(lparam);
             if settings {
                 v.settings_mouse_move(x, y);
@@ -1073,6 +1373,18 @@ fn handle_panel(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
         WM_SETCURSOR => {
             if (lparam & 0xFFFF) as u32 != HTCLIENT {
                 return None;
+            }
+            // The title row: our hand (grabbing while held).
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                GetCursorPos(&mut pt);
+                ScreenToClient(hwnd, &mut pt);
+            }
+            let held = v.panel_drag.is_some_and(|(w, _)| w == hwnd);
+            if held || v.over_title(hwnd, pt.x, pt.y) {
+                let c = v.hand_cursor(held);
+                unsafe { SetCursor(c) };
+                return Some(1);
             }
             let hand = settings && v.stv.is_button();
             unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), if hand { IDC_HAND } else { IDC_ARROW })) };

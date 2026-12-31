@@ -633,6 +633,104 @@ VariantNormal=Normal
 VariantSmallCaps=Small Caps
 ; All Small Caps
 VariantAllSmallCaps=All Small Caps
+; %
+UnitPercent=%
+; em
+UnitEm=em
+; 1/1000 em
+UnitMilliEm=1/1000 em
+; Headword 3
+SpecH3=Headword 3
+; Coverage
+CoverageTitle=Coverage
+; Unicode
+CovUnicode=Unicode
+; Block Column Width
+CovBlockWidth=Block Column Width
+; Subblock Column Width
+CovSubWidth=Subblock Column Width
+; Coverage bars
+CovBars=Coverage bars
+; Base Set
+CovBaseSet=Base Set
+; All Sets
+CovAllSets=All Sets
+; Glyphs
+GlyphsTitle=Glyphs
+; Glyph Table
+GlyTable=Glyph Table
+; Show <reserved> glyphs
+GlyReserved=Show <reserved> glyphs
+; Show <control> glyphs
+GlyControls=Show <control> glyphs
+; Always Show <controls>
+GlyAlways=Always Show <controls>
+; 0009, 000A, 000D, 001C-001F, etc.
+GlyAlwaysHint=0009, 000A, 000D, 001C-001F, etc.
+; Label All Glyphs
+GlyLabel=Label All Glyphs
+; Show
+GlyShow=Show
+; Text
+GlyText=Text
+; %N = number of glyphs.
+GlyTextNote=%N = number of glyphs.
+; Glyph Panel
+GlyPanel=Glyph Panel
+; Outline Fill
+GlyFill=Outline Fill
+; Default Glyph Zoom
+GlyZoom=Default Glyph Zoom
+; Hand Cursor
+GlyHand=Hand Cursor
+; Hand Grabbing Cursor
+GlyGrab=Hand Grabbing Cursor
+; [cursors] folder.
+GlyCursorsNote=[cursors] folder.
+; Glyph Export
+GlyExport=Glyph Export
+; Picture Size
+GlyPicture=Picture Size
+; Info
+InfoTitle=Info
+; Fold Lines
+InfoFold=Fold Lines
+; Tables Layout
+InfoTables=Tables Layout
+; Default
+TablesDefault=Default
+; Compact
+TablesCompact=Compact
+; Dense
+TablesDense=Dense
+; Height
+TablesHeight=Height
+; Typetester
+TypetesterTitle=Typetester
+; Characters
+TtChars=Characters
+; Default Size
+TtSize=Default Size
+; Default Tracking
+TtTracking=Default Tracking
+; Paragraphs
+TtParas=Paragraphs
+; Default Align
+TtAlign=Default Align
+; Default Leading
+TtLeading=Default Leading
+; Default Indent
+TtIndent=Default Indent
+; Default Space After
+TtSpace=Default Space After
+; Left
+TtAlignLeft=Left
+; Center
+TtAlignCenter=Center
+; Right
+TtAlignRight=Right
+; Justify
+TtAlignJustify=Justify
 
 ; --- Outline ---
 ; The font has no glyph for this character.

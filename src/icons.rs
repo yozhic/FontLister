@@ -5,7 +5,7 @@
 //! between-horizontal-end, panel-right-open, panel-right-close,
 //! line-height, letter-spacing, list-restart, chevrons-down, chevrons-up,
 //! hand, hand-grab, panel-top-close, panel-top-open, chevron-left,
-//! rotate-ccw, clipboard-copy, save, menu, sliders-horizontal.
+//! rotate-ccw, clipboard-copy, save, menu.
 //! chevron-down and chevron-up come
 //! from Feather: MIT license, Cole Bemis; Lucide: ISC. Both texts are in
 //! docs/LICENSE-Lucide.txt.
@@ -27,20 +27,6 @@ pub const CHEVRON_RIGHT: Icon = &[&[(9.0, 18.0), (15.0, 12.0), (9.0, 6.0)]];
 pub const X: Icon = &[&[(18.0, 6.0), (6.0, 18.0)], &[(6.0, 6.0), (18.0, 18.0)]];
 /// menu: `<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>`
 pub const MENU: Icon = &[&[(4.0, 5.0), (20.0, 5.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 19.0), (20.0, 19.0)]];
-/// sliders-horizontal: `<path d="M10 5H3"/><path d="M12 19H3"/><path
-/// d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21
-/// 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>`
-pub const SLIDERS: Icon = &[
-    &[(10.0, 5.0), (3.0, 5.0)],
-    &[(12.0, 19.0), (3.0, 19.0)],
-    &[(14.0, 3.0), (14.0, 7.0)],
-    &[(16.0, 17.0), (16.0, 21.0)],
-    &[(21.0, 12.0), (12.0, 12.0)],
-    &[(21.0, 19.0), (16.0, 19.0)],
-    &[(21.0, 5.0), (14.0, 5.0)],
-    &[(8.0, 10.0), (8.0, 14.0)],
-    &[(8.0, 12.0), (3.0, 12.0)],
-];
 /// funnel: `<path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0
 /// 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225
 /// 7.989A2 2 0 0 1 10 14z"/>`; the arcs (radius 1 and 2) as short segments.
