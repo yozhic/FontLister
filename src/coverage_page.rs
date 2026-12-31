@@ -688,7 +688,8 @@ impl CoverageView {
         // After the switches if there is room; else on a line of its own.
         let sets_line = if x > width - p - group_w { lines } else { lines - 1 };
         let total_lines = sets_line + 1;
-        let tb_pad = scale(11, dpi);
+        // One line: 44 px with its line at the top, as in Glyphs.
+        let tb_pad = scale(7, dpi);
         // Unicode: the same height, the bar empty for now (the page keeps its places).
         let tb_h = if listing { 2 * tb_pad + total_lines * line } else { 0 };
         let toolbar = rect(0, client.bottom - tb_h, width, client.bottom);

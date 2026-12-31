@@ -81,8 +81,6 @@ pub const TABS: &[(&str, &str)] = &[
     ("glyphs", "TabGlyphs"),
     ("info", "TabInfo"),
     ("typetester", "TabTypetester"),
-    ("settings", "TabSettings"),
-    ("about", "TabAbout"),
 ];
 
 pub const TAB_SPECIMEN: usize = 0;
@@ -90,8 +88,6 @@ pub const TAB_COVERAGE: usize = 1;
 pub const TAB_GLYPHS: usize = 2;
 pub const TAB_INFO: usize = 3;
 pub const TAB_TYPETESTER: usize = 4;
-pub const TAB_SETTINGS: usize = 5;
-pub const TAB_ABOUT: usize = 6;
 
 /// Keys of the yes/no settings of the Coverage tab, in the order of
 /// `coverage::State::flag`: the check boxes of the summary, the switches and
@@ -898,7 +894,7 @@ mod tests {
         let s = Settings::from_lookup(|_, _| None);
         assert_eq!(s.tab, TAB_INFO);
         assert_eq!(s.headings[0].size, 18.0);
-        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=About\n");
+        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=Typetester\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.language, "rus");
@@ -908,7 +904,7 @@ mod tests {
         assert_eq!(s.headings[1].margin, (30, 8));
         assert_eq!(s.headings[2].dark, 0xFF8800);
         assert_eq!(s.tables_layout, TablesLayout::Dense);
-        assert_eq!(s.tab, TAB_ABOUT);
+        assert_eq!(s.tab, TAB_TYPETESTER);
         assert_eq!(s.glyph_count_text, None);
         let ini = IniFile::parse("[Glyphs]\nH3Text=\nShowControls=1\nAlwaysShowControls=0009, U+000A, 001C-001E, zz\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));

@@ -804,3 +804,27 @@ Specimen: кнопка панели осей синяя; заголовок Vari
   - Ключи языка: раздел Settings переписан (GeneralTitle, Gen*, Spec*, Weight100–Weight900, Variant*, NotDef*); убраны *Info, ColValue, ColInfo, SettingsInfoOn/Off, ColorCodeTip, ColorChanged, ColorPickTip, GenDefault, GenFontSize.
 
 Проверено: 96 тестов; check x86_64/i686 без предупреждений; программная отрисовка (harness): Settings светлая и тёмная 1006×954 — совпадает с эскизом; узкое окно 600×700 с горизонтальной полосой и сдвигом. Не проверено: в TC на Windows (мигание и наезд редактора при прокрутке, меню шрифтов, поля ввода чисел, горизонтальная прокрутка, запись [Specimen]).
+
+**31.12 — версия 0.8.3 (номер — по слову владельца).**
+
+Проверка владельца 0.8.2: редактор Custom Text не мигает и не наезжает на панель инструментов, шеврон скрыт — в порядке. Цвета Subheadword — прежние (цвета на эскизе были заглушками).
+
+- Панели инструментов Specimen, Coverage, Info — 44 px вместе с серой линией 1 px, как в Glyphs (было 52).
+- Specimen, панель Variable Axes: от базовой линии заголовка до верхнего края панели (без линии 1 px) — 18 px (было 26).
+- Specimen: линия под H2 кончается за 20 px до полосы прокрутки, когда она есть (Geo::right).
+- Вкладки Settings и About убраны. После Typetester — кнопка с иконкой Lucide `menu`; меню (popup_menu, при сбое — TrackPopupMenu): Settings (иконка sliders-horizontal), About (info). [Cache] Tab=settings / about из старых INI — открывается вкладка по умолчанию.
+- Settings — отдельное окно (модуль viewer/settings_window.rs, класс FontListerPanel, WS_POPUP + WS_EX_TOOLWINDOW, тень CS_DROPSHADOW, владелец — корневое окно TC):
+  - Рамка, строка заголовка 42 px, кнопка закрытия — как у панелей плагина; шрифт заголовка — в 1,5 раза больше шрифта интерфейса.
+  - Размер — по содержимому (самый большой раздел), не больше рабочей области экрана; первый раз — по центру окна плагина, потом — там, где закрыли (пока окно плагина открыто).
+  - Перемещение — за строку заголовка; размер — за края (6 px, WM_NCHITTEST), не меньше заголовка и списка разделов (WM_GETMINMAXINFO). Узкое или низкое окно — полосы прокрутки; колесо, Shift+колесо, стрелки, PgUp/PgDn, Home/End.
+  - Разделы слева: General, Themes, Specimen (заголовок «Theme» переименован в «Themes»).
+  - General — одна колонка по эскизу: Language, Interface Theme, Number Format, Interface Font (шрифт, −/+ размер, pt), Diagnostic Log (путь серым).
+  - Themes — одна колонка (одна таблица Scope / Light / Dark, 13 строк).
+  - Specimen — по эскизу: размеры текста и .notdef, затем Headword 1, Subheadword, Headword 2 с линией от заголовка до правого края. У Headword 2 — Background (переключатель; вкл. — справа цвета Light и Dark, выкл. — скрыты; цвета помнятся до следующего включения, первый раз — цвет Background темы) и Border Bottom.
+  - Всё действует сразу, видно в окне плагина за окном Settings. Esc — закрывает поле ввода, иначе окно.
+  - Закрытие окна плагина закрывает Settings и About.
+  - Запись в INI — при закрытии окна плагина: добавлены [Specimen] H2LightBackColor, H2DarkBackColor (пусто — без полосы), H2Border.
+- About — маленькое окно того же вида (перемещается за заголовок, размер не меняется): версия и строки AboutText. Улучшение — потом, по слову владельца.
+- Ключи языка: убраны Tabs/TabSettings, TabAbout; добавлены Tabs/MenuSettings, MenuAbout, Settings/SpecBackground, SpecBorder.
+
+Проверено: 96 тестов; check x86_64/i686 без предупреждений; программная отрисовка (harness): окно Settings — General, Themes, Specimen (светлая и тёмная, Background вкл./выкл.) совпадает с эскизами; узкое окно 420×300 с двумя полосами; About; Specimen — панель инструментов 44 px, базовая линия Variable Axes 18 px. Не проверено: в TC на Windows (меню, тень окна, перемещение и изменение размера, Esc, полосы прокрутки, изменения на лету, запись новых ключей).

@@ -159,6 +159,8 @@ struct Geo {
     left: i32,
     text_right: i32,
     buttons: i32,
+    /// Right edge of the content: 20 px from the scroll bar (or the window).
+    right: i32,
 }
 
 pub struct SpecimenView {
@@ -406,11 +408,12 @@ impl SpecimenView {
         // the Variable Axes panel at the right.
         let gap = scale(28, dpi);
         let (min, max, bs, rh) = (scale(SLIDER_MIN, dpi), scale(SLIDER_MAX, dpi), button_size(dpi), scale(ROW_H, dpi));
-        let toolbar = rect(0, client.bottom - rh - scale(8, dpi), client.right, client.bottom);
+        // 44 px with its line at the top, as in Glyphs.
+        let toolbar = rect(0, client.bottom - rh, client.right, client.bottom);
         let has_axes = !self.axes.is_empty();
         let right = client.right - p - if has_axes { bs + gap } else { 0 };
         let w = ((right - p - gap) / 2).clamp(min, max);
-        let top = toolbar.top + scale(4, dpi);
+        let top = toolbar.top;
         let mut sliders: Vec<(Slider, RECT)> =
             [Slider::Size, Slider::Custom].into_iter().enumerate().map(|(i, k)| (k, rect(p + i as i32 * (w + gap), top + scale(4, dpi), p + i as i32 * (w + gap) + w, top + rh - scale(4, dpi)))).collect();
         let mid = top + rh / 2;
@@ -432,12 +435,12 @@ impl SpecimenView {
             let share = if n == 1 { 2.min(cols.max(2)) } else { cols };
             let w = ((width - (share - 1) * gap) / share).clamp(min.min(width), max);
             let rows = (n + cols - 1) / cols;
-            let title_h = scale(36, dpi);
+            let title_h = scale(28, dpi);
             let h = title_h + rows * rh + scale(8, dpi);
             let panel = rect(0, toolbar.top - h, client.right, toolbar.top);
-            // The title 5 px lower than the middle of its row: closer to
-            // the sliders.
-            let low = scale(5, dpi);
+            // The title 1 px lower than the middle of its row: its baseline
+            // 18 px under the line of the panel.
+            let low = scale(1, dpi);
             let title = rect(p, panel.top + low, client.right - p - bs, panel.top + title_h + low);
             let tm = panel.top + title_h / 2 + low;
             let reset = rect(client.right - p - bs, tm - bs / 2, client.right - p, tm - bs / 2 + bs);
@@ -467,7 +470,7 @@ impl SpecimenView {
             let right = client.right - bar - p;
             let bs = button_size(dpi);
             let buttons = right - 3 * bs;
-            let geo = Geo { header, title_y, sub_y, page, toolbar, sliders: Vec::new(), axes_button, axes: axes.clone(), left: p, text_right: buttons - scale(12, dpi), buttons };
+            let geo = Geo { header, title_y, sub_y, page, toolbar, sliders: Vec::new(), axes_button, axes: axes.clone(), left: p, text_right: buttons - scale(12, dpi), buttons, right };
             self.build(dc, &geo, h1, sh, h2, dpi, st, client.right - bar - p);
             self.geo = Some(geo);
             if self.height <= view_h {
@@ -866,7 +869,7 @@ impl SpecimenView {
                         });
                     }
                     if st.h2_border {
-                        fill(dc, &rect(p, t + b.h - 1, client.right - p, t + b.h), pal.line);
+                        fill(dc, &rect(p, t + b.h - 1, g.right, t + b.h), pal.line);
                     }
                 }
                 Kind::Row { lines, px, line_h, ascent, note, .. } => {

@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TYPETESTER, Settings, TAB_ABOUT, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SETTINGS, TAB_SPECIMEN, TAB_TYPETESTER, TABS, UiTheme};
+use crate::config::{COVERAGE_KEYS, KEY_TAB, SEC_CACHE, SEC_SPECIMEN, SEC_TYPETESTER, Settings, TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TYPETESTER, TABS, UiTheme};
 use crate::specimen_page::{self, SpecimenView};
 use crate::typetester_page::{self, TypetesterView};
 use crate::coverage_page::{self, Action, CoverageView, PageFonts};
@@ -71,14 +71,16 @@ enum Hover {
     Button(usize),
     /// A switch of the Info tool bar: Checks, Tech Spec.
     InfoSwitch(usize),
+    /// The menu button of the tab bar (Settings, About).
+    Menu,
 }
+
+mod settings_window;
 
 struct Viewer {
     hwnd: HWND,
     vbar: HWND,
     toc_bar: HWND,
-    /// The horizontal scroll bar of the Settings tab (a narrow window).
-    hbar: HWND,
     /// TOC filter field and the tooltip for long TOC rows.
     toc_edit: HWND,
     cov_edit: HWND,
@@ -150,7 +152,24 @@ struct Viewer {
     cv: CoverageView,
     sv: SpecimenView,
     tv: TypetesterView,
+    /// The Settings window (null: closed), its scroll bars, where it was
+    /// last (kept while the plugin window is open), the mouse over it.
+    sw: HWND,
+    sw_vbar: HWND,
+    sw_hbar: HWND,
+    sw_rect: Option<RECT>,
+    sw_tracking: bool,
     stv: crate::settings_page::SettingsView,
+    /// The About window (null: closed).
+    about: HWND,
+    about_tracking: bool,
+    av: crate::settings_page::AboutView,
+    /// The menu button of the tab bar.
+    menu_rect: Option<RECT>,
+    /// The title font of the Settings and About windows.
+    panel_title: HFONT,
+    /// The H2 background colours while Background is off (for the next on).
+    h2_back_kept: [Option<u32>; 2],
     /// The outline panel of the Glyphs tab; its hand cursors (open, closed).
     op: OutlinePanel,
     hands: [HCURSOR; 2],
@@ -228,6 +247,7 @@ fn release_class() {
     if LIVE_WINDOWS.fetch_sub(1, Ordering::SeqCst) == 1 {
         let name = wide(CLASS_NAME);
         unsafe { UnregisterClassW(name.as_ptr(), ini::module_handle()) };
+        settings_window::unregister_class();
     }
 }
 
@@ -300,7 +320,6 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         )
     };
 
-    let hbar = unsafe { CreateWindowExW(0, sb.as_ptr(), std::ptr::null(), WS_CHILD | SBS_HORZ as u32, 0, 0, 0, 0, hwnd, std::ptr::null_mut(), ini::module_handle(), std::ptr::null()) };
     let toc_bar = unsafe {
         CreateWindowExW(
             0,
@@ -375,7 +394,6 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         hwnd,
         vbar,
         toc_bar,
-        hbar,
         toc_edit,
         cov_edit,
         custom_edit: std::ptr::null_mut(),
@@ -432,7 +450,18 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         cv: CoverageView::default(),
         sv: SpecimenView::default(),
         tv: TypetesterView::default(),
+        sw: std::ptr::null_mut(),
+        sw_vbar: std::ptr::null_mut(),
+        sw_hbar: std::ptr::null_mut(),
+        sw_rect: None,
+        sw_tracking: false,
         stv: crate::settings_page::SettingsView::default(),
+        about: std::ptr::null_mut(),
+        about_tracking: false,
+        av: crate::settings_page::AboutView::default(),
+        menu_rect: None,
+        panel_title: std::ptr::null_mut(),
+        h2_back_kept: [None, None],
         op: OutlinePanel::default(),
         hands: [std::ptr::null_mut(); 2],
         ui_face: String::new(),
@@ -515,8 +544,23 @@ pub fn hook_key(vk: u16) -> bool {
     if popup_menu::ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
-    // The focus is in our window or in a filter field inside it.
     let focus = unsafe { GetFocus() };
+    // Settings or About: Esc closes the field editor, else the window; the
+    // other keys are their own.
+    if let Some((v, panel)) = settings_window::panel_of(focus) {
+        if vk != VK_ESCAPE {
+            return false;
+        }
+        if !v.field_edit.is_null() && focus == v.field_edit {
+            v.end_field_edit(false);
+        } else if panel == v.sw {
+            v.close_settings();
+        } else {
+            v.close_about();
+        }
+        return true;
+    }
+    // The focus is in our window or in a filter field inside it.
     let Some(v) = viewer_of(focus).or_else(|| viewer_of(unsafe { GetParent(focus) })) else { return false };
     let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
@@ -818,6 +862,8 @@ impl Viewer {
             h_small: [heading(0, true), heading(1, true), heading(2, true)],
         };
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
+        // The title of Settings and About: as the titles of the panels.
+        self.panel_title = make_font(&face, -(h.abs() * 3 / 2), FW_NORMAL as i32, false);
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
@@ -845,7 +891,7 @@ impl Viewer {
 
     fn delete_fonts(&mut self) {
         let f = &self.fonts;
-        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2], self.cov_h1];
+        let all = [f.ui, f.bold, f.link, f.code, f.h[0], f.h[1], f.h[2], f.h_small[0], f.h_small[1], f.h_small[2], self.cov_h1, self.panel_title];
         for f in all {
             if !f.is_null() {
                 unsafe { DeleteObject(f) };
@@ -889,7 +935,6 @@ impl Viewer {
             TAB_COVERAGE => self.cv.list_rect().map(|r| (r, self.cv.height(), self.cv.top())),
             TAB_SPECIMEN => self.sv.page_rect().map(|r| (r, self.sv.height(), self.sv.top)),
             TAB_TYPETESTER => self.tv.page_rect().map(|r| (r, self.tv.height(), self.tv.top)),
-            TAB_SETTINGS => self.stv.page_rect().map(|r| (r, self.stv.height(), self.stv.top)),
             _ => None,
         }
     }
@@ -932,6 +977,10 @@ impl Viewer {
                 r
             })
             .collect();
+        // The menu button (Settings, About) after the tabs.
+        let mr = rect(x, 0, x + self.bar_h, self.bar_h);
+        x = mr.right;
+        self.menu_rect = Some(mr);
         // Faces: "Face 3/52" and a combo box with the face names on the right.
         if self.file.face_count() > 1 {
             let edge = c.right - scale(16, self.dpi);
@@ -948,9 +997,10 @@ impl Viewer {
         }
         // The tool bar of the Info tab: two switches on the left.
         let line = scale(30, self.dpi);
-        self.info_bar_h = 2 * scale(11, self.dpi) + line;
+        // 44 px with its line at the top, as in Glyphs.
+        self.info_bar_h = 2 * scale(7, self.dpi) + line;
         let mut sx = scale(20, self.dpi);
-        let top = c.bottom - self.info_bar_h + scale(11, self.dpi);
+        let top = c.bottom - self.info_bar_h + scale(7, self.dpi);
         for (i, key) in ["InfoChecksSwitch", "InfoTechSwitch"].iter().enumerate() {
             let w = crate::widgets::switch_width(dc, self.fonts.ui, self.dpi, &tr(key));
             self.info_switches[i] = rect(sx, top, sx + w, top + line);
@@ -984,9 +1034,6 @@ impl Viewer {
         if self.tab == TAB_TYPETESTER {
             self.layout_typetester();
         }
-        if self.tab == TAB_SETTINGS {
-            self.layout_settings();
-        }
         self.update_scrollbar();
         self.invalidate();
     }
@@ -1015,7 +1062,6 @@ impl Viewer {
             TAB_COVERAGE => self.cv.set_top(top),
             TAB_SPECIMEN => self.sv.top = top,
             TAB_TYPETESTER => self.tv.top = top,
-            TAB_SETTINGS => self.stv.top = top,
             _ => self.top = top,
         }
     }
@@ -1214,10 +1260,8 @@ impl Viewer {
     fn update_scrollbar(&mut self) {
         self.update_toc_scrollbar();
         self.place_cov_edit();
-        self.update_hbar();
         let Some((r, content, top)) = self.scroll_view() else {
             self.place_custom_edit();
-            self.place_field_edit();
             unsafe { ShowWindow(self.vbar, SW_HIDE) };
             return;
         };
@@ -1226,7 +1270,6 @@ impl Viewer {
         self.set_top(top);
         // After the page position is final: the editors follow their text.
         self.place_custom_edit();
-        self.place_field_edit();
         // Child windows draw over the page: hidden under the outline panel.
         let show = content > view_h && !self.outline_covers();
         unsafe {
@@ -1246,64 +1289,6 @@ impl Viewer {
             }
             ShowWindow(self.vbar, if show { SW_SHOWNA } else { SW_HIDE });
         }
-    }
-
-    /// The horizontal scroll bar of Settings (a window narrower than the
-    /// settings).
-    fn update_hbar(&mut self) {
-        let bar = (self.tab == TAB_SETTINGS).then(|| self.stv.hbar()).flatten();
-        unsafe {
-            match bar {
-                Some((r, content, view, left)) => {
-                    MoveWindow(self.hbar, r.left, r.top, r.right - r.left, r.bottom - r.top, 1);
-                    let si = SCROLLINFO {
-                        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-                        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-                        nMin: 0,
-                        nMax: content - 1,
-                        nPage: view.max(0) as u32,
-                        nPos: left,
-                        nTrackPos: 0,
-                    };
-                    SetScrollInfo(self.hbar, SB_CTL, &si, 1);
-                    ShowWindow(self.hbar, SW_SHOWNA);
-                }
-                None => {
-                    ShowWindow(self.hbar, SW_HIDE);
-                }
-            }
-        }
-    }
-
-    fn scroll_left_to(&mut self, left: i32) {
-        if self.stv.set_left(left) {
-            self.update_hbar();
-            self.place_field_edit();
-            self.invalidate();
-            if !self.field_edit.is_null() {
-                unsafe { RedrawWindow(self.hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_UPDATENOW | RDW_ALLCHILDREN) };
-            }
-        }
-    }
-
-    fn on_hscroll(&mut self, code: i32) {
-        let Some((_, _, view, cur)) = self.stv.hbar() else { return };
-        let step = self.line_step();
-        let left = match code as u32 {
-            x if x == SB_LINELEFT as u32 => cur - step,
-            x if x == SB_LINERIGHT as u32 => cur + step,
-            x if x == SB_PAGELEFT as u32 => cur - view,
-            x if x == SB_PAGERIGHT as u32 => cur + view,
-            x if x == SB_LEFT as u32 => 0,
-            x if x == SB_RIGHT as u32 => i32::MAX / 2,
-            x if x == SB_THUMBTRACK as u32 || x == SB_THUMBPOSITION as u32 => {
-                let mut si = SCROLLINFO { cbSize: std::mem::size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, nMin: 0, nMax: 0, nPage: 0, nPos: 0, nTrackPos: 0 };
-                unsafe { GetScrollInfo(self.hbar, SB_CTL, &mut si) };
-                si.nTrackPos
-            }
-            _ => return,
-        };
-        self.scroll_left_to(left);
     }
 
     fn scroll_to(&mut self, top: i32) {
@@ -1764,505 +1749,6 @@ impl Viewer {
         self.invalidate();
     }
 
-    // -- Settings tab --
-
-    fn settings_fonts(&self) -> crate::settings_page::PageFonts {
-        crate::settings_page::PageFonts { ui: self.fonts.ui, bold: self.fonts.bold, code: self.fonts.code }
-    }
-
-    fn layout_settings(&mut self) {
-        let (c, sb) = (self.client(), self.sb_width());
-        let hb = unsafe { GetSystemMetrics(SM_CYHSCROLL) };
-        self.general = self.general_values();
-        let dc = unsafe { GetDC(self.hwnd) };
-        let f = self.settings_fonts();
-        self.stv.layout(dc, &c, self.bar_h, self.dpi, sb, hb, &f, &self.general);
-        unsafe { ReleaseDC(self.hwnd, dc) };
-        self.update_scrollbar();
-        self.invalidate();
-    }
-
-    fn settings_click(&mut self, x: i32, y: i32) {
-        use crate::settings_page::Action;
-        self.stv.hover = self.stv.hover_at(self.dpi, x, y);
-        match self.stv.click(self.dpi, x, y) {
-            Action::None => {}
-            Action::Edit(field) => self.start_field_edit(field),
-            Action::Pick(c) => self.pick_color(c),
-            Action::Menu(d, at) => {
-                self.end_field_edit(true);
-                self.settings_menu(d, at);
-            }
-            Action::Step(s, by) => {
-                self.end_field_edit(true);
-                self.settings_step(s, by);
-            }
-            Action::System(true) => {
-                self.end_field_edit(true);
-                if self.settings.number_format != "system" {
-                    self.settings.number_format = "system".into();
-                    self.refresh_ui();
-                }
-            }
-            Action::System(false) => {
-                // The locale typed before; none yet: type it.
-                if self.number_locale.is_empty() {
-                    self.start_field_edit(crate::settings_page::Field::Locale);
-                } else {
-                    self.end_field_edit(true);
-                    if self.settings.number_format != self.number_locale {
-                        self.settings.number_format = self.number_locale.clone();
-                        self.refresh_ui();
-                    }
-                }
-            }
-            Action::ToggleDebugLog => {
-                self.end_field_edit(true);
-                self.settings.debug_log = !self.settings.debug_log;
-                crate::log::set_enabled(self.settings.debug_log);
-                self.layout_settings();
-            }
-        }
-    }
-
-    /// The values of General as the Settings page shows them.
-    fn general_values(&self) -> crate::settings_page::General {
-        let (sys_face, sys_h) = gdi::message_font();
-        let language = if self.settings.language == "eng" {
-            tr("GenLanguageBuiltIn")
-        } else {
-            let name = ini::languages().into_iter().find(|(c, _)| *c == self.settings.language).map(|(_, n)| n);
-            match name {
-                Some(n) if n != self.settings.language => format!("{n} ({})", self.settings.language),
-                _ => self.settings.language.clone(),
-            }
-        };
-        crate::settings_page::General {
-            ui_theme: UiTheme::ALL.iter().position(|&t| t == self.settings.ui_theme).unwrap_or(0),
-            language,
-            system: self.settings.number_format == "system",
-            locale: self.number_locale.clone(),
-            font: self.settings.ui_font.clone(),
-            font_default: sys_face,
-            font_size: self.settings.ui_font_size,
-            size_default: ((sys_h.abs() * 72) as f32 / self.dpi.max(1) as f32).round() as i32,
-            debug_log: self.settings.debug_log,
-        }
-    }
-
-    /// A menu under a drop-down box (`at`, window coordinates): the row
-    /// chosen. `checked`: the current value; `rule`: a line after this row.
-    fn pick_menu(&self, at: RECT, rows: &[String], checked: Option<usize>, rule: Option<usize>) -> Option<usize> {
-        unsafe {
-            let menu = CreatePopupMenu();
-            for (i, label) in rows.iter().enumerate() {
-                let w = wide(&label.replace('&', "&&"));
-                let flags = MF_STRING | if Some(i) == checked { MF_CHECKED } else { 0 };
-                AppendMenuW(menu, flags, CMD_TEXT_BASE + i, w.as_ptr());
-                if Some(i) == rule {
-                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-                }
-            }
-            let mut pt = POINT { x: at.left, y: at.bottom };
-            ClientToScreen(self.hwnd, &mut pt);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, self.hwnd, std::ptr::null());
-            DestroyMenu(menu);
-            (cmd as usize).checked_sub(CMD_TEXT_BASE).filter(|i| *i < rows.len())
-        }
-    }
-
-    /// The font families of Windows, sorted (without the vertical @ ones).
-    fn font_families(&mut self) -> Vec<String> {
-        if let Some(f) = &self.font_families {
-            return f.clone();
-        }
-        unsafe extern "system" fn each(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, data: LPARAM) -> i32 {
-            let names = unsafe { &mut *(data as *mut Vec<String>) };
-            let face = unsafe { &(*lf).lfFaceName };
-            let n = face.iter().position(|&c| c == 0).unwrap_or(face.len());
-            let name = String::from_utf16_lossy(&face[..n]);
-            if !name.is_empty() && !name.starts_with('@') {
-                names.push(name);
-            }
-            1
-        }
-        let mut names: Vec<String> = Vec::new();
-        unsafe {
-            let dc = GetDC(self.hwnd);
-            let mut lf: LOGFONTW = std::mem::zeroed();
-            lf.lfCharSet = DEFAULT_CHARSET as u8;
-            EnumFontFamiliesExW(dc, &lf, Some(each), &mut names as *mut Vec<String> as LPARAM, 0);
-            ReleaseDC(self.hwnd, dc);
-        }
-        names.sort_by_key(|n| n.to_lowercase());
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        self.font_families = Some(names.clone());
-        names
-    }
-
-    /// A drop-down box of Settings: its menu; the value chosen takes effect
-    /// at once.
-    fn settings_menu(&mut self, d: crate::settings_page::Drop, at: RECT) {
-        use crate::settings_page::{Drop, NOTDEFS, UI_THEMES, VARIANTS, WEIGHTS, head, head_mut, notdef_label, variant_label, weight_label};
-        self.hide_tip();
-        match d {
-            Drop::UiTheme => {
-                let rows = UI_THEMES.map(tr);
-                let cur = UiTheme::ALL.iter().position(|&t| t == self.settings.ui_theme);
-                if let Some(t) = self.pick_menu(at, &rows, cur, None).map(|i| UiTheme::ALL[i]).filter(|t| *t != self.settings.ui_theme) {
-                    self.settings.ui_theme = t;
-                    let dark = match t {
-                        UiTheme::Light => false,
-                        UiTheme::Dark => true,
-                        UiTheme::Tc => self.tc_dark,
-                    };
-                    self.set_dark(dark);
-                    self.layout_settings();
-                }
-            }
-            Drop::Language => self.language_menu(at),
-            Drop::UiFont => {
-                let families = self.font_families();
-                let mut rows = vec![crate::i18n::trf("GenFontWindows", &[&self.general.font_default])];
-                rows.extend(families.iter().cloned());
-                let cur = if self.settings.ui_font.is_empty() { Some(0) } else { families.iter().position(|f| f.eq_ignore_ascii_case(&self.settings.ui_font)).map(|i| i + 1) };
-                if let Some(i) = self.pick_menu(at, &rows, cur, Some(0)) {
-                    let v = if i == 0 { String::new() } else { families[i - 1].clone() };
-                    if v != self.settings.ui_font {
-                        self.settings.ui_font = v;
-                        self.refresh_ui();
-                    }
-                }
-            }
-            Drop::Face(h) => {
-                let families = self.font_families();
-                let cur = families.iter().position(|f| f.eq_ignore_ascii_case(&head(&self.settings.specimen, h).face));
-                if let Some(i) = self.pick_menu(at, &families, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).face = families[i].clone();
-                    self.specimen_changed();
-                }
-            }
-            Drop::Weight(h) => {
-                let rows = WEIGHTS.map(weight_label);
-                let cur = WEIGHTS.iter().position(|&w| w == head(&self.settings.specimen, h).weight);
-                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).weight = WEIGHTS[i];
-                    self.specimen_changed();
-                }
-            }
-            Drop::Variant(h) => {
-                let rows = VARIANTS.map(variant_label);
-                let cur = VARIANTS.iter().position(|&v| v == head(&self.settings.specimen, h).variant);
-                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    head_mut(&mut self.settings.specimen, h).variant = VARIANTS[i];
-                    self.specimen_changed();
-                }
-            }
-            Drop::NotDef => {
-                let rows = NOTDEFS.map(notdef_label);
-                let cur = NOTDEFS.iter().position(|&n| n == self.settings.specimen.notdef);
-                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    self.settings.specimen.notdef = NOTDEFS[i];
-                    self.specimen_changed();
-                }
-            }
-        }
-    }
-
-    /// The headings, sizes or .notdef of Specimen changed: their fonts again;
-    /// Specimen and Typetester lay out with them when opened.
-    fn specimen_changed(&mut self) {
-        self.make_fonts();
-        self.layout_settings();
-    }
-
-    /// − or + of a spin box.
-    fn settings_step(&mut self, s: crate::settings_page::Spin, by: i32) {
-        use crate::config::{SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN};
-        use crate::settings_page::{Spin, head_mut};
-        let sp = &mut self.settings.specimen;
-        match s {
-            Spin::UiSize => {
-                let cur = if self.settings.ui_font_size > 0 { self.settings.ui_font_size } else { self.general.size_default };
-                let r = crate::config::FONT_SIZE_RANGE;
-                let v = (cur + by).clamp(*r.start(), *r.end());
-                if v != self.settings.ui_font_size {
-                    self.settings.ui_font_size = v;
-                    self.refresh_ui();
-                }
-                return;
-            }
-            Spin::Size(h) => {
-                let st = head_mut(sp, h);
-                st.size = (st.size + by as f32).clamp(5.0, 96.0);
-            }
-            Spin::Top(h) => {
-                let st = head_mut(sp, h);
-                st.margin.0 = (st.margin.0 + by).clamp(0, 200);
-            }
-            Spin::Bottom(1) => sp.sh_margin_bottom = (sp.sh_margin_bottom + by).clamp(0, 200),
-            Spin::Bottom(h) => {
-                let st = head_mut(sp, h);
-                st.margin.1 = (st.margin.1 + by).clamp(0, 200);
-            }
-            Spin::SpecimenSize => sp.size_default = (sp.size_default + by).clamp(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX),
-            // Below the smallest size: Off (0).
-            Spin::CustomSize => {
-                sp.custom_default = match (sp.custom_default, by) {
-                    (0, b) if b > 0 => SPECIMEN_SIZE_MIN,
-                    (0, _) => 0,
-                    (v, b) if v + b < SPECIMEN_SIZE_MIN => 0,
-                    (v, b) => (v + b).min(SPECIMEN_SIZE_MAX),
-                }
-            }
-        }
-        self.specimen_changed();
-    }
-
-    /// The language menu: English (built in) and the files of the langs
-    /// folder; the interface takes the chosen one at once.
-    fn language_menu(&mut self, at: RECT) {
-        let mut items = vec![("eng".to_string(), tr("GenLanguageBuiltIn"))];
-        items.extend(ini::languages().into_iter().map(|(c, n)| {
-            let label = if n == c { c.clone() } else { format!("{n} ({c})") };
-            (c, label)
-        }));
-        let rows: Vec<String> = items.iter().map(|(_, l)| l.clone()).collect();
-        let cur = items.iter().position(|(c, _)| *c == self.settings.language);
-        if let Some((code, _)) = self.pick_menu(at, &rows, cur, None).and_then(|i| items.get(i)) {
-            if *code != self.settings.language {
-                self.settings.language = code.clone();
-                ini::load_language(code);
-                self.refresh_ui();
-            }
-        }
-    }
-
-    /// The language, the number format or the interface font changed:
-    /// every text of the window again (the open tab at once, the others
-    /// when opened).
-    fn refresh_ui(&mut self) {
-        apply_number_format(&self.settings.number_format);
-        self.doc = self.file.info(self.face);
-        self.face_names = self.file.face_names();
-        self.reset_glyphs();
-        self.make_fonts();
-        self.relayout();
-        if self.tab == TAB_SETTINGS {
-            self.layout_settings();
-        }
-    }
-
-    /// A theme colour changed: the palette of the theme in use follows at
-    /// once (every tab).
-    fn set_theme_color(&mut self, row: usize, theme: usize, c: u32) {
-        if self.settings.theme[theme][row] == c {
-            return;
-        }
-        self.settings.theme[theme][row] = c;
-        if theme == self.dark as usize {
-            self.pal = palette(&self.settings, self.dark);
-            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-            for e in [self.toc_edit, self.cov_edit, self.custom_edit, self.field_edit] {
-                if !e.is_null() {
-                    unsafe { InvalidateRect(e, std::ptr::null(), 1) };
-                }
-            }
-        }
-        self.invalidate();
-    }
-
-    /// A colour of Settings: of the theme or of a Specimen heading.
-    fn set_color(&mut self, c: crate::settings_page::Color, v: u32) {
-        use crate::settings_page::{Color, head_mut};
-        match c {
-            Color::Theme(row, t) => self.set_theme_color(row, t, v),
-            Color::Head(h, t) => {
-                let st = head_mut(&mut self.settings.specimen, h);
-                if t == 0 {
-                    st.light = v;
-                } else {
-                    st.dark = v;
-                }
-                self.invalidate();
-            }
-        }
-    }
-
-    /// The factory value of a colour (an empty code).
-    fn default_color(c: crate::settings_page::Color) -> u32 {
-        use crate::settings_page::{Color, head};
-        match c {
-            Color::Theme(row, 0) => crate::config::THEME_COLORS[row].1,
-            Color::Theme(row, _) => crate::config::THEME_COLORS[row].2,
-            Color::Head(h, t) => {
-                let d = crate::config::SpecimenSettings::default();
-                let st = head(&d, h);
-                if t == 0 { st.light } else { st.dark }
-            }
-        }
-    }
-
-    /// The colour dialog of Windows (all colours open, the custom colours
-    /// kept while the window is open).
-    fn pick_color(&mut self, c: crate::settings_page::Color) {
-        use windows_sys::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
-        self.end_field_edit(true);
-        self.hide_tip();
-        let mut cc: CHOOSECOLORW = unsafe { std::mem::zeroed() };
-        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
-        cc.hwndOwner = self.hwnd;
-        cc.rgbResult = gdi::rgb(crate::settings_page::color_of(c, &self.settings.theme, &self.settings.specimen));
-        cc.lpCustColors = self.custom_colors.as_mut_ptr();
-        cc.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
-        if unsafe { ChooseColorW(&mut cc) } != 0 {
-            // COLORREF (0x00BBGGRR) back to 0xRRGGBB: the same swap.
-            self.set_color(c, gdi::rgb(cc.rgbResult));
-        }
-    }
-
-    /// The text of a field as the editor starts with it.
-    fn field_text(&self, field: crate::settings_page::Field) -> String {
-        use crate::settings_page::{Field, Spin, spin_text};
-        match field {
-            Field::Code(c) => crate::config::hex(crate::settings_page::color_of(c, &self.settings.theme, &self.settings.specimen)),
-            Field::Locale => self.number_locale.clone(),
-            Field::Spin(Spin::UiSize) => if self.settings.ui_font_size > 0 { self.settings.ui_font_size.to_string() } else { String::new() },
-            Field::Spin(Spin::CustomSize) => self.settings.specimen.custom_default.to_string(),
-            Field::Spin(s) => spin_text(s, &self.general, &self.settings.specimen).0,
-        }
-    }
-
-    fn field_font(&self, field: crate::settings_page::Field) -> HFONT {
-        if matches!(field, crate::settings_page::Field::Code(..)) { self.fonts.code } else { self.fonts.ui }
-    }
-
-    /// Click on a field: an EDIT over it with its text selected; Enter or a
-    /// click elsewhere keeps it, Esc drops it.
-    fn start_field_edit(&mut self, field: crate::settings_page::Field) {
-        if self.edit_field == Some(field) {
-            return;
-        }
-        self.end_field_edit(true);
-        let class = wide("EDIT");
-        let centred = if matches!(field, crate::settings_page::Field::Spin(_)) { ES_CENTER as u32 } else { 0 };
-        let style = WS_CHILD | ES_AUTOHSCROLL as u32 | centred;
-        let e = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, self.hwnd, ID_FIELD_EDIT as _, ini::module_handle(), std::ptr::null()) };
-        if e.is_null() {
-            return;
-        }
-        let t = wide(&self.field_text(field));
-        unsafe {
-            SendMessageW(e, WM_SETFONT, self.field_font(field) as WPARAM, 1);
-            SetWindowTextW(e, t.as_ptr());
-            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_LIMITTEXT, 31, 0);
-            SetWindowSubclass(e, Some(field_edit_proc), 3, 0);
-        }
-        self.field_edit = e;
-        self.edit_field = Some(field);
-        self.hide_tip();
-        self.place_field_edit();
-        unsafe {
-            SetFocus(e);
-            SendMessageW(e, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, -1);
-        }
-        self.invalidate();
-    }
-
-    /// The field editor follows its field (scrolling); hidden off the page.
-    fn place_field_edit(&mut self) {
-        let Some(field) = self.edit_field else { return };
-        let at = (self.tab == TAB_SETTINGS).then(|| self.stv.field_rect(self.dpi, field)).flatten();
-        let font = self.field_font(field);
-        let spin = matches!(field, crate::settings_page::Field::Spin(_));
-        unsafe {
-            match at {
-                Some(r) => {
-                    let dc = GetDC(self.hwnd);
-                    let h = gdi::with_font(dc, font, || gdi::line_height(dc)) + 2;
-                    ReleaseDC(self.hwnd, dc);
-                    let (x, right) = if spin { (r.left + 2, r.right - 2) } else { (r.left + scale(6, self.dpi), r.right - scale(4, self.dpi)) };
-                    let top = r.top + (r.bottom - r.top - h) / 2;
-                    MoveWindow(self.field_edit, x, top, (right - x).max(1), h, 1);
-                    ShowWindow(self.field_edit, SW_SHOWNA);
-                }
-                None => {
-                    ShowWindow(self.field_edit, SW_HIDE);
-                }
-            }
-        }
-    }
-
-    /// The field editor closes: `apply` takes a valid value (empty: the
-    /// default); a value that is not valid changes nothing.
-    fn end_field_edit(&mut self, apply: bool) {
-        use crate::config::{CUSTOM_SIZE, SPECIMEN_SIZE, SPECIMEN_SIZE_MAX, SPECIMEN_SIZE_MIN, SpecimenSettings};
-        use crate::settings_page::{Field, Spin, head, head_mut};
-        if self.field_edit.is_null() {
-            return;
-        }
-        let text = window_text(self.field_edit);
-        let field = self.edit_field.take();
-        let e = std::mem::replace(&mut self.field_edit, std::ptr::null_mut());
-        unsafe {
-            if GetFocus() == e {
-                SetFocus(self.hwnd);
-            }
-            DestroyWindow(e);
-        }
-        let t = text.trim();
-        let int = |lo: i32, hi: i32| t.parse::<i32>().ok().filter(|v| (lo..=hi).contains(v));
-        let factory = SpecimenSettings::default();
-        match (apply, field) {
-            (true, Some(Field::Code(c))) => {
-                if let Some(v) = if t.is_empty() { Some(Self::default_color(c)) } else { crate::config::parse_hex(t) } {
-                    self.set_color(c, v);
-                }
-            }
-            (true, Some(Field::Locale)) => {
-                let v = crate::config::valid_number_format(t);
-                if let Some(v) = v {
-                    self.number_locale = if v == "system" { String::new() } else { v.clone() };
-                    if v != self.settings.number_format {
-                        self.settings.number_format = v;
-                        self.refresh_ui();
-                    }
-                }
-            }
-            (true, Some(Field::Spin(Spin::UiSize))) => {
-                let r = crate::config::FONT_SIZE_RANGE;
-                let v = if t.is_empty() { Some(0) } else { int(*r.start(), *r.end()) };
-                if let Some(v) = v.filter(|v| *v != self.settings.ui_font_size) {
-                    self.settings.ui_font_size = v;
-                    self.refresh_ui();
-                }
-            }
-            (true, Some(Field::Spin(s))) => {
-                let sp = &mut self.settings.specimen;
-                let changed = match s {
-                    Spin::Size(h) => {
-                        let v = if t.is_empty() { Some(head(&factory, h).size) } else { t.replace(',', ".").parse::<f32>().ok().filter(|v| (5.0..=96.0).contains(v)) };
-                        v.map(|v| head_mut(sp, h).size = (v * 10.0).round() / 10.0).is_some()
-                    }
-                    Spin::Top(h) => (if t.is_empty() { Some(head(&factory, h).margin.0) } else { int(0, 200) }).map(|v| head_mut(sp, h).margin.0 = v).is_some(),
-                    Spin::Bottom(1) => (if t.is_empty() { Some(factory.sh_margin_bottom) } else { int(0, 200) }).map(|v| sp.sh_margin_bottom = v).is_some(),
-                    Spin::Bottom(h) => (if t.is_empty() { Some(head(&factory, h).margin.1) } else { int(0, 200) }).map(|v| head_mut(sp, h).margin.1 = v).is_some(),
-                    Spin::SpecimenSize => (if t.is_empty() { Some(SPECIMEN_SIZE) } else { int(SPECIMEN_SIZE_MIN, SPECIMEN_SIZE_MAX) }).map(|v| sp.size_default = v).is_some(),
-                    Spin::CustomSize => (if t.is_empty() { Some(CUSTOM_SIZE) } else { int(0, SPECIMEN_SIZE_MAX).filter(|v| *v == 0 || *v >= SPECIMEN_SIZE_MIN) }).map(|v| sp.custom_default = v).is_some(),
-                    Spin::UiSize => false,
-                };
-                if changed {
-                    self.make_fonts();
-                }
-            }
-            _ => {}
-        }
-        if self.tab == TAB_SETTINGS {
-            self.layout_settings();
-        }
-        self.invalidate();
-    }
-
     /// Ctrl+wheel, Ctrl+plus/minus (`by` points) and Ctrl+0 (None): the size
     /// of the Typetester text.
     fn typetester_zoom(&mut self, by: Option<i32>) {
@@ -2529,9 +2015,6 @@ impl Viewer {
             if tab == TAB_TYPETESTER {
                 self.ensure_typetester();
             }
-            if tab == TAB_SETTINGS {
-                self.layout_settings();
-            }
             self.hide_tip();
             self.update_scrollbar();
             self.invalidate();
@@ -2563,7 +2046,10 @@ impl Viewer {
     fn apply_scrollbar_theme(&self) {
         let theme = wide(if self.dark { "DarkMode_Explorer" } else { "Explorer" });
         unsafe {
-            for sb in [self.vbar, self.toc_bar, self.hbar] {
+            for sb in [self.vbar, self.toc_bar, self.sw_vbar, self.sw_hbar] {
+                if sb.is_null() {
+                    continue;
+                }
                 SetWindowTheme(sb, theme.as_ptr(), std::ptr::null());
                 InvalidateRect(sb, std::ptr::null(), 1);
             }
@@ -2682,7 +2168,7 @@ impl Viewer {
                 }
             }
         }
-        // [Specimen] from the Settings tab: headings, factory sizes, .notdef.
+        // [Specimen] from the Settings window: headings, factory sizes, .notdef.
         for (h, key) in ["H1", "SH", "H2"].iter().enumerate() {
             let (n, o) = (crate::settings_page::head(sp, h), crate::settings_page::head(osp, h));
             if n.to_text() != o.to_text() {
@@ -2709,6 +2195,15 @@ impl Viewer {
         }
         if sp.notdef != osp.notdef {
             self.store.set(SEC_SPECIMEN, "NotDef", if sp.notdef == crate::config::NotDef::Box { "box" } else { "font" });
+        }
+        // The band behind H2 (empty: none) and the line under it.
+        for (t, k) in ["H2LightBackColor", "H2DarkBackColor"].iter().enumerate() {
+            if sp.h2_back[t] != osp.h2_back[t] {
+                self.store.set(SEC_SPECIMEN, k, &sp.h2_back[t].map(crate::config::hex).unwrap_or_default());
+            }
+        }
+        if sp.h2_border != osp.h2_border {
+            self.store.set(SEC_SPECIMEN, "H2Border", b(sp.h2_border));
         }
         for (k, new, was) in [("CoverageScriptSort", c.scripts, o.scripts), ("CoverageLangSort", c.langs, o.langs), ("CoverageBlockSort", c.blocks, o.blocks)] {
             if new != was {
@@ -2777,7 +2272,6 @@ impl Viewer {
                     let st = self.settings.coverage;
                     self.cv.paint(mem, canvas, &f, &self.pal, self.dpi, &st, &self.doc.title, self.gv.glyphs.as_mut());
                 }
-                TAB_ABOUT => self.paint_message(mem, &page, &trf("AboutText", &[env!("CARGO_PKG_VERSION")]), self.pal.text),
                 TAB_SPECIMEN => {
                     let st = self.settings.specimen.clone();
                     self.sv.paint(mem, canvas, &self.pal, self.dark, self.dpi, &st, &c);
@@ -2786,10 +2280,6 @@ impl Viewer {
                 TAB_TYPETESTER => {
                     let st = self.settings.typetester.clone();
                     self.tv.paint(mem, canvas, &self.pal, self.dpi, &st);
-                }
-                TAB_SETTINGS => {
-                    let f = self.settings_fonts();
-                    self.stv.paint(mem, canvas, &f, &self.pal, self.dpi, &self.settings.theme, &self.general, &self.settings.specimen, self.edit_field);
                 }
                 _ => self.paint_message(mem, &page, &tr("NotReady"), self.pal.dim),
             }
@@ -2845,6 +2335,15 @@ impl Viewer {
                 SelectObject(dc, if selected { self.fonts.bold } else { self.fonts.ui });
                 draw_text(dc, &tr(TABS[i].1), r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
+            if let Some(r) = &self.menu_rect {
+                let hot = self.hover == Hover::Menu;
+                let back = if hot { self.pal.hover } else { self.pal.bar };
+                if hot {
+                    fill(dc, &rect(r.left, r.top + line, r.right, r.bottom - 1), back);
+                }
+                let ir = rect(r.left, r.top, r.right, r.bottom - 1);
+                info_page::icon(dc, crate::icons::MENU, &ir, scale(18, self.dpi), if hot { self.pal.text } else { self.pal.dim }, back);
+            }
             if let (Some(l), Some(r)) = (&self.face_label_rect, &self.face_rect) {
                 SelectObject(dc, self.fonts.ui);
                 SetTextColor(dc, self.pal.dim);
@@ -2895,6 +2394,9 @@ impl Viewer {
         if y < self.bar_h {
             if let Some(i) = self.tab_rects.iter().position(|r| in_rect(r, x, y)) {
                 return Hover::Tab(i);
+            }
+            if self.menu_rect.as_ref().is_some_and(|r| in_rect(r, x, y)) {
+                return Hover::Menu;
             }
             if self.face_rect.as_ref().is_some_and(|r| in_rect(r, x, y)) {
                 return Hover::Face;
@@ -3119,13 +2621,6 @@ impl Viewer {
             }
             self.show_tip(self.tv.tip(&self.settings.typetester));
         }
-        if self.tab == TAB_SETTINGS {
-            let h = self.stv.hover_at(self.dpi, x, y);
-            if h != self.stv.hover {
-                self.stv.hover = h;
-                self.invalidate();
-            }
-        }
         if self.tab == TAB_COVERAGE {
             let h = self.cv.hover_at(self.dpi, x, y);
             if h != self.cv.hover {
@@ -3293,10 +2788,6 @@ impl Viewer {
             self.typetester_click(x, y);
             return;
         }
-        if self.tab == TAB_SETTINGS && y >= self.bar_h {
-            self.settings_click(x, y);
-            return;
-        }
         if self.tab == TAB_GLYPHS && y >= self.bar_h {
             // Space held: the left button moves the drawing.
             if self.op.pan_start(x, y) {
@@ -3358,6 +2849,7 @@ impl Viewer {
         }
         match self.hover_at(x, y) {
             Hover::Tab(i) => self.set_tab(i),
+            Hover::Menu => self.main_menu(),
             Hover::Face => self.face_menu(),
             Hover::InfoSwitch(i) => {
                 let s = &mut self.settings;
@@ -3712,7 +3204,7 @@ impl Viewer {
             }
             return;
         }
-        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TYPETESTER | TAB_SETTINGS) {
+        if !matches!(self.tab, TAB_INFO | TAB_SPECIMEN | TAB_TYPETESTER) {
             return;
         }
         let page_h = self.view_h();
@@ -3791,7 +3283,7 @@ impl Viewer {
     /// Mouse wheel. Glyphs tab: Ctrl+wheel changes Cell Size by 4, the wheel
     /// over the Cell Size slider by 1. Ctrl+wheel does nothing on other tabs.
     fn on_wheel(&mut self, delta: i32, ctrl: bool) {
-        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TYPETESTER | TAB_SETTINGS) {
+        if !matches!(self.tab, TAB_INFO | TAB_GLYPHS | TAB_COVERAGE | TAB_SPECIMEN | TAB_TYPETESTER) {
             return;
         }
         if ctrl && !matches!(self.tab, TAB_GLYPHS | TAB_SPECIMEN | TAB_TYPETESTER) {
@@ -4110,31 +3602,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
             }
             Some(0)
         }
-        WM_HSCROLL => {
-            let v = viewer_of(hwnd)?;
-            if lparam as HWND == v.hbar {
-                v.on_hscroll((wparam & 0xFFFF) as i32);
-            }
-            Some(0)
-        }
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
             let v = viewer_of(hwnd)?;
-            // Shift+wheel: Settings scroll sideways in a narrow window.
-            if v.tab == TAB_SETTINGS && wparam & 0x0004 != 0 && v.stv.hbar().is_some() {
-                v.scroll_left_to(v.stv.left - delta * v.line_step() * 2 / 120);
-                return Some(0);
-            }
             v.on_wheel(delta, wparam & MK_CONTROL_FLAG != 0);
-            Some(0)
-        }
-        // The tilt wheel and touch pads: sideways.
-        WM_MOUSEHWHEEL => {
-            let delta = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let v = viewer_of(hwnd)?;
-            if v.tab == TAB_SETTINGS && v.stv.hbar().is_some() {
-                v.scroll_left_to(v.stv.left + delta * v.line_step() * 2 / 120);
-            }
             Some(0)
         }
         WM_COMMAND => {
@@ -4255,7 +3726,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
                 || (v.tab == TAB_COVERAGE && pt.y >= v.bar_h && v.cv.is_button())
                 || (v.tab == TAB_SPECIMEN && pt.y >= v.bar_h && v.sv.is_button())
                 || (v.tab == TAB_TYPETESTER && pt.y >= v.bar_h && v.tv.is_button())
-                || (v.tab == TAB_SETTINGS && pt.y >= v.bar_h && v.stv.is_button())
                 || (v.tab == TAB_GLYPHS
                     && matches!(v.glyph_hover(pt.x, pt.y), GHover::Toc(_) | GHover::TocClear | GHover::Ranges | GHover::NotCovered | GHover::Metrics | GHover::PanelBtn));
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
@@ -4296,6 +3766,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
         WM_DESTROY => {
             if let Some(v) = viewer_of(hwnd) {
                 v.stop_flash();
+                // Settings and About close with the plugin window.
+                v.close_settings();
+                v.close_about();
                 v.save_settings();
                 // One write of FontLister.ini per window: all changes stay in
                 // memory until the window closes.

@@ -20,9 +20,9 @@ TabInfo=Info
 ; Typetester
 TabTypetester=Typetester
 ; Settings
-TabSettings=Settings
+MenuSettings=Settings
 ; About
-TabAbout=About
+MenuAbout=About
 
 ; --- Faces ---
 ; Face %1/%2
@@ -543,8 +543,8 @@ GenDebugLog=Diagnostic Log
 UnitPt=pt
 ; px
 UnitPx=px
-; Theme
-ThemeTitle=Theme
+; Themes
+ThemeTitle=Themes
 ; Scope
 ColScope=Scope
 ; Light
@@ -595,6 +595,10 @@ SpecMargins=Margins
 SpecTop=Top
 ; Bottom
 SpecBottom=Bottom
+; Background
+SpecBackground=Background
+; Border Bottom
+SpecBorder=Border Bottom
 ; Default Specimen Text Size
 SpecSize=Default Specimen Text Size
 ; Default Custom Text Size
