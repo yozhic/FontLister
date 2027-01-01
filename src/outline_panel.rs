@@ -492,15 +492,16 @@ impl OutlinePanel {
             next: mv(g0.next),
         };
         let fr = g.frame;
-        let band = scale(16, dpi);
         gdi::flush();
-        // The tab bar stays as it is: nothing is drawn over it.
+        // The tab bar stays as it is: nothing is drawn over it. The panel
+        // ends on the line of the tool bar: moving, it goes under the tool
+        // bar, which is kept and put back.
         let top = g0.frame.top + 1;
-        let area = rect(0, top, canvas.w, toolbar_top.min(canvas.h));
+        let area = rect(0, top, canvas.w, canvas.h);
         let kept = (alpha < 1.0).then(|| widgets::snapshot(canvas, &area));
-        let page = rect(0, top, canvas.w, toolbar_top.min(canvas.h));
-        let dark = pal.back & 0xFF < 0x80;
-        widgets::shadow(canvas, &fr, band, if dark { 70 } else { 16 }, &page);
+        let bottom = (toolbar_top + 1).min(canvas.h);
+        let tool_bar = rect(0, bottom, canvas.w, canvas.h);
+        let under = widgets::snapshot(canvas, &tool_bar);
         fill(dc, &fr, pal.line);
         fill(dc, &rect(fr.left + 1, fr.top + 1, fr.right - 1, fr.bottom - 1), pal.back);
         with_font(dc, title_f, || {
@@ -516,8 +517,13 @@ impl OutlinePanel {
         widgets::icon(canvas, icons::X, &g.close, scale(16, dpi), if close_hot { pal.text } else { pal.dim }, &fr);
         let upem = self.paint_body(dc, canvas, pal, dpi, glyphs, shown, &g, label, ui);
         self.paint_status(dc, canvas, pal, dpi, &g, info, ui, upem);
+        // The tool bar back; the shadow of the panel, as that of the menus,
+        // over the page and the tool bar.
+        gdi::flush();
+        widgets::fade_over(canvas, &tool_bar, &under, 0.0);
+        let dark = pal.back & 0xFF < 0x80;
+        widgets::panel_shadow(canvas, &rect(fr.left, fr.top, fr.right, fr.bottom.min(bottom)), dpi, dark, &area);
         if let Some(kept) = kept {
-            gdi::flush();
             widgets::fade_over(canvas, &area, &kept, alpha);
         }
     }

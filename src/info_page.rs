@@ -1289,13 +1289,16 @@ pub fn paint(
                 let left = cols.first().map(|c| c.0).unwrap_or(m.pad);
                 let text_right = cols.last().map(|&(x, w)| x + w).unwrap_or(width - m.pad_r);
                 let line_right = btn_x.map(|x| x + m.btn).unwrap_or(text_right);
+                // Folded rows in the colour of the blocks: they do not get lost
+                // among the others (unfolded, they are as the others).
+                fill(dc, &rect(left, y, line_right, y + b.h - 1), pal.boxed);
                 fill(dc, &rect(left, y + b.h - 1, line_right, y + b.h), pal.line);
                 with_font(dc, fonts.ui, || {
                     unsafe { SetTextColor(dc, pal.dim) };
                     draw_text(dc, "\u{2026}", &rect(left + m.cell, y + m.cell / 2, line_right, y + b.h), gdi::WRAP);
                 });
                 if let Some(r) = &btn {
-                    paint_button(dc, r, false, btn_hover, pal, pal.back, ctx.dpi);
+                    paint_button(dc, r, false, btn_hover, pal, pal.boxed, ctx.dpi);
                 }
             }
         }

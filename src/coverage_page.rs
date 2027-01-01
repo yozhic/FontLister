@@ -1653,13 +1653,18 @@ impl CoverageView {
     #[allow(clippy::too_many_arguments)]
     fn paint_panel_frame(&self, dc: HDC, canvas: Canvas, f: &PageFonts, own: &OwnFonts, pal: &Palette, dpi: i32, g: &Geo, anim: Option<(bool, f32)>, glyphs: Option<&mut Glyphs>) {
         let ease_out = |t: f32| 1.0 - (1.0 - t).powi(3);
+        // Opening: fades in and rises 16 px to its place; closing: fades
+        // out and sinks 8 px (as the glyph panel of Glyphs).
+        let (up, down) = (scale(16, dpi) as f32, scale(8, dpi) as f32);
         let frame = match (&g.panel, &self.panel, anim) {
-            (Some(pg), Some(p), Some((true, t))) => Some((p, *pg, self.panel_top, ease_out(t))),
-            (Some(pg), Some(p), _) => Some((p, *pg, self.panel_top, 1.0)),
-            (None, _, Some((false, t))) => self.anim.as_ref().and_then(|a| a.closing.as_ref()).map(|(p, pg, top)| (p, *pg, *top, 1.0 - t * t)),
+            (Some(pg), Some(p), Some((true, t))) => Some((p, *pg, self.panel_top, ease_out(t), ((1.0 - ease_out(t)) * up) as i32)),
+            (Some(pg), Some(p), _) => Some((p, *pg, self.panel_top, 1.0, 0)),
+            (None, _, Some((false, t))) => self.anim.as_ref().and_then(|a| a.closing.as_ref()).map(|(p, pg, top)| (p, *pg, *top, 1.0 - t * t, (t * t * down) as i32)),
             _ => None,
         };
-        if let Some((panel, pg, top, alpha)) = frame {
+        if let Some((panel, pg, top, alpha, dy)) = frame {
+            let mv = |r: RECT| rect(r.left, r.top + dy, r.right, r.bottom + dy);
+            let pg = PanelGeo { frame: mv(pg.frame), title: mv(pg.title), close: mv(pg.close), body: mv(pg.body), ..pg };
             self.paint_panel(dc, canvas, f, own, pal, dpi, g, panel, &pg, top, alpha, glyphs);
         }
     }
@@ -2023,20 +2028,21 @@ impl CoverageView {
     ) {
         let Some(chars) = &self.chars else { return };
         let fr = &pg.frame;
-        let band = scale(16, dpi);
-        // Fading: what is drawn now (the list) is kept; the page under the
-        // panel is cleared, the panel drawn, then mixed with what was kept.
+        // Fading: what is drawn now (the list, the tool bar) is kept; the
+        // page under the panel is cleared, the panel drawn, then mixed with
+        // what was kept.
         gdi::flush();
-        let area = rect(0, g.top, canvas.w, g.toolbar.top.max(g.top) + 1);
+        let area = rect(0, g.top, canvas.w, canvas.h);
         let kept = (alpha < 1.0).then(|| widgets::snapshot(canvas, &area));
         if kept.is_some() {
             fill(dc, &rect(0, g.top, canvas.w, g.toolbar.top.max(g.top)), pal.back);
             gdi::flush();
         }
-        // A window over the page: a light shadow at its sides, a thin frame.
-        let page = rect(0, g.top, canvas.w, g.toolbar.top.max(g.top));
-        let dark = pal.back & 0xFF < 0x80;
-        widgets::shadow(canvas, fr, band, if dark { 70 } else { 16 }, &page);
+        // The panel ends on the line of the tool bar: moving (opening,
+        // closing) it goes under the tool bar, which is kept and put back.
+        let bottom = g.toolbar.top.max(g.top) + 1;
+        let tool_bar = rect(0, bottom, canvas.w, canvas.h);
+        let under = widgets::snapshot(canvas, &tool_bar);
         fill(dc, fr, pal.line);
         fill(dc, &rect(fr.left + 1, fr.top + 1, fr.right - 1, fr.bottom - 1), pal.back);
         let title = match &panel.kind {
@@ -2202,8 +2208,14 @@ impl CoverageView {
             }
         }
         gdi::unclip(dc);
+        // The tool bar back; the shadow of the panel, as that of the menus,
+        // over the page and the tool bar (not over the tab bar).
+        gdi::flush();
+        widgets::fade_over(canvas, &tool_bar, &under, 0.0);
+        let dark = pal.back & 0xFF < 0x80;
+        let shown = rect(fr.left, fr.top, fr.right, fr.bottom.min(bottom));
+        widgets::panel_shadow(canvas, &shown, dpi, dark, &area);
         if let Some(kept) = kept {
-            gdi::flush();
             widgets::fade_over(canvas, &area, &kept, alpha);
         }
     }

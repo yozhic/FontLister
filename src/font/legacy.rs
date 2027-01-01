@@ -314,7 +314,8 @@ pub fn info(faces: &[LegacyFace], index: usize, container: &str, pfm: Option<&Pf
         (_, Some(p)) => p.style(),
         _ => String::new(),
     };
-    let title = [family.as_str(), style.as_str(), f.size_name.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    // "Family · Style", then the size of a bitmap face.
+    let title = [super::sfnt::join_title(&family, &style), f.size_name.clone()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ");
 
     let mut general = Section::new(tr("SecGeneral"));
     general.field(tr("Family"), family.clone());

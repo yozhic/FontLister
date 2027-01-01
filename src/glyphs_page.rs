@@ -318,10 +318,11 @@ impl GlyphsView {
 
     pub fn make_fonts(&mut self, st: &Settings, ui_face: &str, ui_h: i32, dpi: i32) {
         self.delete_fonts();
+        let d = Settings::default();
         let hd = |i: usize, small: bool| {
-            let s = &st.glyph_headings[i];
+            let (s, df) = (&st.glyph_headings[i], &d.glyph_headings[i]);
             let pt = if small { s.size * 0.80 } else { s.size };
-            crate::gdi::style_font(&s.face, -((pt * dpi as f32 / 72.0).round() as i32).max(1), s.weight)
+            crate::fontlist::heading_font(&s.face, s.weight, -((pt * dpi as f32 / 72.0).round() as i32).max(1), (&df.face, df.weight))
         };
         let small_h = gdi::pt_to_px(7, dpi);
         let cell_px = scale(st.glyph_cell, dpi);
@@ -771,6 +772,13 @@ impl GlyphsView {
             _ if geo.panel_open => self.paint_panel(dc, canvas, st, pal, dpi, geo, toc_sb_w),
             _ => {}
         }
+        self.paint_toolbar(dc, canvas, st, pal, dpi, geo);
+    }
+
+    /// The page under the open glyph panel: not drawn (it would show at
+    /// the sides of the panel); the tool bar only.
+    pub fn paint_covered(&self, dc: HDC, canvas: Canvas, st: &Settings, pal: &Palette, dpi: i32, geo: &Geo) {
+        fill(dc, &rect(geo.header.left, geo.header.top, geo.header.right.max(geo.toolbar.right), geo.toolbar.top), pal.back);
         self.paint_toolbar(dc, canvas, st, pal, dpi, geo);
     }
 

@@ -7,6 +7,7 @@ pub mod color;
 pub mod config;
 pub mod coverage;
 pub mod font;
+pub mod fontstyle;
 pub mod fuzzy;
 pub mod i18n;
 pub mod icons;
@@ -27,6 +28,8 @@ mod log;
 mod coverage_page;
 #[cfg(windows)]
 mod gdi;
+#[cfg(windows)]
+mod fontlist;
 #[cfg(windows)]
 mod glyphs_page;
 #[cfg(windows)]

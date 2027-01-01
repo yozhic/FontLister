@@ -1,6 +1,6 @@
 //! Small GDI helpers: fonts, text, fills, clipboard, colours.
 
-use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, RECT, SIZE};
+use windows_sys::Win32::Foundation::{GlobalFree, HWND, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -89,94 +89,6 @@ pub fn make_font(face: &str, height: i32, weight: i32, underline: bool) -> HFONT
         lf.lfFaceName[i] = c;
     }
     unsafe { CreateFontIndirectW(&lf) }
-}
-
-/// A font of `face` in `weight`. Windows keeps some weights as families of
-/// their own ("Segoe UI Light", "Segoe UI Black"), and a font of the face
-/// alone gets only the weights of its family: the nearest weight of the
-/// face and of these families, by the rules of CSS.
-pub fn style_font(face: &str, height: i32, weight: i32) -> HFONT {
-    let (name, w) = weight_face(face, weight);
-    make_font(&name, height, w, false)
-}
-
-/// The family and weight for `face` in `weight` (kept for the process).
-pub fn weight_face(face: &str, weight: i32) -> (String, i32) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static FOUND: OnceLock<Mutex<HashMap<(String, i32), (String, i32)>>> = OnceLock::new();
-    let key = (face.to_lowercase(), weight);
-    let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(v) = found.lock().ok().and_then(|m| m.get(&key).cloned()) {
-        return v;
-    }
-    let v = find_weight_face(face, weight);
-    if let Ok(mut m) = found.lock() {
-        m.insert(key, v.clone());
-    }
-    v
-}
-
-fn find_weight_face(face: &str, weight: i32) -> (String, i32) {
-    // (name, weight, italic) of every style the enumeration gives.
-    unsafe extern "system" fn each(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, data: LPARAM) -> i32 {
-        let out = unsafe { &mut *(data as *mut Vec<(String, i32, bool)>) };
-        let lf = unsafe { &*lf };
-        let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(32);
-        out.push((String::from_utf16_lossy(&lf.lfFaceName[..end]), lf.lfWeight, lf.lfItalic != 0));
-        1
-    }
-    if face.is_empty() {
-        return (face.to_string(), weight);
-    }
-    let dc = unsafe { GetDC(std::ptr::null_mut()) };
-    let styles = |name: &str| -> Vec<(String, i32, bool)> {
-        let mut v = Vec::new();
-        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
-        lf.lfCharSet = DEFAULT_CHARSET as u8;
-        for (d, c) in lf.lfFaceName.iter_mut().zip(name.encode_utf16().take(31)) {
-            *d = c;
-        }
-        unsafe { EnumFontFamiliesExW(dc, &lf, Some(each), &mut v as *mut Vec<(String, i32, bool)> as LPARAM, 0) };
-        v
-    };
-    // The families of the face first; upright styles (italic ones when
-    // there are no others).
-    let mut have: Vec<(String, i32)> = Vec::new();
-    let mut add = |list: Vec<(String, i32, bool)>, name: &str| {
-        let upright = list.iter().any(|s| !s.2);
-        for (_, w, it) in list {
-            if (!it || !upright) && !have.iter().any(|(n, hw)| n == name && *hw == w) {
-                have.push((name.to_string(), w));
-            }
-        }
-    };
-    let own = styles(face);
-    if own.is_empty() {
-        unsafe { ReleaseDC(std::ptr::null_mut(), dc) };
-        return (face.to_string(), weight);
-    }
-    add(own, face);
-    // The installed families, once for the process.
-    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let all = ALL.get_or_init(|| {
-        let mut v: Vec<String> = styles("").into_iter().map(|s| s.0).collect();
-        v.sort();
-        v.dedup();
-        v
-    });
-    for f in all.iter().filter(|n| crate::config::is_weight_family(face, n)) {
-        add(styles(f), f);
-    }
-    unsafe { ReleaseDC(std::ptr::null_mut(), dc) };
-    let weights: Vec<i32> = have.iter().map(|h| h.1).collect();
-    let Some(w) = crate::config::nearest_weight(weight, &weights) else { return (face.to_string(), weight) };
-    let name = have.iter().find(|h| h.1 == w).map_or(face.to_string(), |h| h.0.clone());
-    // No heavier style: Windows makes the face bolder itself.
-    if name == face && weight >= 600 && w < weight - 100 {
-        return (name, weight);
-    }
-    (name, w)
 }
 
 /// An italic font.

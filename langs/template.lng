@@ -615,6 +615,8 @@ Weight100=Thin
 Weight200=Extra Light
 ; Light
 Weight300=Light
+; Semilight
+WeightSemilight=Semilight
 ; Regular
 Weight400=Regular
 ; Medium
@@ -665,6 +667,8 @@ GlyReserved=Show <reserved> glyphs
 GlyControls=Show <control> glyphs
 ; Always Show <controls>
 GlyAlways=Always Show <controls>
+; when "Not covered" is enabled
+GlyNotCoveredNote=when "Not covered" is enabled
 ; 0009, 000A, 000D, 001C-001F, etc.
 GlyAlwaysHint=0009, 000A, 000D, 001C-001F, etc.
 ; Label All Glyphs

@@ -90,7 +90,7 @@ fn fnt_through_freetype() {
     assert_eq!(det(&d, "fnt"), Some(Kind::WinFont));
     let f = load_bytes(Path::new("x.fnt"), d, Kind::WinFont).expect("FreeType opens the FNT");
     let doc = f.info(0);
-    assert_eq!(doc.title, "TestFnt Bold");
+    assert_eq!(doc.title, "TestFnt \u{00B7} Bold");
     assert_eq!(field(&doc, "Copyright").as_deref(), Some("(c) Test FNT"));
     assert_eq!(field(&doc, "Format").as_deref(), Some("Windows FNT (raster)"));
     assert_eq!(field(&doc, "Supported Languages").as_deref(), Some("Cyrillic"));
@@ -105,7 +105,7 @@ fn truetype_fields() {
     let Some(f) = try_load(DEJAVU) else { return };
     let doc = f.info(0);
     // Values checked with fontTools 4 (TTFont) on the same file.
-    assert_eq!(doc.title, "DejaVu Sans Book");
+    assert_eq!(doc.title, "DejaVu Sans \u{00B7} Book");
     assert_eq!(field(&doc, "Family").as_deref(), Some("DejaVu Sans"));
     assert_eq!(field(&doc, "Glyphs").as_deref(), Some("6253"));
     assert_eq!(field(&doc, "Kerning").as_deref(), Some("Yes"));
@@ -125,7 +125,7 @@ fn dfont_with_two_fonts() {
     let f = load_bytes(Path::new("x.dfont"), file, Kind::Dfont).unwrap();
     assert_eq!(f.face_count(), 2);
     let doc = f.info(1);
-    assert_eq!(doc.title, "DejaVu Sans Book");
+    assert_eq!(doc.title, "DejaVu Sans \u{00B7} Book");
     assert_eq!(field(&doc, "Faces").as_deref(), Some("2"));
     assert!(field(&doc, "Format").unwrap().ends_with("in Mac DFONT"));
 }
@@ -170,7 +170,7 @@ fn fnt_header_by_own_reader() {
     assert_eq!(f.glyphs, 2);
     assert!(f.own_reader);
     let doc = legacy::info(&[f], 0, "", None);
-    assert_eq!(doc.title, "TestFnt Bold");
+    assert_eq!(doc.title, "TestFnt \u{00B7} Bold");
     assert_eq!(field(&doc, "Read by").as_deref(), Some("FontLister (FreeType does not read this font)"));
 }
 
@@ -294,7 +294,7 @@ fn eot_plain_and_xor() {
         assert_eq!(det(&data, "eot"), Some(Kind::Eot));
         let f = load_bytes(Path::new("t.eot"), data, Kind::Eot).expect("EOT unpacks");
         let doc = f.info(0);
-        assert_eq!(doc.title, "DejaVu Sans Book");
+        assert_eq!(doc.title, "DejaVu Sans \u{00B7} Book");
         assert_eq!(field(&doc, "Format").as_deref(), Some("OpenType (TrueType), in EOT (Embedded OpenType)"));
         assert_eq!(field(&doc, "FamilyName").as_deref(), Some("Test Family"));
         let flags = field(&doc, "Flags").unwrap();

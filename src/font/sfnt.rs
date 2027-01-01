@@ -281,11 +281,11 @@ fn family_style(names: &[NameEntry]) -> (String, String) {
     (family, style)
 }
 
-fn join_title(family: &str, style: &str) -> String {
-    [family, style].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ")
+/// "Family · Style": the title of a face (H1, the Faces list).
+pub(super) fn join_title(family: &str, style: &str) -> String {
+    [family, style].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{00B7} ")
 }
 
-/// "Family Style" of a face: needs only the `name` table.
 /// The named instances of a variable font (fvar), with their names.
 pub fn instances(font: &FontRef) -> Vec<super::Instance> {
     let Ok(fvar) = font.fvar() else { return Vec::new() };
@@ -305,7 +305,7 @@ pub fn instances(font: &FontRef) -> Vec<super::Instance> {
     out
 }
 
-/// "Inter Variable Thin".
+/// "Inter Variable · Thin".
 pub fn instance_title(i: &super::Instance) -> String {
     join_title(&i.family, &i.name)
 }
@@ -315,6 +315,7 @@ fn axis_values(i: &super::Instance) -> String {
     i.coords.iter().map(|(t, v)| format!("{t} {}", num(*v as f64))).collect::<Vec<_>>().join(", ")
 }
 
+/// "Family · Style" of a face: needs only the `name` table.
 pub fn title(font: &FontRef) -> String {
     let (family, style) = family_style(&names(font).0);
     join_title(&family, &style)
@@ -367,7 +368,11 @@ pub fn info(font: &FontRef, data: &[u8], index: u32, inst: Option<&super::Instan
     general.field(tr("Version"), n(5));
     general.field(tr("Glyphs"), table(font, b"maxp").and_then(|m| m.u16(4)).map(|g| g.to_string()).unwrap_or_default());
     general.field(tr("Faces"), faces.to_string());
-    general.field(tr("FullName"), if inst.is_some() { title.clone() } else { n(4) });
+    // An instance has no name 4 of its own: "Family Style" (no dot: a name, not a title).
+    general.field(tr("FullName"), match inst {
+        Some(i) => [i.family.as_str(), i.name.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" "),
+        None => n(4),
+    });
     general.field(tr("PostscriptName"), inst.and_then(|i| i.ps_name.clone()).unwrap_or_else(|| n(6)));
     general.field(tr("UniqueId"), n(3));
 

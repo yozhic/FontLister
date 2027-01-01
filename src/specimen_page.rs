@@ -381,13 +381,14 @@ impl SpecimenView {
 
     pub fn make_fonts(&mut self, st: &SpecimenSettings, ui_face: &str, ui_h: i32, dpi: i32) {
         self.delete_fonts();
-        let font = |h: &HeadingStyle, k: f32| crate::gdi::style_font(&h.face, -((h.size * k * dpi as f32 / 72.0).round() as i32).max(1), h.weight);
+        let d = SpecimenSettings::default();
+        let font = |h: &HeadingStyle, df: &HeadingStyle, k: f32| crate::fontlist::heading_font(&h.face, h.weight, -((h.size * k * dpi as f32 / 72.0).round() as i32).max(1), (&df.face, df.weight));
         self.fonts = Some(Fonts {
             bold: make_font(ui_face, ui_h, 600, false),
-            h1: font(&st.h1, 1.0),
-            sh: font(&st.sh, 1.0),
-            h2: font(&st.h2, 1.0),
-            h2_small: font(&st.h2, 0.8),
+            h1: font(&st.h1, &d.h1, 1.0),
+            sh: font(&st.sh, &d.sh, 1.0),
+            h2: font(&st.h2, &d.h2, 1.0),
+            h2_small: font(&st.h2, &d.h2, 0.8),
             small: make_font(ui_face, -(ui_h.abs() * 9 / 10).max(1), 400, false),
         });
     }

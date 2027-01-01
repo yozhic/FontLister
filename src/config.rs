@@ -294,7 +294,7 @@ pub struct HeadingStyle {
     pub face: String,
     /// Points.
     pub size: f32,
-    /// 100–900 (400 normal, 600 semibold, 700 bold).
+    /// 100–900, as usWeightClass (400 Regular, 600 Semibold, 700 Bold).
     pub weight: i32,
     pub variant: Variant,
     /// Space above and below, pixels at 100 % scale.
@@ -309,7 +309,7 @@ impl HeadingStyle {
         HeadingStyle { face: "Segoe UI".into(), size, weight: 600, variant: Variant::Normal, margin, light, dark }
     }
 
-    /// `Segoe UI, 18, bold, small-caps`: any part may be left out or empty.
+    /// `Segoe UI, 18, 700, small-caps`: any part may be left out or empty.
     pub fn apply(&mut self, value: &str) {
         let parts: Vec<&str> = value.split(',').map(str::trim).collect();
         if let Some(f) = parts.first().filter(|f| !f.is_empty() && f.chars().count() < 32) {
@@ -326,7 +326,7 @@ impl HeadingStyle {
         }
     }
 
-    /// The value of the Hn key: `Segoe UI, 18, semibold, normal`.
+    /// The value of the Hn key: `Segoe UI, 18, 600, normal`.
     pub fn to_text(&self) -> String {
         let size = if self.size.fract() == 0.0 { format!("{}", self.size as i32) } else { format!("{:.1}", self.size) };
         let variant = match self.variant {
@@ -354,18 +354,9 @@ impl HeadingStyle {
     }
 }
 
-/// A weight as the INI writes it: a name where there is one, else the number.
+/// A weight as the INI writes it: the number (100–900, as usWeightClass).
 pub fn weight_text(w: i32) -> String {
-    match w {
-        100 => "thin".into(),
-        300 => "light".into(),
-        400 => "normal".into(),
-        500 => "medium".into(),
-        600 => "semibold".into(),
-        700 => "bold".into(),
-        900 => "black".into(),
-        n => n.to_string(),
-    }
+    w.to_string()
 }
 
 /// The weight of `have` to use for `want`, by the rules of CSS (CSS Fonts 4,
@@ -386,31 +377,11 @@ pub fn nearest_weight(want: i32, have: &[i32]) -> Option<i32> {
     }
 }
 
-/// Whether Windows keeps a weight of `face` as the family `family`: the
-/// face and a weight word ("Segoe UI Light", "Segoe UI Semibold", "Arial
-/// Black"); not other families that start with it ("Segoe UI Emoji").
-pub fn is_weight_family(face: &str, family: &str) -> bool {
-    const WORDS: [&str; 22] = [
-        "thin", "hairline", "extralight", "ultralight", "light", "semilight", "demilight", "book", "regular", "normal", "medium", "semibold",
-        "demibold", "demi", "bold", "extrabold", "ultrabold", "heavy", "black", "extrablack", "ultrablack", "ultra",
-    ];
-    let (face, family) = (face.to_lowercase(), family.to_lowercase());
-    let Some(rest) = family.strip_prefix(face.as_str()).and_then(|r| r.strip_prefix(' ')) else { return false };
-    let word: String = rest.chars().filter(|c| c.is_alphanumeric()).collect();
-    WORDS.contains(&word.as_str())
-}
-
+/// The weight of the INI file: a number 100–900 only (the names of CSS as
+/// "bold" are not taken since 0.8.6: Font Style of Settings writes numbers,
+/// the comments of the INI name them).
 pub fn parse_weight(s: &str) -> Option<i32> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "thin" => Some(100),
-        "light" => Some(300),
-        "normal" | "regular" => Some(400),
-        "medium" => Some(500),
-        "semibold" => Some(600),
-        "bold" => Some(700),
-        "black" => Some(900),
-        n => n.parse::<i32>().ok().filter(|v| (100..=900).contains(v)),
-    }
+    s.trim().parse::<i32>().ok().filter(|v| (100..=900).contains(v))
 }
 
 pub fn parse_variant(s: &str) -> Option<Variant> {
@@ -979,10 +950,17 @@ mod tests {
 
     #[test]
     fn heading_text_round_trip() {
-        for v in ["Segoe UI, 18, semibold, normal", "Arial, 10.5, 200, small-caps", "Georgia, 12, black, all-small-caps"] {
+        for v in ["Segoe UI, 18, 600, normal", "Arial, 10.5, 200, small-caps", "Georgia, 12, 900, all-small-caps"] {
             let mut h = SpecimenSettings::default().h1;
             h.apply(v);
             assert_eq!(h.to_text(), v);
+        }
+        // Names and numbers out of 100–900 are not taken: the weight stays.
+        for v in ["Segoe UI, 18, bold", "Segoe UI, 18, 950", "Segoe UI, 18, 50"] {
+            let mut h = SpecimenSettings::default().h1;
+            let was = h.weight;
+            h.apply(v);
+            assert_eq!(h.weight, was, "{v}");
         }
         let mut h = SpecimenSettings::default().h2;
         h.apply_margin(&h.margin_text());
@@ -1007,7 +985,7 @@ mod tests {
         let s = Settings::from_lookup(|_, _| None);
         assert_eq!(s.tab, TAB_INFO);
         assert_eq!(s.headings[0].size, 18.0);
-        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , bold, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=Typetester\n");
+        let ini = IniFile::parse("[Preferences]\nUITheme=dark\nLanguage=RUS\nFontSize=500\n[Info]\nH1=Georgia, 24.5\nH2=, , 700, small-caps\nH2Margin=30\nH3DarkColor=#ff8800\nTablesLayout=dense\n[Cache]\nTab=Typetester\n");
         let s = Settings::from_lookup(|a, b| ini.get_raw(a, b));
         assert_eq!(s.ui_theme, UiTheme::Dark);
         assert_eq!(s.language, "rus");
@@ -1117,13 +1095,5 @@ mod tests {
         assert_eq!(nearest_weight(500, &[600, 700]), Some(600));
         assert_eq!(nearest_weight(700, &[400]), Some(400));
         assert_eq!(nearest_weight(400, &[]), None);
-        assert!(is_weight_family("Segoe UI", "Segoe UI Light"));
-        assert!(is_weight_family("segoe ui", "Segoe UI Semibold"));
-        assert!(is_weight_family("Arial", "Arial Black"));
-        assert!(is_weight_family("Source Sans", "Source Sans Extra Light"));
-        assert!(!is_weight_family("Segoe UI", "Segoe UI Emoji"));
-        assert!(!is_weight_family("Segoe UI", "Segoe UI"));
-        assert!(!is_weight_family("Arial", "Arial Narrow"));
-        assert!(!is_weight_family("Arial", "ArialBlack"));
     }
 }

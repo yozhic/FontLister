@@ -9,6 +9,7 @@
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
+use crate::fontstyle::Style;
 use crate::config::{HeadingStyle, NotDef, Settings, TablesLayout, Variant, code_points_text, ems_text, hex};
 use crate::gdi::{self, Canvas, Palette, draw_text, fill, in_rect, rect, scale, text_width, with_font};
 use crate::i18n::{tr, trf};
@@ -219,8 +220,6 @@ pub const BACK_ROW: usize = 5;
 /// Where the diagnostic log is written (log.rs).
 const LOG_PATH: &str = "%TEMP%\\FontLister.log";
 
-/// The weights of the menu.
-pub const WEIGHTS: [i32; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
 pub const VARIANTS: [Variant; 3] = [Variant::Normal, Variant::SmallCaps, Variant::AllSmallCaps];
 pub const NOTDEFS: [NotDef; 2] = [NotDef::Font, NotDef::Box];
 
@@ -255,8 +254,29 @@ pub fn bottom_mut(s: &mut Settings, h: HeadId) -> &mut i32 {
     if h == HeadId::Spec(1) { &mut s.specimen.sh_margin_bottom } else { &mut head_mut(s, h).margin.1 }
 }
 
-pub fn weight_label(w: i32) -> String {
-    if WEIGHTS.contains(&w) { tr(&format!("Weight{w}")) } else { w.to_string() }
+/// The name of a style (Font Style), as the font dialogs of Windows.
+pub fn style_label(s: Style) -> String {
+    tr(s.key())
+}
+
+/// The heading as the defaults have it.
+pub fn default_head(h: HeadId) -> HeadingStyle {
+    head(&Settings::default(), h).clone()
+}
+
+/// Font and Font Style of a heading as the boxes show them: the family,
+/// the style, whether they are the defaults shown for a font Windows has
+/// not (in the secondary colour).
+pub fn font_shown(s: &Settings, h: HeadId) -> (String, String, bool) {
+    let hs = head(s, h);
+    if let Some((family, list, i)) = crate::fontlist::resolve(&hs.face, hs.weight) {
+        return (family, style_label(list[i].style), false);
+    }
+    let d = default_head(h);
+    match crate::fontlist::resolve(&d.face, d.weight) {
+        Some((family, list, i)) => (family, style_label(list[i].style), true),
+        None => (d.face.clone(), style_label(Style::of_weight(d.weight)), true),
+    }
 }
 
 pub fn variant_label(v: Variant) -> String {
@@ -332,8 +352,8 @@ pub fn drop_text(d: Drop, g: &General, s: &Settings) -> String {
         Drop::Language => g.language.clone(),
         Drop::UiFont if g.font.is_empty() => g.font_default.clone(),
         Drop::UiFont => g.font.clone(),
-        Drop::Face(h) => head(s, h).face.clone(),
-        Drop::Weight(h) => weight_label(head(s, h).weight),
+        Drop::Face(h) => font_shown(s, h).0,
+        Drop::Weight(h) => font_shown(s, h).1,
         Drop::Variant(h) => variant_label(head(s, h).variant),
         Drop::NotDef => notdef_label(s.specimen.notdef),
         Drop::TablesLayout => tables_label(s.tables_layout),
@@ -610,7 +630,7 @@ impl Page<'_> {
     fn font_row(&mut self, h: HeadId, x: i32) {
         self.row();
         self.label(0, &tr("SpecFont"));
-        let weight_w = self.drop_w(&WEIGHTS.map(weight_label), self.s(108));
+        let weight_w = self.drop_w(&Style::ALL.map(style_label), self.s(108));
         let variant_w = self.drop_w(&VARIANTS.map(variant_label), self.s(108));
         let mut x = x;
         for (w, d) in [(self.face_w, Drop::Face(h)), (weight_w, Drop::Weight(h)), (variant_w, Drop::Variant(h))] {
@@ -787,10 +807,21 @@ fn build(dc: HDC, dpi: i32, f: &PageFonts, g: &General, st: &Settings, section: 
             let lx = b.font_x.max(b.keys_w(&["GlyShow", "GlyText"]) + s(8));
             b.font_x = lx;
             b.title(tr("GlyTable"));
-            for (key, t) in [("GlyReserved", Toggle::Reserved), ("GlyControls", Toggle::Controls)] {
+            // Both switches act with "Not covered" on: a brace and a note.
+            let (mut brace_top, mut e) = (0, 0);
+            for (i, (key, t)) in [("GlyReserved", Toggle::Reserved), ("GlyControls", Toggle::Controls)].into_iter().enumerate() {
                 b.labelled(key);
-                b.put(col_a, b.switch_w, Kind::Switch(t));
+                if i == 0 {
+                    brace_top = b.cy - ch / 2;
+                }
+                e = b.put(col_a, b.switch_w, Kind::Switch(t));
             }
+            let bx = e + s(10);
+            b.push(rect(bx, brace_top, bx + s(10), b.cy + ch / 2), Kind::Brace);
+            let mid = (brace_top + b.cy + ch / 2) / 2;
+            let note = tr("GlyNotCoveredNote");
+            let w = ui_w(&note);
+            b.push(rect(bx + s(18), mid - ch / 2, bx + s(18) + w + 1, mid - ch / 2 + ch), Kind::Note(note));
             b.labelled("GlyAlways");
             b.put(col_a, s(256), Kind::Text(Field::Controls));
             b.heading(HeadId::Glyph(0), "SpecH1");
@@ -879,7 +910,7 @@ fn build(dc: HDC, dpi: i32, f: &PageFonts, g: &General, st: &Settings, section: 
     // page at least to the end of a Font row.
     let mut edge = b.items.iter().map(|it| it.r.right).chain(b.ends.iter().copied()).max().unwrap_or(0);
     if !b.titles.is_empty() {
-        let weight_w = b.drop_w(&WEIGHTS.map(weight_label), s(108));
+        let weight_w = b.drop_w(&Style::ALL.map(style_label), s(108));
         let variant_w = b.drop_w(&VARIANTS.map(variant_label), s(108));
         let font_row = b.font_x + b.face_w + weight_w + variant_w + 3 * s(8) + spin_w + s(8) + b.ui_w(&pt);
         edge = edge.max(font_row);
@@ -1243,7 +1274,13 @@ impl SettingsView {
                 let hot = self.hover == Hover::Drop(*d);
                 boxed(&r, hot, false);
                 // The built-in English in the secondary colour.
-                let color = if *d == Drop::Language && g.language_builtin { pal.dim } else { pal.text };
+                // A font Windows has not: the defaults shown.
+                let dim = match *d {
+                    Drop::Language => g.language_builtin,
+                    Drop::Face(h) | Drop::Weight(h) => font_shown(st, h).2,
+                    _ => false,
+                };
+                let color = if dim { pal.dim } else { pal.text };
                 text(f.ui, &drop_text(*d, g, st), &rect(r.left + s(10), r.top, r.right - s(26), r.bottom), color, gdi::LINE);
                 gdi::flush();
                 let chev = rect(r.right - s(28), r.top, r.right - s(4), r.bottom);

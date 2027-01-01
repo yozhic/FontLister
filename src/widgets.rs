@@ -177,31 +177,10 @@ pub fn segmented<const N: usize>(dc: HDC, canvas: Canvas, font: HFONT, pal: &Pal
     });
 }
 
-/// A light shadow around `frame`, `band` pixels wide, darkest (`alpha` of
-/// 255) right outside the frame. Call `gdi::flush` before.
-pub fn shadow(canvas: Canvas, frame: &RECT, band: i32, alpha: u32, clip: &RECT) {
-    let band_f = band.max(1) as f32;
-    for y in frame.top - band..frame.bottom + band {
-        for x in frame.left - band..frame.right + band {
-            // Distance outside the frame: 1 for the pixels next to it.
-            let dx = (frame.left - x).max(x - frame.right + 1).max(0);
-            let dy = (frame.top - y).max(y - frame.bottom + 1).max(0);
-            if dx == 0 && dy == 0 {
-                continue;
-            }
-            let d = ((dx * dx + dy * dy) as f32).sqrt() - 1.0;
-            let k = (1.0 - d / band_f).max(0.0);
-            let a = (alpha as f32 * k * k) as u32;
-            if a > 0 {
-                canvas.blend(x, y, 0, a, clip);
-            }
-        }
-    }
-}
-
-/// A light shadow around a rounded frame (corner radius `rad`): as
-/// `shadow`, but the corners outside the rounding are shaded too (no light
-/// corners between the frame and its shadow).
+/// A light shadow around a rounded frame (corner radius `rad`), `band` px
+/// wide, darkest (`alpha`, 0–255) next to it; the corners outside the
+/// rounding are shaded too (no light corners between the frame and its
+/// shadow).
 pub fn shadow_round(canvas: Canvas, frame: &RECT, rad: f32, band: i32, alpha: u32, clip: &RECT) {
     let band_f = band.max(1) as f32;
     let (l, t, r, b) = (frame.left as f32, frame.top as f32, frame.right as f32, frame.bottom as f32);
@@ -422,6 +401,54 @@ pub fn menu_compose(bits: &mut [u32], w: i32, h: i32, body: (i32, i32, i32, i32)
             let a = cov + shadow * (1.0 - cov);
             let (pr, pg, pb) = ((cr * cov).round() as u32, (cg * cov).round() as u32, (cb * cov).round() as u32);
             bits[i] = (((a * 255.0).round() as u32).min(255) << 24) | (pr.min(255) << 16) | (pg.min(255) << 8) | pb.min(255);
+        }
+    }
+}
+
+/// The shadow of a panel over the page (the panels of Coverage and the
+/// glyph panel): that of the menus (`menu_compose`: blurred over 5 px,
+/// 8 px down, 11 % black in the light theme, 34 % in the dark), drawn
+/// outside `frame` only, inside `clip`. Call `gdi::flush` before.
+pub fn panel_shadow(canvas: Canvas, frame: &RECT, dpi: i32, dark: bool, clip: &RECT) {
+    let k = dpi as f32 / 96.0;
+    let (dy, blur) = (MENU_SHADOW_DY * k, MENU_SHADOW_BLUR * k);
+    let strength = if dark { 0.34 } else { 0.11 };
+    let (l, t, r, b) = (frame.left as f32, frame.top as f32, frame.right as f32, frame.bottom as f32);
+    let reach = (3.0 * blur).ceil() as i32;
+    let (x0, x1) = ((frame.left - reach).max(clip.left).max(0), (frame.right + reach).min(clip.right).min(canvas.w));
+    let (y0, y1) = ((frame.top + dy as i32 - reach).max(clip.top).max(0), (frame.bottom + dy.ceil() as i32 + reach).min(clip.bottom).min(canvas.h));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let gx: Vec<f32> = (x0..x1).map(|x| phi((x as f32 + 0.5 - l) / blur) - phi((x as f32 + 0.5 - r) / blur)).collect();
+    for y in y0..y1 {
+        let gy = phi((y as f32 + 0.5 - t - dy) / blur) - phi((y as f32 + 0.5 - b - dy) / blur);
+        for x in x0..x1 {
+            if x >= frame.left && x < frame.right && y >= frame.top && y < frame.bottom {
+                continue;
+            }
+            let a = (strength * gx[(x - x0) as usize] * gy * 255.0).round() as u32;
+            canvas.blend(x, y, 0, a, clip);
+        }
+    }
+}
+
+/// The picture of the shadow window of Settings and About (`bits`: w × h,
+/// premultiplied 0xAARRGGBB): the shadow of the menus around the window
+/// at `body` (left, top, width, height), nothing over the window itself.
+pub fn window_shadow(bits: &mut [u32], w: i32, h: i32, body: (i32, i32, i32, i32), dpi: i32, dark: bool) {
+    let k = dpi as f32 / 96.0;
+    let (dy, blur) = (MENU_SHADOW_DY * k, MENU_SHADOW_BLUR * k);
+    let strength = if dark { 0.34 } else { 0.11 };
+    let (l, t) = (body.0 as f32, body.1 as f32);
+    let (r, b) = (l + body.2 as f32, t + body.3 as f32);
+    let gx: Vec<f32> = (0..w).map(|x| phi((x as f32 + 0.5 - l) / blur) - phi((x as f32 + 0.5 - r) / blur)).collect();
+    for y in 0..h {
+        let gy = phi((y as f32 + 0.5 - t - dy) / blur) - phi((y as f32 + 0.5 - b - dy) / blur);
+        for x in 0..w {
+            let inside = x >= body.0 && x < body.0 + body.2 && y >= body.1 && y < body.1 + body.3;
+            let a = if inside { 0 } else { ((strength * gx[x as usize] * gy * 255.0).round() as u32).min(255) };
+            bits[(y * w + x) as usize] = a << 24;
         }
     }
 }

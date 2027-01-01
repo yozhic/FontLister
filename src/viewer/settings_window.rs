@@ -1,11 +1,13 @@
 //! The Settings and About windows: pop-up windows of their own (they can be
 //! moved off the plugin window to watch the settings take effect), drawn
 //! as the panels of the plugin: a thin frame, a title row with the close
-//! button; the shadow of Windows (CS_DROPSHADOW). Settings: sections on
+//! button; the shadow of the menus of the plugin (a click-through layered
+//! window of its own over the windows behind it). Settings: sections on
 //! the left, the page on the right; the window can be moved by its title
 //! row (the hand cursor over it, the grabbing hand while it moves) and
-//! sized by its edges. About: the text, moved by its title row. Both fade
-//! in and out. Every change takes effect at once in the plugin window; the
+//! sized by its edges. About: the text, moved by its title row. Both rise
+//! 16 px to their place and fade in as they open, sink 8 px and fade out
+//! as they close (as the panels of the plugin). Every change takes effect at once in the plugin window; the
 //! INI file is written when the plugin window closes.
 
 use super::*;
@@ -14,29 +16,21 @@ use crate::settings_page::{self as sp, AboutView, Field, PageFonts as PanelFonts
 const PANEL_CLASS: &str = "FontListerPanel";
 /// The edge of the Settings window that sizes it (96 dpi).
 const GRIP: i32 = 6;
-/// The fade of the windows as they open and close (ms).
-const FADE_MS: u32 = 150;
+const SHADOW_CLASS: &str = "FontListerShadow";
+/// The windows open and close (ms), as the panels of Coverage.
+const OPEN_MS: f32 = 180.0;
+const CLOSE_MS: f32 = 140.0;
 /// The rows of the label of all glyphs fold and unfold: the timer, how long (ms).
 const FOLD_TIMER: usize = 1;
 const FOLD_MS: f32 = 160.0;
-/// The steps of Default Glyph Zoom (%).
-const ZOOMS: [i32; 31] = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1600, 2000, 2400, 3200, 4800, 6400];
-
-/// Semibold of `face` at the height `h`: a weight 600 of its family or of a
-/// family "<face> Semibold" (as Windows names Segoe UI Semibold), else the
-/// nearest heavier weight, else Bold.
-pub(super) fn semibold_font(face: &str, h: i32) -> HFONT {
-    match gdi::weight_face(face, 600) {
-        (name, w) if name != face || w >= 550 => make_font(&name, h, w, false),
-        _ => make_font(face, h, FW_BOLD as i32, false),
-    }
-}
+/// Default Glyph Zoom (%): from, to.
+const ZOOM_RANGE: (i32, i32) = (5, 6400);
 
 pub(super) fn register_class() -> bool {
     let name = wide(PANEL_CLASS);
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_DBLCLKS | CS_DROPSHADOW,
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(panel_proc),
         cbClsExtra: 0,
         cbWndExtra: std::mem::size_of::<usize>() as i32,
@@ -48,12 +42,181 @@ pub(super) fn register_class() -> bool {
         lpszClassName: name.as_ptr(),
         hIconSm: std::ptr::null_mut(),
     };
-    unsafe { RegisterClassExW(&wc) != 0 || windows_sys::Win32::Foundation::GetLastError() == 1410 }
+    let ok = unsafe { RegisterClassExW(&wc) != 0 || windows_sys::Win32::Foundation::GetLastError() == 1410 };
+    let shadow = wide(SHADOW_CLASS);
+    let wc = WNDCLASSEXW { style: 0, lpfnWndProc: Some(shadow_proc), cbWndExtra: 0, lpszClassName: shadow.as_ptr(), ..wc };
+    unsafe { RegisterClassExW(&wc) };
+    ok
 }
 
 pub(super) fn unregister_class() {
-    let name = wide(PANEL_CLASS);
-    unsafe { UnregisterClassW(name.as_ptr(), ini::module_handle()) };
+    for c in [PANEL_CLASS, SHADOW_CLASS] {
+        let name = wide(c);
+        unsafe { UnregisterClassW(name.as_ptr(), ini::module_handle()) };
+    }
+}
+
+// -- the shadow of a Settings or About window --
+
+/// A shadow window: owned by its panel (so always over it in the order of
+/// windows, drawn only outside it, and gone with it), click-through.
+struct Shadow {
+    panel: HWND,
+    hwnd: HWND,
+    /// The picture drawn for: size, theme, dpi.
+    drawn: Option<(i32, i32, bool, i32)>,
+    dark: bool,
+    dpi: i32,
+    /// With the panel as it fades (0–255).
+    alpha: u8,
+}
+
+thread_local! {
+    static SHADOWS: std::cell::RefCell<Vec<Shadow>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+unsafe extern "system" fn shadow_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Make the shadow of a panel (before it shows).
+fn shadow_attach(panel: HWND, dpi: i32, dark: bool) {
+    let class = wide(SHADOW_CLASS);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            panel,
+            std::ptr::null_mut(),
+            ini::module_handle(),
+            std::ptr::null(),
+        )
+    };
+    if !hwnd.is_null() {
+        SHADOWS.with(|s| s.borrow_mut().push(Shadow { panel, hwnd, drawn: None, dark, dpi, alpha: 255 }));
+    }
+}
+
+/// The panel is gone: so is its shadow (the system destroys owned windows).
+fn shadow_forget(panel: HWND) {
+    SHADOWS.with(|s| s.borrow_mut().retain(|sh| sh.panel != panel));
+}
+
+/// Follow the panel: its place, size, visibility; `alpha`, `dark`, `dpi` when given.
+fn shadow_follow(panel: HWND, alpha: Option<u8>, look: Option<(bool, i32)>) {
+    SHADOWS.with(|s| {
+        let mut list = s.borrow_mut();
+        let Some(sh) = list.iter_mut().find(|sh| sh.panel == panel) else { return };
+        if let Some(a) = alpha {
+            sh.alpha = a;
+        }
+        if let Some((dark, dpi)) = look {
+            (sh.dark, sh.dpi) = (dark, dpi);
+        }
+        unsafe {
+            if IsWindowVisible(panel) == 0 {
+                ShowWindow(sh.hwnd, SW_HIDE);
+                return;
+            }
+            let mut r = rect(0, 0, 0, 0);
+            GetWindowRect(panel, &mut r);
+            let (side, top, bottom) = crate::widgets::menu_margins(sh.dpi);
+            let (pw, ph) = (r.right - r.left, r.bottom - r.top);
+            let (w, h) = (pw + 2 * side, ph + top + bottom);
+            let pos = POINT { x: r.left - side, y: r.top - top };
+            let size = windows_sys::Win32::Foundation::SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: sh.alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let key = (w, h, sh.dark, sh.dpi);
+            if sh.drawn == Some(key) {
+                // The same picture: moved, or faded.
+                UpdateLayeredWindow(sh.hwnd, std::ptr::null_mut(), &pos, &size, std::ptr::null_mut(), std::ptr::null(), 0, &blend, ULW_ALPHA);
+            } else {
+                let screen = GetDC(std::ptr::null_mut());
+                let mem = CreateCompatibleDC(screen);
+                let mut bi: BITMAPINFO = std::mem::zeroed();
+                bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bi.bmiHeader.biWidth = w;
+                bi.bmiHeader.biHeight = -h;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+                let bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                if !bmp.is_null() && !bits.is_null() {
+                    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+                    crate::widgets::window_shadow(px, w, h, (side, top, pw, ph), sh.dpi, sh.dark);
+                    let old = SelectObject(mem, bmp);
+                    let src = POINT { x: 0, y: 0 };
+                    if UpdateLayeredWindow(sh.hwnd, screen, &pos, &size, mem, &src, 0, &blend, ULW_ALPHA) != 0 {
+                        sh.drawn = Some(key);
+                    }
+                    SelectObject(mem, old);
+                    DeleteObject(bmp);
+                }
+                DeleteDC(mem);
+                ReleaseDC(std::ptr::null_mut(), screen);
+            }
+            ShowWindow(sh.hwnd, SW_SHOWNOACTIVATE);
+        }
+    });
+}
+
+/// Open (rise 16 px to the place and fade in) or close (sink 8 px, fade
+/// out, hide) a panel window; the shadow goes with it. False: the window
+/// cannot fade (not layered).
+fn animate_panel(w: HWND, opening: bool, dpi: i32) -> bool {
+    let ease_out = |t: f32| 1.0 - (1.0 - t).powi(3);
+    unsafe {
+        let ex = GetWindowLongW(w, GWL_EXSTYLE);
+        SetWindowLongW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED as i32);
+        if SetLayeredWindowAttributes(w, 0, if opening { 0 } else { 255 }, LWA_ALPHA) == 0 {
+            SetWindowLongW(w, GWL_EXSTYLE, ex);
+            return false;
+        }
+        let mut r = rect(0, 0, 0, 0);
+        GetWindowRect(w, &mut r);
+        let (up, down) = (scale(16, dpi) as f32, scale(8, dpi) as f32);
+        let frame = |t: f32| {
+            let (dy, a) = if opening { (((1.0 - ease_out(t)) * up).round() as i32, ease_out(t)) } else { ((t * t * down).round() as i32, 1.0 - t * t) };
+            let a = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            SetLayeredWindowAttributes(w, 0, a, LWA_ALPHA);
+            shadow_follow(w, Some(a), None);
+            SetWindowPos(w, std::ptr::null_mut(), r.left, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        };
+        if opening {
+            frame(0.0);
+            ShowWindow(w, SW_SHOW);
+            RedrawWindow(w, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        }
+        let total = if opening { OPEN_MS } else { CLOSE_MS };
+        let start = std::time::Instant::now();
+        loop {
+            let t = (start.elapsed().as_secs_f32() * 1000.0 / total).min(1.0);
+            frame(t);
+            if t >= 1.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        if opening {
+            // Opaque again: not layered (the edit fields and scroll bars draw as usual).
+            SetWindowLongW(w, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as i32));
+            RedrawWindow(w, std::ptr::null(), std::ptr::null_mut(), RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        } else {
+            ShowWindow(w, SW_HIDE);
+        }
+    }
+    true
 }
 
 /// The viewer of a Settings or About window (None: being closed).
@@ -180,23 +343,32 @@ impl Viewer {
         self.label_anim = None;
         self.apply_scrollbar_theme();
         self.layout_settings();
-        Self::show_panel(sw);
+        self.show_panel(sw);
     }
 
-    /// Show a new panel window: it fades in.
-    fn show_panel(w: HWND) {
-        if gdi::animations_on() && unsafe { AnimateWindow(w, FADE_MS, AW_BLEND | AW_ACTIVATE) } != 0 {
-            unsafe { InvalidateRect(w, std::ptr::null(), 0) };
+    /// Show a new panel window with its shadow: it rises and fades in.
+    fn show_panel(&self, w: HWND) {
+        shadow_attach(w, self.dpi, self.dark);
+        if gdi::animations_on() && animate_panel(w, true, self.dpi) {
             return;
         }
         unsafe { ShowWindow(w, SW_SHOW) };
     }
 
-    /// A panel window fades out before it is destroyed (not while the
-    /// plugin window closes).
+    /// A panel window sinks and fades out before it is destroyed (not
+    /// while the plugin window closes).
     fn hide_panel(&self, w: HWND) {
         if !self.quitting && gdi::animations_on() && unsafe { IsWindowVisible(w) } != 0 {
-            unsafe { AnimateWindow(w, FADE_MS, AW_BLEND | AW_HIDE) };
+            animate_panel(w, false, self.dpi);
+        }
+    }
+
+    /// The theme changed: the shadows of the open windows follow it.
+    pub(super) fn restyle_shadows(&self) {
+        for w in [self.sw, self.about] {
+            if !w.is_null() {
+                shadow_follow(w, None, Some((self.dark, self.dpi)));
+            }
         }
     }
 
@@ -240,7 +412,7 @@ impl Viewer {
         self.about = w;
         self.av.hover = false;
         self.layout_about();
-        Self::show_panel(w);
+        self.show_panel(w);
     }
 
     pub(super) fn close_about(&mut self) {
@@ -509,6 +681,16 @@ impl Viewer {
     /// window): the row chosen. `checked`: the current value; `rule`: a line
     /// after this row.
     fn pick_menu(&self, at: RECT, rows: &[String], checked: Option<usize>, rule: Option<usize>) -> Option<usize> {
+        // The list of the plugin (at most 20 rows, a scroll bar); the menu
+        // of Windows when its window cannot be made.
+        let (mut lt, mut rb) = (POINT { x: at.left, y: at.top }, POINT { x: at.right, y: at.bottom });
+        unsafe {
+            ClientToScreen(self.sw, &mut lt);
+            ClientToScreen(self.sw, &mut rb);
+        }
+        if let Ok(c) = popup_menu::show_list(self.sw, RECT { left: lt.x, top: lt.y, right: rb.x, bottom: rb.y }, rows, checked, rule, &self.pal, self.dark, self.fonts.ui, self.dpi) {
+            return c;
+        }
         unsafe {
             let menu = CreatePopupMenu();
             for (i, label) in rows.iter().enumerate() {
@@ -527,40 +709,26 @@ impl Viewer {
         }
     }
 
-    /// The font families of Windows, sorted (without the vertical @ ones).
-    fn font_families(&mut self) -> Vec<String> {
-        if let Some(f) = &self.font_families {
-            return f.clone();
-        }
-        unsafe extern "system" fn each(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, data: LPARAM) -> i32 {
-            let names = unsafe { &mut *(data as *mut Vec<String>) };
-            let face = unsafe { &(*lf).lfFaceName };
-            let n = face.iter().position(|&c| c == 0).unwrap_or(face.len());
-            let name = String::from_utf16_lossy(&face[..n]);
-            if !name.is_empty() && !name.starts_with('@') {
-                names.push(name);
+    /// Font and Font Style of a heading as shown (that of the defaults for
+    /// a font Windows has not): Some(family, the style in its list), and
+    /// the number of that style.
+    fn font_of(&self, h: crate::settings_page::HeadId) -> (Option<(String, usize)>, i32) {
+        let hs = crate::settings_page::head(&self.settings, h);
+        let d = crate::settings_page::default_head(h);
+        match crate::fontlist::resolve(&hs.face, hs.weight).or_else(|| crate::fontlist::resolve(&d.face, d.weight)) {
+            Some((family, list, i)) => {
+                let n = crate::fontstyle::numbers(&list)[i];
+                (Some((family, i)), n)
             }
-            1
+            None => (None, hs.weight),
         }
-        let mut names: Vec<String> = Vec::new();
-        unsafe {
-            let dc = GetDC(self.hwnd);
-            let mut lf: LOGFONTW = std::mem::zeroed();
-            lf.lfCharSet = DEFAULT_CHARSET as u8;
-            EnumFontFamiliesExW(dc, &lf, Some(each), &mut names as *mut Vec<String> as LPARAM, 0);
-            ReleaseDC(self.hwnd, dc);
-        }
-        names.sort_by_key(|n| n.to_lowercase());
-        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        self.font_families = Some(names.clone());
-        names
     }
 
     /// A drop-down box of Settings: its menu; the value chosen takes effect
     /// at once.
     fn settings_menu(&mut self, d: sp::Drop, at: RECT) {
         use crate::config::{PICTURE_SIZES, TablesLayout};
-        use crate::settings_page::{Drop, NOTDEFS, UI_THEMES, VARIANTS, WEIGHTS, align_label, head, head_mut, notdef_label, picture_label, tables_label, variant_label, weight_label};
+        use crate::settings_page::{Drop, NOTDEFS, UI_THEMES, VARIANTS, align_label, head, head_mut, notdef_label, picture_label, style_label, tables_label, variant_label};
         use crate::specimen::Align;
         match d {
             Drop::UiTheme => {
@@ -579,7 +747,7 @@ impl Viewer {
             }
             Drop::Language => self.language_menu(at),
             Drop::UiFont => {
-                let families = self.font_families();
+                let families = crate::fontlist::families();
                 let mut rows = vec![trf("GenFontWindows", &[&self.general.font_default])];
                 rows.extend(families.iter().cloned());
                 let cur = if self.settings.ui_font.is_empty() { Some(0) } else { families.iter().position(|f| f.eq_ignore_ascii_case(&self.settings.ui_font)).map(|i| i + 1) };
@@ -591,19 +759,31 @@ impl Viewer {
                     }
                 }
             }
+            // Font: the families (font names without the style words); the
+            // style nearest to the one shown.
             Drop::Face(h) => {
-                let families = self.font_families();
-                let cur = families.iter().position(|f| f.eq_ignore_ascii_case(&head(&self.settings, h).face));
-                if let Some(i) = self.pick_menu(at, &families, cur, None) {
-                    head_mut(&mut self.settings, h).face = families[i].clone();
+                let families = crate::fontlist::families();
+                let (shown, number) = self.font_of(h);
+                let cur = shown.as_ref().and_then(|(f, _)| families.iter().position(|x| x.eq_ignore_ascii_case(f)));
+                if let Some(i) = self.pick_menu(at, families, cur, None) {
+                    let family = families[i].clone();
+                    let list = crate::fontlist::styles_of(&family);
+                    let numbers = crate::fontstyle::numbers(&list);
+                    let weight = crate::fontstyle::nearest(&list, number).map_or(number, |k| numbers[k]);
+                    let hs = head_mut(&mut self.settings, h);
+                    (hs.face, hs.weight) = (family, weight);
                     self.looks_changed();
                 }
             }
+            // Font Style: the upright styles of the family shown.
             Drop::Weight(h) => {
-                let rows = WEIGHTS.map(weight_label);
-                let cur = WEIGHTS.iter().position(|&w| w == head(&self.settings, h).weight);
-                if let Some(i) = self.pick_menu(at, &rows, cur, None) {
-                    head_mut(&mut self.settings, h).weight = WEIGHTS[i];
+                let (shown, _) = self.font_of(h);
+                let Some((family, i)) = shown else { return };
+                let list = crate::fontlist::styles_of(&family);
+                let rows: Vec<String> = list.iter().map(|s| style_label(s.style)).collect();
+                if let Some(k) = self.pick_menu(at, &rows, Some(i), None) {
+                    let hs = head_mut(&mut self.settings, h);
+                    (hs.face, hs.weight) = (family, crate::fontstyle::numbers(&list)[k]);
                     self.looks_changed();
                 }
             }
@@ -734,20 +914,17 @@ impl Viewer {
             Spin::BlockWidth => st.coverage.block_width = width(st.coverage.block_width),
             Spin::SubWidth => st.coverage.sub_width = width(st.coverage.sub_width),
             Spin::Zoom => {
-                // The next step of the scale up or down.
+                // By 1 % from 5 to 6400 %.
                 let cur = (st.outline_zoom_default * 100.0).round() as i32;
-                let next = if by > 0 { ZOOMS.iter().copied().find(|&z| z > cur) } else { ZOOMS.iter().rev().copied().find(|&z| z < cur) };
-                if let Some(z) = next {
-                    st.outline_zoom_default = z as f32 / 100.0;
-                    self.op.zoom_default = st.outline_zoom_default;
-                }
+                st.outline_zoom_default = (cur + by).clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) as f32 / 100.0;
+                self.op.zoom_default = st.outline_zoom_default;
                 self.layout_settings();
                 return;
             }
             Spin::FoldLines => st.fold_lines = (st.fold_lines + by).clamp(1, 20),
             Spin::TtSize => st.typetester.default.size = (st.typetester.default.size + by).clamp(TYPETESTER_SIZE.0, TYPETESTER_SIZE.1),
-            Spin::TtTracking => st.typetester.default.tracking = (st.typetester.default.tracking + 10 * by).clamp(TYPETESTER_TRACKING.0, TYPETESTER_TRACKING.1),
-            Spin::TtLeading => st.typetester.default.leading = (st.typetester.default.leading + 5 * by).clamp(TYPETESTER_LEADING.0, TYPETESTER_LEADING.1),
+            Spin::TtTracking => st.typetester.default.tracking = (st.typetester.default.tracking + by).clamp(TYPETESTER_TRACKING.0, TYPETESTER_TRACKING.1),
+            Spin::TtLeading => st.typetester.default.leading = (st.typetester.default.leading + by).clamp(TYPETESTER_LEADING.0, TYPETESTER_LEADING.1),
             Spin::TtIndent => st.typetester.default.indent = tenth(st.typetester.default.indent, 0.1 * by as f32, TYPETESTER_INDENT),
             Spin::TtSpace => st.typetester.default.space = tenth(st.typetester.default.space, 0.1 * by as f32, TYPETESTER_SPACE),
         }
@@ -1180,6 +1357,13 @@ impl Viewer {
 }
 
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // The shadow follows the window (moved, sized, shown, hidden); the
+    // window goes on (WM_MOVE, WM_SIZE come from DefWindowProc).
+    match msg {
+        WM_WINDOWPOSCHANGED => shadow_follow(hwnd, None, None),
+        WM_NCDESTROY => shadow_forget(hwnd),
+        _ => {}
+    }
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle_panel(hwnd, msg, wparam, lparam)));
     match r {
         Ok(Some(v)) => v,
@@ -1203,11 +1387,6 @@ fn handle_panel(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<
             let mut pt = POINT { x: (lparam & 0xFFFF) as u16 as i16 as i32, y: ((lparam >> 16) & 0xFFFF) as u16 as i16 as i32 };
             unsafe { ScreenToClient(hwnd, &mut pt) };
             Some(v.panel_hit(hwnd, pt.x, pt.y) as LRESULT)
-        }
-        // The fade of AnimateWindow draws the window into its own DC.
-        WM_PRINTCLIENT => {
-            v.paint_panel(hwnd, wparam as HDC);
-            Some(0)
         }
         WM_TIMER if settings && wparam == FOLD_TIMER => {
             v.fold_step();

@@ -105,8 +105,6 @@ struct Viewer {
     general: crate::settings_page::General,
     /// The locale of Number Format, kept while System is chosen.
     number_locale: String,
-    /// The font families of Windows for the font menus (read once).
-    font_families: Option<Vec<String>>,
     /// The custom colours of the colour dialog (while the window is open).
     custom_colors: [u32; 16],
     tip: HWND,
@@ -419,7 +417,6 @@ pub fn create(parent: HWND, path: &Path, show_flags: i32) -> Option<HWND> {
         tc_dark: show_flags & LCP_DARKMODE != 0,
         general: Default::default(),
         number_locale: if settings.number_format == "system" { String::new() } else { settings.number_format.clone() },
-        font_families: None,
         custom_colors: [0x00FF_FFFF; 16],
         tip,
         tip_for: None,
@@ -871,15 +868,18 @@ impl Viewer {
         let (sys_face, sys_h) = gdi::message_font();
         let face = if self.settings.ui_font.is_empty() { sys_face } else { self.settings.ui_font.clone() };
         let h = if self.settings.ui_font_size > 0 { gdi::pt_to_px(self.settings.ui_font_size, self.dpi) } else { sys_h };
+        // A font Windows has not: that of the default.
+        let d = Settings::default();
         let heading = |i: usize, small: bool| {
             let st = &self.settings.headings[i];
+            let df = &d.headings[i];
             // Synthesized small capitals: 80 % of the size.
             let pt = if small { st.size * 0.80 } else { st.size };
             let px = -((pt * self.dpi as f32 / 72.0).round() as i32).max(1);
-            gdi::style_font(&st.face, px, st.weight)
+            crate::fontlist::heading_font(&st.face, st.weight, px, (&df.face, df.weight))
         };
-        let ch = &self.settings.coverage_h1;
-        self.cov_h1 = gdi::style_font(&ch.face, -((ch.size * self.dpi as f32 / 72.0).round() as i32).max(1), ch.weight);
+        let (ch, dc) = (&self.settings.coverage_h1, &d.coverage_h1);
+        self.cov_h1 = crate::fontlist::heading_font(&ch.face, ch.weight, -((ch.size * self.dpi as f32 / 72.0).round() as i32).max(1), (&dc.face, dc.weight));
         self.fonts = Fonts {
             ui: make_font(&face, h, FW_NORMAL as i32, false),
             bold: make_font(&face, h, FW_SEMIBOLD as i32, false),
@@ -891,7 +891,7 @@ impl Viewer {
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
         // The title of Settings and About: as the titles of the panels.
         self.panel_title = make_font(&face, -(h.abs() * 3 / 2), FW_NORMAL as i32, false);
-        self.panel_head = settings_window::semibold_font(&face, h);
+        self.panel_head = crate::fontlist::semibold_font(&face, h);
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
@@ -2066,6 +2066,7 @@ impl Viewer {
             self.dark = dark;
             self.pal = palette(&self.settings, dark);
             self.apply_scrollbar_theme();
+            self.restyle_shadows();
             self.invalidate();
         }
     }
@@ -2368,7 +2369,13 @@ impl Viewer {
                     let geo = self.geo();
                     let title = self.doc.title.clone();
                     let toc_sb = self.toc_sb_width();
-                    self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title, toc_sb);
+                    // Under the open glyph panel the page is not drawn; while
+                    // it opens or closes, it shows (and fades).
+                    if self.op.is_open() && !self.op.animating() {
+                        self.gv.paint_covered(mem, canvas, &self.settings, &self.pal, self.dpi, &geo);
+                    } else {
+                        self.gv.paint(mem, canvas, &self.settings, &self.pal, self.dark, self.dpi, &geo, &title, toc_sb);
+                    }
                     if self.op.is_open() || self.op.animating() {
                         let shown = self.shown_glyph();
                         self.op.nodes = self.settings.glyph_nodes;
