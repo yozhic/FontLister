@@ -321,7 +321,7 @@ impl GlyphsView {
         let hd = |i: usize, small: bool| {
             let s = &st.glyph_headings[i];
             let pt = if small { s.size * 0.80 } else { s.size };
-            make_font(&s.face, -((pt * dpi as f32 / 72.0).round() as i32).max(1), s.weight, false)
+            crate::gdi::style_font(&s.face, -((pt * dpi as f32 / 72.0).round() as i32).max(1), s.weight)
         };
         let small_h = gdi::pt_to_px(7, dpi);
         let cell_px = scale(st.glyph_cell, dpi);

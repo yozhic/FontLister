@@ -215,6 +215,8 @@ struct PanelGeo {
 /// Places computed by `layout`, window coordinates.
 #[derive(Clone, Copy)]
 struct Geo {
+    /// The bottom of the tab bar: the top of the page.
+    top: i32,
     title: RECT,
     source: Segmented,
     /// The line under the font name.
@@ -805,6 +807,7 @@ impl CoverageView {
             (script, cols(bar, bar + lw.min((right - bar) / 2) + cell, nw))
         };
         let mut geo = Geo {
+            top: bar_h,
             title,
             source,
             line_y,
@@ -887,7 +890,9 @@ impl CoverageView {
         }
         // The panel: over the summary, the list and the filter row.
         if self.panel.is_some() {
-            let frame = rect(p, line_y + scale(6, dpi), width - p, toolbar.top - scale(4, dpi));
+            // From the tab bar to the tool bar, as the glyph panel of Glyphs:
+            // its lower line is the line of the tool bar.
+            let frame = rect(p, bar_h, width - p, toolbar.top + 1);
             let title_h = scale(42, dpi);
             let inner = scale(17, dpi);
             let tr_ = rect(frame.left + inner, frame.top + 1, frame.right - scale(48, dpi), frame.top + title_h);
@@ -1118,7 +1123,8 @@ impl CoverageView {
 
     pub fn hover_at(&self, dpi: i32, x: i32, y: i32) -> Hover {
         let Some(g) = &self.geo else { return Hover::None };
-        if let Some(i) = g.source.parts.iter().position(|r| in_rect(r, x, y)) {
+        // The open panel covers the font name and the source buttons.
+        if let Some(i) = g.source.parts.iter().position(|r| in_rect(r, x, y)).filter(|_| g.panel.is_none()) {
             return Hover::Source(i);
         }
         if !g.listing {
@@ -1579,17 +1585,23 @@ impl CoverageView {
     pub fn paint(&self, dc: HDC, canvas: Canvas, f: &PageFonts, pal: &Palette, dpi: i32, st: &State, title: &str, glyphs: Option<&mut Glyphs>) {
         let (Some(g), Some(own)) = (&self.geo, &self.fonts) else { return };
         let p = pad(dpi);
-        with_font(dc, f.h1, || {
-            gdi::text_color(dc, f.h1_color);
-            draw_text(dc, title, &g.title, gdi::LINE);
-        });
-        let chosen = if st.source == Source::Hyperglot { 0 } else { 1 };
-        let hover_part = |h: Hover| match h {
-            Hover::Source(i) => Some(i),
-            _ => None,
-        };
-        widgets::segmented(dc, canvas, f.ui, pal, dpi, &g.source, [&tr("SourceHyperglot"), &tr("SourceUnicode")], chosen, hover_part(self.hover), true);
-        fill(dc, &rect(0, g.line_y, g.head.right, g.line_y + 1), pal.line);
+        // While the panel opens or closes, the page shows under it; the open
+        // panel covers it from the tab bar to the tool bar.
+        let anim = self.anim_progress();
+        let page = g.panel.is_none() || anim.is_some();
+        if page {
+            with_font(dc, f.h1, || {
+                gdi::text_color(dc, f.h1_color);
+                draw_text(dc, title, &g.title, gdi::LINE);
+            });
+            let chosen = if st.source == Source::Hyperglot { 0 } else { 1 };
+            let hover_part = |h: Hover| match h {
+                Hover::Source(i) => Some(i),
+                _ => None,
+            };
+            widgets::segmented(dc, canvas, f.ui, pal, dpi, &g.source, [&tr("SourceHyperglot"), &tr("SourceUnicode")], chosen, hover_part(self.hover), true);
+            fill(dc, &rect(0, g.line_y, g.head.right, g.line_y + 1), pal.line);
+        }
         let below = rect(p, g.line_y + scale(16, dpi), g.source.frame.right, g.list.bottom.max(g.line_y + scale(16, dpi)));
         if self.no_map {
             with_font(dc, f.ui, || {
@@ -1598,9 +1610,7 @@ impl CoverageView {
             });
             return;
         }
-        // While the panel opens or closes, the list shows under it.
-        let anim = self.anim_progress();
-        if g.panel.is_none() || anim.is_some() {
+        if page {
             if self.unicode {
                 self.paint_usummary(dc, f, own, pal, dpi, g);
                 self.paint_ulist(dc, canvas, f, pal, dpi, g, st);
@@ -1638,15 +1648,15 @@ impl CoverageView {
         self.paint_panel_frame(dc, canvas, f, own, pal, dpi, g, anim, glyphs);
     }
 
-    /// The panel: open, opening (fades in and rises a little) or closing
+    /// The panel: open, opening (fades in) or closing
     /// (fades out).
     #[allow(clippy::too_many_arguments)]
     fn paint_panel_frame(&self, dc: HDC, canvas: Canvas, f: &PageFonts, own: &OwnFonts, pal: &Palette, dpi: i32, g: &Geo, anim: Option<(bool, f32)>, glyphs: Option<&mut Glyphs>) {
         let ease_out = |t: f32| 1.0 - (1.0 - t).powi(3);
         let frame = match (&g.panel, &self.panel, anim) {
-            (Some(pg), Some(p), Some((true, t))) => Some((p, shifted(pg, ((1.0 - ease_out(t)) * scale(16, dpi) as f32) as i32), self.panel_top, ease_out(t))),
+            (Some(pg), Some(p), Some((true, t))) => Some((p, *pg, self.panel_top, ease_out(t))),
             (Some(pg), Some(p), _) => Some((p, *pg, self.panel_top, 1.0)),
-            (None, _, Some((false, t))) => self.anim.as_ref().and_then(|a| a.closing.as_ref()).map(|(p, pg, top)| (p, shifted(pg, (t * t * scale(8, dpi) as f32) as i32), *top, 1.0 - t * t)),
+            (None, _, Some((false, t))) => self.anim.as_ref().and_then(|a| a.closing.as_ref()).map(|(p, pg, top)| (p, *pg, *top, 1.0 - t * t)),
             _ => None,
         };
         if let Some((panel, pg, top, alpha)) = frame {
@@ -2017,14 +2027,14 @@ impl CoverageView {
         // Fading: what is drawn now (the list) is kept; the page under the
         // panel is cleared, the panel drawn, then mixed with what was kept.
         gdi::flush();
-        let area = rect(0, g.line_y - band, canvas.w, g.toolbar.bottom.max(fr.bottom + band));
+        let area = rect(0, g.top, canvas.w, g.toolbar.top.max(g.top) + 1);
         let kept = (alpha < 1.0).then(|| widgets::snapshot(canvas, &area));
         if kept.is_some() {
-            fill(dc, &rect(0, g.line_y + 1, canvas.w, g.toolbar.top.max(g.line_y + 1)), pal.back);
+            fill(dc, &rect(0, g.top, canvas.w, g.toolbar.top.max(g.top)), pal.back);
             gdi::flush();
         }
-        // A window over the page: a light shadow around it, a thin frame.
-        let page = rect(0, 0, canvas.w, canvas.h);
+        // A window over the page: a light shadow at its sides, a thin frame.
+        let page = rect(0, g.top, canvas.w, g.toolbar.top.max(g.top));
         let dark = pal.back & 0xFF < 0x80;
         widgets::shadow(canvas, fr, band, if dark { 70 } else { 16 }, &page);
         fill(dc, fr, pal.line);
@@ -2197,11 +2207,6 @@ impl CoverageView {
             widgets::fade_over(canvas, &area, &kept, alpha);
         }
     }
-}
-
-/// The panel moved down by `dy` (animation).
-fn shifted(pg: &PanelGeo, dy: i32) -> PanelGeo {
-    PanelGeo { frame: pg.frame.moved(dy), title: pg.title.moved(dy), close: pg.close.moved(dy), body: pg.body.moved(dy), ..*pg }
 }
 
 /// Lay out text for the panel: words on lines between the content edges

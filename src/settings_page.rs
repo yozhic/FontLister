@@ -38,6 +38,20 @@ pub const SEC_COVERAGE: usize = 3;
 pub const SEC_GLYPHS: usize = 4;
 pub const SEC_INFO: usize = 5;
 // 6: Typetester, the last section (the `_` arm of `build`).
+pub const SEC_TYPETESTER: usize = 6;
+
+/// The section of a tab of the plugin window: Settings opens with it.
+pub fn section_of_tab(tab: usize) -> usize {
+    use crate::config::{TAB_COVERAGE, TAB_GLYPHS, TAB_INFO, TAB_SPECIMEN, TAB_TYPETESTER};
+    match tab {
+        TAB_SPECIMEN => SEC_SPECIMEN,
+        TAB_COVERAGE => SEC_COVERAGE,
+        TAB_GLYPHS => SEC_GLYPHS,
+        TAB_INFO => SEC_INFO,
+        TAB_TYPETESTER => SEC_TYPETESTER,
+        _ => SEC_GENERAL,
+    }
+}
 
 /// A heading style of the settings: of [Specimen] (0 H1, 1 SH, 2 H2), H1
 /// of [Coverage], of [Glyphs] (0 H1, 1 H2, 2 the label of all glyphs), of
@@ -668,7 +682,7 @@ fn build(dc: HDC, dpi: i32, f: &PageFonts, g: &General, st: &Settings, section: 
         lift: 0,
         spin_w,
         swatch: s(20),
-        code_box: s(12) + code_w,
+        code_box: s(20) + code_w,
         switch_w: s(28),
         face_w: s(108),
         sub_x: 0,
@@ -940,7 +954,7 @@ impl SettingsView {
     /// The least size of the window: the title row and the sections.
     pub fn min_size(dc: HDC, dpi: i32, f: &PageFonts) -> (i32, i32) {
         let nav_w = nav_width(dc, dpi, f);
-        let title_w = with_font(dc, f.title, || text_width(dc, &tr("MenuSettings"))) + scale(17 + 48, dpi);
+        let title_w = with_font(dc, f.title, || text_width(dc, &crate::i18n::title(&tr("MenuSettings")))) + scale(17 + 48, dpi);
         let min_w = (nav_w + scale(160, dpi)).max(title_w) + 3;
         let min_h = scale(TITLE_H + 8 + (NAV_ROW + 2) * SECTIONS.len() as i32 + 40, dpi) + 3;
         (min_w, min_h)
@@ -1134,7 +1148,7 @@ impl SettingsView {
             })
         };
         // The title row, as that of the panels.
-        text(f.title, &tr("MenuSettings"), &rect(self.title.left + s(16), self.title.top, self.close.left - s(8), self.title.bottom), pal.text, gdi::LINE);
+        text(f.title, &crate::i18n::title(&tr("MenuSettings")), &rect(self.title.left + s(16), self.title.top, self.close.left - s(8), self.title.bottom), pal.text, gdi::LINE);
         fill(dc, &rect(fr.left + 1, self.title.bottom, fr.right - 1, self.title.bottom + 1), pal.line);
         let hot = self.hover == Hover::Close;
         if hot {
@@ -1314,18 +1328,13 @@ impl SettingsView {
                 widgets::switch(dc, canvas, f.ui, pal, dpi, &r, toggle_on(*t, g, st), true, "", self.hover == Hover::Toggle(*t));
             }
             Kind::Brace => {
-                // }: arms at the top and the bottom, a point in the middle.
-                let c = icons::mix(pal.back, pal.text, 60);
-                let (l, x) = (r.left, r.left + s(4));
-                let mid = (r.top + r.bottom) / 2;
-                let k = s(3);
-                fill(dc, &rect(l, r.top, x, r.top + 1), c);
-                fill(dc, &rect(x, r.top, x + 1, mid - k), c);
-                fill(dc, &rect(x, mid - k, x + k, mid - k + 1), c);
-                fill(dc, &rect(x + k, mid - k, x + k + 1, mid + k), c);
-                fill(dc, &rect(x, mid + k - 1, x + k, mid + k), c);
-                fill(dc, &rect(x, mid + k, x + 1, r.bottom), c);
-                fill(dc, &rect(l, r.bottom - 1, x, r.bottom), c);
+                // }: a curly brace, the union sign (smooth lines look lighter
+                // than the 1 px steps of 0.8.3: a darker mix).
+                let c = icons::mix(pal.back, pal.text, 110);
+                gdi::flush();
+                for (x, y, a) in icons::brace(r.left, r.top, r.bottom, s(4) as f32, (dpi as f32 / 96.0).max(1.0)) {
+                    canvas.blend(x, y, c, a as u32, clip);
+                }
             }
         }
     }
@@ -1382,7 +1391,7 @@ impl AboutView {
         fill(dc, &rect(fr.left + 1, fr.top + 1, fr.right - 1, fr.bottom - 1), pal.back);
         with_font(dc, f.title, || {
             gdi::text_color(dc, pal.text);
-            draw_text(dc, &tr("MenuAbout"), &rect(self.title.left + scale(16, dpi), self.title.top, self.close.left - scale(8, dpi), self.title.bottom), gdi::LINE);
+            draw_text(dc, &crate::i18n::title(&tr("MenuAbout")), &rect(self.title.left + scale(16, dpi), self.title.top, self.close.left - scale(8, dpi), self.title.bottom), gdi::LINE);
         });
         fill(dc, &rect(fr.left + 1, self.title.bottom, fr.right - 1, self.title.bottom + 1), pal.line);
         if self.hover {

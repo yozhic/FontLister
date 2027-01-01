@@ -22,37 +22,14 @@ const FOLD_MS: f32 = 160.0;
 /// The steps of Default Glyph Zoom (%).
 const ZOOMS: [i32; 31] = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1600, 2000, 2400, 3200, 4800, 6400];
 
-/// Semibold of `face` at the height `h`: a weight 600 of its family, else a
-/// family "<face> Semibold" (as Windows names Segoe UI Semibold), else Bold.
-pub(super) fn semibold_font(hwnd: HWND, face: &str, h: i32) -> HFONT {
-    unsafe extern "system" fn each(lf: *const LOGFONTW, _tm: *const TEXTMETRICW, _kind: u32, data: LPARAM) -> i32 {
-        let weights = unsafe { &mut *(data as *mut Vec<i32>) };
-        weights.push(unsafe { (*lf).lfWeight });
-        1
+/// Semibold of `face` at the height `h`: a weight 600 of its family or of a
+/// family "<face> Semibold" (as Windows names Segoe UI Semibold), else the
+/// nearest heavier weight, else Bold.
+pub(super) fn semibold_font(face: &str, h: i32) -> HFONT {
+    match gdi::weight_face(face, 600) {
+        (name, w) if name != face || w >= 550 => make_font(&name, h, w, false),
+        _ => make_font(face, h, FW_BOLD as i32, false),
     }
-    let dc = unsafe { GetDC(hwnd) };
-    let weights = |name: &str| -> Vec<i32> {
-        let mut v: Vec<i32> = Vec::new();
-        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
-        lf.lfCharSet = DEFAULT_CHARSET as u8;
-        for (d, c) in lf.lfFaceName.iter_mut().zip(name.encode_utf16().take(31)) {
-            *d = c;
-        }
-        unsafe { EnumFontFamiliesExW(dc, &lf, Some(each), &mut v as *mut Vec<i32> as LPARAM, 0) };
-        v
-    };
-    let (name, weight) = if weights(face).iter().any(|w| (550..=650).contains(w)) {
-        (face.to_string(), 600)
-    } else if let Some(found) = ["Semibold", "Demibold"].iter().find_map(|k| {
-        let n = format!("{face} {k}");
-        weights(&n).first().map(|&w| (n, w))
-    }) {
-        found
-    } else {
-        (face.to_string(), FW_BOLD as i32)
-    };
-    unsafe { ReleaseDC(hwnd, dc) };
-    make_font(&name, h, weight, false)
 }
 
 pub(super) fn register_class() -> bool {
@@ -184,7 +161,7 @@ impl Viewer {
         // The same size at every opening, where it was last.
         let (w, h) = (scale(sp::SETTINGS_SIZE.0, self.dpi), scale(sp::SETTINGS_SIZE.1, self.dpi));
         let at = self.sw_rect.map(|r| rect(r.left, r.top, r.left + w, r.top + h));
-        let sw = self.create_panel(&tr("MenuSettings"), (w, h), at);
+        let sw = self.create_panel(&crate::i18n::title(&tr("MenuSettings")), (w, h), at);
         if sw.is_null() {
             return;
         }
@@ -194,6 +171,9 @@ impl Viewer {
         self.sw_hbar = bar(SBS_HORZ as u32);
         self.sw = sw;
         self.stv.hover = sp::Hover::None;
+        // The section of the active tab, from its top.
+        self.stv.section = sp::section_of_tab(self.tab);
+        (self.stv.top, self.stv.left) = (0, 0);
         // The colour table spans the page as it is now.
         self.stv.themes_w = 0;
         self.stv.label_t = if self.settings.glyph_label.is_some() { 1.0 } else { 0.0 };
@@ -253,7 +233,7 @@ impl Viewer {
         let dc = unsafe { GetDC(self.hwnd) };
         let size = AboutView::natural(dc, self.dpi, &self.panel_fonts(), &text);
         unsafe { ReleaseDC(self.hwnd, dc) };
-        let w = self.create_panel(&tr("MenuAbout"), size, None);
+        let w = self.create_panel(&crate::i18n::title(&tr("MenuAbout")), size, None);
         if w.is_null() {
             return;
         }

@@ -16,8 +16,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Tabs", "TabGlyphs", "Glyphs"),
     ("Tabs", "TabInfo", "Info"),
     ("Tabs", "TabTypetester", "Typetester"),
-    ("Tabs", "MenuSettings", "Settings"),
-    ("Tabs", "MenuAbout", "About"),
+    ("Tabs", "MenuSettings", "Settings..."),
+    ("Tabs", "MenuAbout", "About..."),
     ("Faces", "FaceOf", "Face %1/%2"),
     ("Info sections", "SecGeneral", "General"),
     ("Info sections", "SecCreator", "Creator"),
@@ -62,8 +62,8 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Info fields", "No", "No"),
     ("Glyphs", "AllGlyphs", "All Glyphs: %1"),
     ("Glyphs", "CopySvg", "SVG code"),
-    ("Glyphs", "SaveSvg", "SVG code to file"),
-    ("Glyphs", "SavePng", "Picture to file (\u{2248} %1 px)"),
+    ("Glyphs", "SaveSvg", "SVG code to file..."),
+    ("Glyphs", "SavePng", "Picture to file... (\u{2248} %1 px)"),
     ("Glyphs", "SvgFiles", "SVG image"),
     ("Glyphs", "PngFiles", "PNG image"),
     ("Glyphs", "SaveFailed", "The file is not saved: %1"),
@@ -302,7 +302,7 @@ pub const STRINGS: &[(&str, &str, &str)] = &[
     ("Settings", "Weight100", "Thin"),
     ("Settings", "Weight200", "Extra Light"),
     ("Settings", "Weight300", "Light"),
-    ("Settings", "Weight400", "Normal"),
+    ("Settings", "Weight400", "Regular"),
     ("Settings", "Weight500", "Medium"),
     ("Settings", "Weight600", "Semibold"),
     ("Settings", "Weight700", "Bold"),
@@ -447,6 +447,13 @@ pub fn trf(key: &str, args: &[&str]) -> String {
     s
 }
 
+/// A menu text as a window title: without the "..." (or "…") that marks
+/// a command opening a window.
+pub fn title(text: &str) -> String {
+    let t = text.replace("...", "").replace('\u{2026}', "");
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Contents of a .lng file: every key with its English text as a comment;
 /// `with_english` = the English text as the value (template), else empty.
 #[cfg(test)]
@@ -467,6 +474,14 @@ pub fn make_file(header: &str, with_english: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_without_dots() {
+        assert_eq!(title("Settings..."), "Settings");
+        assert_eq!(title("Настройки\u{2026}"), "Настройки");
+        assert_eq!(title("Picture to file... (\u{2248} 512 px)"), "Picture to file (\u{2248} 512 px)");
+        assert_eq!(title("About"), "About");
+    }
 
     #[test]
     fn parse_and_fallback() {

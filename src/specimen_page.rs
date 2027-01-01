@@ -381,7 +381,7 @@ impl SpecimenView {
 
     pub fn make_fonts(&mut self, st: &SpecimenSettings, ui_face: &str, ui_h: i32, dpi: i32) {
         self.delete_fonts();
-        let font = |h: &HeadingStyle, k: f32| make_font(&h.face, -((h.size * k * dpi as f32 / 72.0).round() as i32).max(1), h.weight, false);
+        let font = |h: &HeadingStyle, k: f32| crate::gdi::style_font(&h.face, -((h.size * k * dpi as f32 / 72.0).round() as i32).max(1), h.weight);
         self.fonts = Some(Fonts {
             bold: make_font(ui_face, ui_h, 600, false),
             h1: font(&st.h1, 1.0),

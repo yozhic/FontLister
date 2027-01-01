@@ -328,6 +328,42 @@ pub fn raster_stroke(icon: Icon, x0: i32, y0: i32, size: i32, width: f32) -> Vec
     out
 }
 
+/// A right curly brace "}" (the union sign of mathematics) from `top` to
+/// `bottom`, its arms at `left`, the point `2·r` to the right, in the
+/// middle; a stroke `width` pixels wide. Returns (x, y, coverage 1…255).
+pub fn brace(left: i32, top: i32, bottom: i32, r: f32, width: f32) -> Vec<(i32, i32, u8)> {
+    // The stroke on pixel centres: a 1 px line covers whole pixels.
+    let h = width / 2.0;
+    let (l, t, b) = (left as f32 + h, top as f32 + h, bottom as f32 - h);
+    let mid = (t + b) / 2.0;
+    let r = r.min((mid - t) / 2.0).max(1.0);
+    let arc = |cx: f32, cy: f32, from: f32, to: f32, out: &mut Vec<(f32, f32)>| {
+        const N: usize = 12;
+        for i in 0..=N {
+            let a = (from + (to - from) * i as f32 / N as f32).to_radians();
+            out.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    let mut pts = Vec::new();
+    arc(l, t + r, -90.0, 0.0, &mut pts);
+    arc(l + 2.0 * r, mid - r, 180.0, 90.0, &mut pts);
+    arc(l + 2.0 * r, mid + r, 270.0, 180.0, &mut pts);
+    arc(l, b - r, 0.0, 90.0, &mut pts);
+    let mut out = Vec::new();
+    let x1 = (l + 2.0 * r + width + 1.0).ceil() as i32;
+    for y in top..bottom {
+        for x in left..x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = pts.windows(2).map(|w| dist_to_segment(px, py, w[0], w[1])).fold(f32::MAX, f32::min);
+            let cov = (h + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                out.push((x, y, (cov * 255.0).round().max(1.0) as u8));
+            }
+        }
+    }
+    out
+}
+
 /// A cursor picture of `size`×`size` pixels (0xAARRGGBB): the icon
 /// `icon_px` pixels large in the middle, black strokes, the inside of the
 /// closed shape white, a white rim of `rim` pixels around. Drawn four times
@@ -413,6 +449,23 @@ pub fn mix(a: u32, b: u32, t: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brace_shape() {
+        let px = brace(10, 0, 40, 4.0, 1.0);
+        let at = |x: i32, y: i32| px.iter().find(|p| (p.0, p.1) == (x, y)).map_or(0, |p| p.2);
+        // Arms at the left edge, top and bottom; the point 2r to the right in
+        // the middle; the straight parts r to the right; nothing else there.
+        assert!(at(10, 0) > 200 && at(10, 39) > 200);
+        assert!(at(14, 10) > 200 && at(14, 29) > 200);
+        assert!(at(18, 19) > 100 || at(18, 20) > 100);
+        assert_eq!(at(12, 20), 0);
+        assert!(px.iter().all(|p| (10..20).contains(&p.0) && (0..40).contains(&p.1)));
+        // The same from top and bottom.
+        for &(x, y, a) in &px {
+            assert!((at(x, 39 - y) as i32 - a as i32).abs() <= 1, "{x} {y}");
+        }
+    }
 
     #[test]
     fn chevrons_mirror() {

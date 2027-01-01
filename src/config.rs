@@ -368,6 +368,38 @@ pub fn weight_text(w: i32) -> String {
     }
 }
 
+/// The weight of `have` to use for `want`, by the rules of CSS (CSS Fonts 4,
+/// font matching): 400–500 look up to 500 first, then lighter, then
+/// heavier; lighter weights look lighter first; heavier ones heavier first.
+pub fn nearest_weight(want: i32, have: &[i32]) -> Option<i32> {
+    if have.contains(&want) {
+        return Some(want);
+    }
+    let up = |from: i32| have.iter().copied().filter(|&w| w > from).min();
+    let down = |from: i32| have.iter().copied().filter(|&w| w < from).max();
+    if (400..=500).contains(&want) {
+        have.iter().copied().filter(|&w| w > want && w <= 500).min().or_else(|| down(want)).or_else(|| up(500))
+    } else if want < 400 {
+        down(want).or_else(|| up(want))
+    } else {
+        up(want).or_else(|| down(want))
+    }
+}
+
+/// Whether Windows keeps a weight of `face` as the family `family`: the
+/// face and a weight word ("Segoe UI Light", "Segoe UI Semibold", "Arial
+/// Black"); not other families that start with it ("Segoe UI Emoji").
+pub fn is_weight_family(face: &str, family: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "thin", "hairline", "extralight", "ultralight", "light", "semilight", "demilight", "book", "regular", "normal", "medium", "semibold",
+        "demibold", "demi", "bold", "extrabold", "ultrabold", "heavy", "black", "extrablack", "ultrablack", "ultra",
+    ];
+    let (face, family) = (face.to_lowercase(), family.to_lowercase());
+    let Some(rest) = family.strip_prefix(face.as_str()).and_then(|r| r.strip_prefix(' ')) else { return false };
+    let word: String = rest.chars().filter(|c| c.is_alphanumeric()).collect();
+    WORDS.contains(&word.as_str())
+}
+
 pub fn parse_weight(s: &str) -> Option<i32> {
     match s.trim().to_ascii_lowercase().as_str() {
         "thin" => Some(100),
@@ -1073,5 +1105,25 @@ mod tests {
         for key in ["UITheme", "Language", "NumberFormat", "Font", "FontSize", "DebugLog"] {
             assert!(text.contains(&format!("\n{key}=")), "{key}");
         }
+    }
+
+    #[test]
+    fn weights_of_windows() {
+        // Segoe UI: Light, Semilight, Regular, Semibold, Bold, Black.
+        let have = [300, 350, 400, 600, 700, 900];
+        let pick = |w| nearest_weight(w, &have).unwrap();
+        assert_eq!([pick(100), pick(200), pick(300), pick(400), pick(500), pick(600), pick(700), pick(800), pick(900)], [300, 300, 300, 400, 400, 600, 700, 900, 900]);
+        assert_eq!(nearest_weight(450, &[300, 500, 700]), Some(500));
+        assert_eq!(nearest_weight(500, &[600, 700]), Some(600));
+        assert_eq!(nearest_weight(700, &[400]), Some(400));
+        assert_eq!(nearest_weight(400, &[]), None);
+        assert!(is_weight_family("Segoe UI", "Segoe UI Light"));
+        assert!(is_weight_family("segoe ui", "Segoe UI Semibold"));
+        assert!(is_weight_family("Arial", "Arial Black"));
+        assert!(is_weight_family("Source Sans", "Source Sans Extra Light"));
+        assert!(!is_weight_family("Segoe UI", "Segoe UI Emoji"));
+        assert!(!is_weight_family("Segoe UI", "Segoe UI"));
+        assert!(!is_weight_family("Arial", "Arial Narrow"));
+        assert!(!is_weight_family("Arial", "ArialBlack"));
     }
 }

@@ -19,10 +19,10 @@ TabGlyphs=Glyphs
 TabInfo=Info
 ; Typetester
 TabTypetester=Typetester
-; Settings
-MenuSettings=Settings
-; About
-MenuAbout=About
+; Settings...
+MenuSettings=Settings...
+; About...
+MenuAbout=About...
 
 ; --- Faces ---
 ; Face %1/%2
@@ -119,10 +119,10 @@ No=No
 AllGlyphs=All Glyphs: %1
 ; SVG code
 CopySvg=SVG code
-; SVG code to file
-SaveSvg=SVG code to file
-; Picture to file (≈ %1 px)
-SavePng=Picture to file (≈ %1 px)
+; SVG code to file...
+SaveSvg=SVG code to file...
+; Picture to file... (≈ %1 px)
+SavePng=Picture to file... (≈ %1 px)
 ; SVG image
 SvgFiles=SVG image
 ; PNG image
@@ -615,8 +615,8 @@ Weight100=Thin
 Weight200=Extra Light
 ; Light
 Weight300=Light
-; Normal
-Weight400=Normal
+; Regular
+Weight400=Regular
 ; Medium
 Weight500=Medium
 ; Semibold

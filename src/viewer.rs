@@ -555,10 +555,20 @@ pub fn close(hwnd: HWND) {
     }
 }
 
+/// A menu of Windows is open in this thread (TrackPopupMenu, a menu bar).
+fn in_menu() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetGUIThreadInfo};
+    let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0 && info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) != 0 }
+}
+
 /// Keyboard hook: plugin shortcuts that Lister / TC would take first.
 pub fn hook_key(vk: u16) -> bool {
-    // Our pop-up menu is open: the keys are its own.
-    if popup_menu::ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
+    // Our pop-up menu or a menu of Windows (the lists of Settings) is
+    // open: the keys are its own (Esc closes the menu, not the window).
+    if popup_menu::ACTIVE.load(std::sync::atomic::Ordering::SeqCst) || in_menu() {
         return false;
     }
     let focus = unsafe { GetFocus() };
@@ -866,10 +876,10 @@ impl Viewer {
             // Synthesized small capitals: 80 % of the size.
             let pt = if small { st.size * 0.80 } else { st.size };
             let px = -((pt * self.dpi as f32 / 72.0).round() as i32).max(1);
-            make_font(&st.face, px, st.weight, false)
+            gdi::style_font(&st.face, px, st.weight)
         };
         let ch = &self.settings.coverage_h1;
-        self.cov_h1 = make_font(&ch.face, -((ch.size * self.dpi as f32 / 72.0).round() as i32).max(1), ch.weight, false);
+        self.cov_h1 = gdi::style_font(&ch.face, -((ch.size * self.dpi as f32 / 72.0).round() as i32).max(1), ch.weight);
         self.fonts = Fonts {
             ui: make_font(&face, h, FW_NORMAL as i32, false),
             bold: make_font(&face, h, FW_SEMIBOLD as i32, false),
@@ -881,7 +891,7 @@ impl Viewer {
         self.bar_h = h.abs() * 4 / 3 + scale(20, self.dpi);
         // The title of Settings and About: as the titles of the panels.
         self.panel_title = make_font(&face, -(h.abs() * 3 / 2), FW_NORMAL as i32, false);
-        self.panel_head = settings_window::semibold_font(self.hwnd, &face, h);
+        self.panel_head = settings_window::semibold_font(&face, h);
         self.ui_face = face.clone();
         self.ui_h = h;
         self.gv.make_fonts(&self.settings, &face, h, self.dpi);
@@ -3243,7 +3253,7 @@ impl Viewer {
         let name: Vec<u16> = format!("{}.{ext}", self.glyph_file_name()).encode_utf16().take(1000).collect();
         buf[..name.len()].copy_from_slice(&name);
         let def_ext = wide(ext);
-        let title = wide(&if ext == "svg" { tr("SaveSvg") } else { trf("SavePng", &[&self.settings.picture_size.to_string()]) });
+        let title = wide(&crate::i18n::title(&if ext == "svg" { tr("SaveSvg") } else { trf("SavePng", &[&self.settings.picture_size.to_string()]) }));
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = self.hwnd;
