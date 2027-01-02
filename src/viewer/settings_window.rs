@@ -320,6 +320,8 @@ impl Viewer {
             unsafe { SetForegroundWindow(self.sw) };
             return;
         }
+        // The fonts of Windows for the Font lists, read in the background.
+        crate::fontlist::read_all();
         self.general = self.general_values();
         // The same size at every opening, where it was last.
         let (w, h) = (scale(sp::SETTINGS_SIZE.0, self.dpi), scale(sp::SETTINGS_SIZE.1, self.dpi));

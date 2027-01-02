@@ -609,6 +609,8 @@ SpecNotDef=.notdef Glyph
 NotDefFont=Font
 ; Box
 NotDefBox=Box
+; Hairline
+WeightHairline=Hairline
 ; Thin
 Weight100=Thin
 ; Extra Light
@@ -619,6 +621,8 @@ Weight300=Light
 WeightSemilight=Semilight
 ; Regular
 Weight400=Regular
+; Book
+WeightBook=Book
 ; Medium
 Weight500=Medium
 ; Semibold
@@ -629,6 +633,8 @@ Weight700=Bold
 Weight800=Extra Bold
 ; Black
 Weight900=Black
+; Extra Black
+WeightExtraBlack=Extra Black
 ; Normal
 VariantNormal=Normal
 ; Small Caps

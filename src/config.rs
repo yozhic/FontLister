@@ -294,7 +294,7 @@ pub struct HeadingStyle {
     pub face: String,
     /// Points.
     pub size: f32,
-    /// 100–900, as usWeightClass (400 Regular, 600 Semibold, 700 Bold).
+    /// 1–950, as usWeightClass (400 Regular, 600 Semibold, 700 Bold).
     pub weight: i32,
     pub variant: Variant,
     /// Space above and below, pixels at 100 % scale.
@@ -354,7 +354,7 @@ impl HeadingStyle {
     }
 }
 
-/// A weight as the INI writes it: the number (100–900, as usWeightClass).
+/// A weight as the INI writes it: the number (1–950, as usWeightClass).
 pub fn weight_text(w: i32) -> String {
     w.to_string()
 }
@@ -377,11 +377,11 @@ pub fn nearest_weight(want: i32, have: &[i32]) -> Option<i32> {
     }
 }
 
-/// The weight of the INI file: a number 100–900 only (the names of CSS as
-/// "bold" are not taken since 0.8.6: Font Style of Settings writes numbers,
-/// the comments of the INI name them).
+/// The weight of the INI file: a number 1–950 only (Hairline 1 … Extra
+/// Black 950; the names of CSS as "bold" are not taken since 0.8.6: Font
+/// Style of Settings writes numbers, the comments of the INI name them).
 pub fn parse_weight(s: &str) -> Option<i32> {
-    s.trim().parse::<i32>().ok().filter(|v| (100..=900).contains(v))
+    s.trim().parse::<i32>().ok().filter(|v| (1..=950).contains(v))
 }
 
 pub fn parse_variant(s: &str) -> Option<Variant> {
@@ -955,8 +955,8 @@ mod tests {
             h.apply(v);
             assert_eq!(h.to_text(), v);
         }
-        // Names and numbers out of 100–900 are not taken: the weight stays.
-        for v in ["Segoe UI, 18, bold", "Segoe UI, 18, 950", "Segoe UI, 18, 50"] {
+        // Names and numbers out of 1–950 are not taken: the weight stays.
+        for v in ["Segoe UI, 18, bold", "Segoe UI, 18, 1000", "Segoe UI, 18, 0"] {
             let mut h = SpecimenSettings::default().h1;
             let was = h.weight;
             h.apply(v);
